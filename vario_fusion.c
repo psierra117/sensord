@@ -39,6 +39,9 @@
 #define ALIGN_TIME 5.0f
 #define ALIGN_KP 1.0f
 
+// largest angular rate (rad/s) at which the gyro bias is learned
+#define BIAS_RATE_MAX (3.0 * M_PI / 180.0)
+
 // limit of the angle of attack offset (rad)
 #define DA_MAX 0.26
 
@@ -130,6 +133,7 @@ static void ahrs_update(t_vario_fusion *vf, const float fs[3], const float ws[3]
 	double w[3], e[3] = {0, 0, 0};
 	double gm[3], n, *q = vf->quat;
 	double kp;
+	bool learn_bias;
 	int k;
 
 	quat_to_dcm(q, R);
@@ -164,8 +168,13 @@ static void ahrs_update(t_vario_fusion *vf, const float fs[3], const float ws[3]
 	}
 
 	kp = vf->run_t < ALIGN_TIME ? ALIGN_KP : vf->ahrs_kp;
+	// gyro bias only in calm straight flight: in turns the gravity reference
+	// has small systematic errors that the integrator would collect as bias
+	// (several degrees of attitude error after circling)
+	learn_bias = vf->run_t >= ALIGN_TIME &&
+		sqrt(ws[0] * ws[0] + ws[1] * ws[1] + ws[2] * ws[2]) < BIAS_RATE_MAX;
 	for (k = 0; k < 3; k++) {
-		if (vf->run_t >= ALIGN_TIME)
+		if (learn_bias)
 			vf->gyro_bias[k] -= vf->ahrs_ki * e[k] * dt;
 		w[k] = gyro[k] - vf->gyro_bias[k] + kp * e[k];
 	}

@@ -38,6 +38,9 @@ typedef struct {
 	char raw_log_dir[48];
 	char fusion_enabled;
 	char te_from_fusion;
+	int larus_port;         // LARUS sentences to XCSoar (0 = off)
+	int gnss_port;          // GNSS from XCSoar (NmeaOut device, 0 = off)
+	float gnss_latency;     // s, start value (adapted in flight)
 	float vario_x_accel;
 	double timing_log;
 	double timing_mult;

@@ -100,6 +100,17 @@ typedef struct {
 
 	unsigned long overflows;
 	unsigned long errors;
+
+	// AK8975 magnetometer inside the MPU-9150 (I2C bypass, address 0x0C),
+	// single measurements at 10 Hz, values in the accelerometer/gyro sensor
+	// frame (the AK8975 axes are swapped/inverted on the die), in uT
+	bool mag_enabled;
+	bool mag_present;
+	float mag_asa[3];
+	float mag[3];
+	bool mag_new;
+	unsigned mag_counter;
+	unsigned long mag_errors;
 } t_mpu9150;
 
 int mpu9150_open(t_mpu9150 *sensor);
@@ -132,6 +143,14 @@ int mpu9150_calibration_finish(t_mpu9150 *sensor);
 // specific force in m/s^2, angular rate in rad/s with the gyro bias removed.
 // Returns the number of samples, 0 if none or no orientation is set.
 int mpu9150_last_body(const t_mpu9150 *sensor, float acc[3], float gyro_rad[3]);
+
+// Magnetometer: init after mpu9150_init (enables the I2C bypass), returns 0
+// if found. mpu9150_mag_poll() is called once per measurement loop and
+// returns 1 when a new sample is in sensor->mag.
+int mpu9150_mag_init(t_mpu9150 *sensor);
+int mpu9150_mag_poll(t_mpu9150 *sensor);
+// last magnetometer sample in the body frame (uT), 0 if not available
+int mpu9150_mag_body(const t_mpu9150 *sensor, float m[3]);
 
 // Mean over the NMEA output period in the body frame, bias corrected.
 // Returns the number of samples (0 = nothing available) and resets the accumulators.

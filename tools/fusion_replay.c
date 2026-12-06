@@ -35,8 +35,10 @@
 #include "../KalmanFilter1d.h"
 #include "../vario.h"
 #include "../vario_fusion.h"
+#include "../heading_wind.h"
 
 #include <math.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,6 +74,66 @@ static int parse_orientation(const char *s)
 	return 0;
 }
 
+/* raw log columns are found by name (sensord and the simulator differ) */
+enum { C_T, C_SU, C_REJ, C_PTEK, C_PST, C_PDYN, C_IMUN, C_AX, C_AY, C_AZ, C_GX, C_GY, C_GZ,
+       C_MX, C_MY, C_MZ, C_GVN, C_GVE, C_N };
+static const char *col_names[C_N] = { "t_mono_s", "static_updated", "reject", "p_tek_pa", "p_static_pa",
+	"p_dyn_pa", "imu_n", "ax_ms2", "ay_ms2", "az_ms2", "gx_dps", "gy_dps", "gz_dps",
+	"mx_ut", "my_ut", "mz_ut", "gnss_vn", "gnss_ve" };
+static int col_index[C_N];
+
+static int split_csv(char *line, char **field, int max)
+{
+	int n = 0;
+	char *p = line;
+
+	while (n < max) {
+		field[n++] = p;
+		p = strchr(p, ',');
+		if (!p)
+			break;
+		*p++ = '\0';
+	}
+	if (n > 0)
+		field[n - 1][strcspn(field[n - 1], "\r\n")] = '\0';
+	return n;
+}
+
+static void parse_header(char *line)
+{
+	char *field[64];
+	int n = split_csv(line, field, 64), i, k;
+
+	for (k = 0; k < C_N; k++) {
+		col_index[k] = -1;
+		for (i = 0; i < n; i++)
+			if (!strcmp(field[i], col_names[k]))
+				col_index[k] = i;
+	}
+}
+
+/* value of column k, false if the column is missing or empty */
+static bool col(char **field, int n, int k, double *v)
+{
+	int i = col_index[k];
+
+	if (i < 0 || i >= n || field[i][0] == '\0')
+		return false;
+	*v = atof(field[i]);
+	return true;
+}
+
+static int set_hw_param(t_heading_wind *hw, const char *name, float value)
+{
+#define P(field) if (!strcmp(name, #field)) { hw->field = value; return 0; }
+	P(gnss_latency) P(sig_gnss) P(sig_psi) P(sig_bpsi) P(sig_wind) P(sig_mag) P(sig_mag_earth)
+	P(sig_mag_bias) P(mag_off_deg) P(mag_on_deg) P(mag_on_time) P(mag_relearn_time) P(use_mag) P(latency_adapt)
+#undef P
+	return -1;
+}
+
+static t_heading_wind hw;
+
 static int set_param(t_vario_fusion *vf, const char *arg)
 {
 	char name[32];
@@ -83,14 +145,14 @@ static int set_param(t_vario_fusion *vf, const char *arg)
 	P(ahrs_kp) P(ahrs_ki) P(sig_acc_up) P(sig_bz) P(sig_acc_x) P(sig_bx) P(sig_da) P(aoa_offset) P(sig_da0)
 	P(sig_h_static) P(sig_h_tek) P(sig_q) P(sig_v_min) P(tek_factor) P(out_tau) P(aoa_coeff) P(att_fc) P(aoa_fc) P(input_fc)
 #undef P
-	return -1;
+	return set_hw_param(&hw, name, value);
 }
 
 int main(int argc, char **argv)
 {
 	t_vario_fusion vf;
 	t_kalmanfilter1d kf;
-	char line[512];
+	char line[1024];
 	char *orientation_arg = NULL;
 	FILE *fp;
 	int c, i;
@@ -99,6 +161,9 @@ int main(int argc, char **argv)
 	float vario_old = 0;
 
 	vf_init(&vf);
+	hw_init(&hw);
+	for (i = 0; i < C_N; i++)
+		col_index[i] = i < C_IMUN ? i : (i < C_MX ? i + 2 : -1);   // old logs without header
 
 	while ((c = getopt(argc, argv, "k:nt:o:p:")) != -1) {
 		switch (c) {
@@ -134,13 +199,15 @@ int main(int argc, char **argv)
 	KalmanFilter1d_reset(&kf);
 	kf.var_x_accel_ = 0.3f;
 
-	printf("t,te_old,te_new,te_new_raw,vz_new,tas,roll_deg,pitch_deg,bz,bx,acc_path,alpha_deg,acc_up,da_deg,acc_n\n");
+	printf("t,te_old,te_new,te_new_raw,vz_new,tas,roll_deg,pitch_deg,bz,bx,acc_path,alpha_deg,acc_up,da_deg,acc_n,"
+	       "heading_deg,heading_valid,wind_n,wind_e,wind_valid,mag_state,mag_err_deg\n");
 
 	while (fgets(line, sizeof(line), fp)) {
-		double t;
+		double t, v;
 		int static_updated, reject, imu_n = 0;
-		float p_tek, p_static, p_dyn, kfp, kfdp;
-		float a[3] = {0}, g[3] = {0};
+		float p_tek, p_static, p_dyn;
+		float a[3] = {0}, g[3] = {0}, w_body[3] = {0};
+		char *field[64];
 		int n;
 
 		if (line[0] == '#') {
@@ -152,16 +219,30 @@ int main(int argc, char **argv)
 				parse_orientation(p + 12);
 			continue;
 		}
-		if (line[0] == 't')   // column header
+		if (line[0] == 't') {   // column header
+			parse_header(line);
 			continue;
+		}
 
-		n = sscanf(line, "%lf,%d,%d,%f,%f,%f,%f,%f,%d,%f,%f,%f,%f,%f,%f",
-			   &t, &static_updated, &reject, &p_tek, &p_static, &p_dyn, &kfp, &kfdp,
-			   &imu_n, &a[0], &a[1], &a[2], &g[0], &g[1], &g[2]);
-		if (n < 8)
+		n = split_csv(line, field, 64);
+		if (!col(field, n, C_T, &t) || !col(field, n, C_PDYN, &v))
 			continue;
-		if (n < 15)
-			imu_n = 0;
+		p_dyn = v;
+		static_updated = col(field, n, C_SU, &v) ? (int)v : 0;
+		reject = col(field, n, C_REJ, &v) ? (int)v : 0;
+		p_tek = col(field, n, C_PTEK, &v) ? v : 0;
+		p_static = col(field, n, C_PST, &v) ? v : 0;
+		if (col(field, n, C_IMUN, &v) && v > 0) {
+			int k, ok = 1;
+			imu_n = (int)v;
+			for (k = 0; k < 3; k++) {
+				double x;
+				ok &= col(field, n, C_AX + k, &x); a[k] = x;
+				ok &= col(field, n, C_GX + k, &x); g[k] = x;
+			}
+			if (!ok)
+				imu_n = 0;
+		}
 
 		// --- current sensord filter: Kalman on the TEK pressure, updated
 		// on the loops that read the TEK sensor, sent every 4th loop
@@ -180,7 +261,7 @@ int main(int argc, char **argv)
 
 		// --- new fusion
 		if (imu_n > 0 && have_orientation) {
-			float f_body[3], w_body[3];
+			float f_body[3];
 			// time covered by the samples (100 Hz), see vf_predict()
 			float dt = imu_n * 0.01f;
 			int k;
@@ -191,6 +272,14 @@ int main(int argc, char **argv)
 				w_body[k] = axis_sign[k] * (g[s] - gyro_bias[s]) * (float)(M_PI / 180.0);
 			}
 			vf_predict(&vf, f_body, w_body, dt);
+
+			// --- heading and wind
+			if (vf.kf_init) {
+				float w[3];
+				for (k = 0; k < 3; k++)
+					w[k] = w_body[k] - vf.gyro_bias[k];
+				hw_predict(&hw, vf.roll, vf.pitch, vf.alpha + vf.x[5], vf.x[3], vf.airspeed_valid, w, dt);
+			}
 		}
 		if (!reject) {
 			if (static_updated)
@@ -200,14 +289,33 @@ int main(int argc, char **argv)
 		}
 		vf_update_dynamic(&vf, p_dyn);
 
-		printf("%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.2f,%.2f,%.4f,%.4f,%.4f,%.3f,%.4f,%.3f,%.4f\n",
+		{
+			double mx, my, mz, gvn, gve;
+			if (have_orientation && col(field, n, C_MX, &mx) && col(field, n, C_MY, &my) &&
+			    col(field, n, C_MZ, &mz)) {
+				float ms[3] = { mx, my, mz }, mb[3];
+				int k;
+				for (k = 0; k < 3; k++)
+					mb[k] = axis_sign[k] * ms[axis_index[k]];
+				hw_update_mag(&hw, mb);
+			}
+			if (col(field, n, C_GVN, &gvn) && col(field, n, C_GVE, &gve))
+				hw_update_gnss(&hw, gvn, gve);
+		}
+
+		printf("%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.2f,%.2f,%.4f,%.4f,%.4f,%.3f,%.4f,%.3f,%.4f,"
+		       "%.2f,%d,%.3f,%.3f,%d,%d,%.2f\n",
 		       t, vario_old, vf.te_vario, vf.te_vario_raw, vf.vz,
 		       vf.airspeed_valid ? vf.x[3] : 0.0,
 		       vf.roll * 180 / M_PI, vf.pitch * 180 / M_PI, vf.x[2], vf.x[4],
-		       vf.acc_x, vf.alpha * 180 / M_PI, vf.acc_up, vf.x[5] * 180 / M_PI, vf.acc_n);
+		       vf.acc_x, vf.alpha * 180 / M_PI, vf.acc_up, vf.x[5] * 180 / M_PI, vf.acc_n,
+		       hw.heading * 180 / M_PI, hw.heading_valid, hw.wind_n, hw.wind_e, hw.wind_valid,
+		       hw.mag_state, hw.mag_err * 180 / M_PI);
 		rows++;
 	}
 
+	fprintf(stderr, "heading/wind: GNSS latency %.2f s, %lu GNSS used, %lu rejected, %lu magnetometer rejected\n",
+		hw.x[HW_LAT], hw.gnss_used, hw.gnss_rejected, hw.mag_rejected);
 	if (!have_orientation)
 		fprintf(stderr, "warning: no IMU orientation in the log and no -o option, fusion did not run\n");
 	fclose(fp);

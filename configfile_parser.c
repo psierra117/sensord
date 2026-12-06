@@ -135,6 +135,37 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 							fprintf(stderr, "Ignoring invalid line: %s", line);
 					}
 
+					// LARUS sentences (attitude, heading, wind) on a second
+					// connection, for an XCSoar device with the Larus driver
+					// format: larus_output [port]
+					if (strcmp(tmp,"larus_output") == 0)
+					{
+						config->larus_port = 4354;
+						sscanf(line, "%19s %d", tmp, &config->larus_port);
+					}
+
+					// GNSS from XCSoar (device with the NmeaOut driver, e.g.
+					// FLARM data) for heading and wind
+					// format: gnss_input [port]
+					if (strcmp(tmp,"gnss_input") == 0)
+					{
+						config->gnss_port = 4355;
+						sscanf(line, "%19s %d", tmp, &config->gnss_port);
+					}
+
+					// format: gnss_latency [s]
+					if (strcmp(tmp,"gnss_latency") == 0)
+						sscanf(line, "%19s %f", tmp, &config->gnss_latency);
+
+					// magnetometer of the MPU-9150 (default on)
+					// format: imu_mag [on|off]
+					if (strcmp(tmp,"imu_mag") == 0)
+					{
+						char arg[8] = "on";
+						sscanf(line, "%19s %7s", tmp, arg);
+						imu_sensor->mag_enabled = strcmp(arg, "off") != 0;
+					}
+
 					// check for raw sensor data log (CSV, one line per 12.5 ms loop)
 					// format: raw_log [directory]
 					if (strcmp(tmp,"raw_log") == 0)

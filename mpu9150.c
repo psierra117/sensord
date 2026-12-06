@@ -69,6 +69,23 @@
 // gyro bias calibration: largest allowed spread (max - min) of the
 // averaged readings while the aircraft is assumed to stand still
 #define CAL_MAX_SPREAD_DPS 3.0f
+
+// AK8975 magnetometer
+#define AK8975_ADDRESS     0x0C
+#define AK_WIA             0x00
+#define AK_WIA_VALUE       0x48
+#define AK_ST1             0x02
+#define AK_CNTL            0x0A
+#define AK_ASAX            0x10
+#define AK_MODE_POWERDOWN  0x00
+#define AK_MODE_SINGLE     0x01
+#define AK_MODE_FUSE_ROM   0x0F
+#define AK_UT_PER_LSB      0.3f
+#define INT_PIN_CFG_BYPASS 0x02
+// measurement loops (12.5 ms) per magnetometer sample: 8 -> 10 Hz; the
+// data is read 2 loops after the trigger (conversion takes up to 9 ms)
+#define MAG_LOOP_DIV       8
+#define MAG_READ_DELAY     2
 #define CAL_MIN_SAMPLES    50
 
 static int write_reg(t_mpu9150 *sensor, uint8_t reg, uint8_t value)
@@ -92,6 +109,34 @@ static int read_regs(t_mpu9150 *sensor, uint8_t reg, uint8_t *data, uint16_t len
 
 	if (ioctl(sensor->fd, I2C_RDWR, &xfer) != 2) {
 		sensor->errors++;
+		return -1;
+	}
+	return 0;
+}
+
+static int write_reg_at(t_mpu9150 *sensor, uint8_t addr, uint8_t reg, uint8_t value)
+{
+	uint8_t buf[2] = { reg, value };
+	struct i2c_msg msg = { .addr = addr, .flags = 0, .len = 2, .buf = buf };
+	struct i2c_rdwr_ioctl_data xfer = { .msgs = &msg, .nmsgs = 1 };
+
+	if (ioctl(sensor->fd, I2C_RDWR, &xfer) != 1) {
+		sensor->mag_errors++;
+		return -1;
+	}
+	return 0;
+}
+
+static int read_regs_at(t_mpu9150 *sensor, uint8_t addr, uint8_t reg, uint8_t *data, uint16_t len)
+{
+	struct i2c_msg msgs[2] = {
+		{ .addr = addr, .flags = 0,        .len = 1,   .buf = &reg },
+		{ .addr = addr, .flags = I2C_M_RD, .len = len, .buf = data },
+	};
+	struct i2c_rdwr_ioctl_data xfer = { .msgs = msgs, .nmsgs = 2 };
+
+	if (ioctl(sensor->fd, I2C_RDWR, &xfer) != 2) {
+		sensor->mag_errors++;
 		return -1;
 	}
 	return 0;
@@ -315,6 +360,7 @@ void mpu9150_defaults(t_mpu9150 *sensor)
 	sensor->base_from_config = false;
 	sensor->rotation_setting = IMU_ROTATION_AUTO;
 	sensor->aligned = false;
+	sensor->mag_enabled = true;
 }
 
 /*
@@ -500,4 +546,97 @@ int mpu9150_last_body(const t_mpu9150 *sensor, float acc[3], float gyro_rad[3])
 		gyro_rad[k] = s * (sensor->gyro[i] - sensor->gyro_bias[i]) * (float)(M_PI / 180.0);
 	}
 	return sensor->samples;
+}
+
+int mpu9150_mag_init(t_mpu9150 *sensor)
+{
+	uint8_t wia = 0, asa[3];
+	int k;
+
+	sensor->mag_present = false;
+	if (!sensor->present || !sensor->mag_enabled)
+		return 1;
+
+	// the AK8975 hangs on the auxiliary bus of the MPU-9150: let it through
+	if (write_reg(sensor, REG_INT_PIN_CFG, INT_PIN_CFG_BYPASS) < 0)
+		return 1;
+	usleep(10000);
+
+	if (read_regs_at(sensor, AK8975_ADDRESS, AK_WIA, &wia, 1) < 0 || wia != AK_WIA_VALUE) {
+		fprintf(stderr, "MPU9150: magnetometer not found (WIA 0x%02x)\n", wia);
+		return 1;
+	}
+
+	// sensitivity adjustment values from the fuse ROM
+	if (write_reg_at(sensor, AK8975_ADDRESS, AK_CNTL, AK_MODE_FUSE_ROM) < 0 ||
+	    read_regs_at(sensor, AK8975_ADDRESS, AK_ASAX, asa, 3) < 0 ||
+	    write_reg_at(sensor, AK8975_ADDRESS, AK_CNTL, AK_MODE_POWERDOWN) < 0) {
+		fprintf(stderr, "MPU9150: magnetometer fuse ROM not readable\n");
+		return 1;
+	}
+	usleep(1000);
+	for (k = 0; k < 3; k++)
+		sensor->mag_asa[k] = ((float)asa[k] - 128.0f) * 0.5f / 128.0f + 1.0f;
+
+	sensor->mag_counter = 0;
+	sensor->mag_new = false;
+	sensor->mag_present = true;
+	fprintf(stderr, "MPU9150: magnetometer AK8975 running at %d Hz, ASA %.3f %.3f %.3f\n",
+		(int)(80 / MAG_LOOP_DIV), sensor->mag_asa[0], sensor->mag_asa[1], sensor->mag_asa[2]);
+	return 0;
+}
+
+static inline int16_t le16(const uint8_t *p)
+{
+	return (int16_t)(p[0] | (p[1] << 8));
+}
+
+int mpu9150_mag_poll(t_mpu9150 *sensor)
+{
+	unsigned phase;
+	int result = 0;
+
+	sensor->mag_new = false;
+	if (!sensor->mag_present)
+		return 0;
+
+	phase = sensor->mag_counter++ % MAG_LOOP_DIV;
+	if (phase == 0) {
+		write_reg_at(sensor, AK8975_ADDRESS, AK_CNTL, AK_MODE_SINGLE);
+	} else if (phase == MAG_READ_DELAY) {
+		// ST1, HXL..HZH, ST2 in one transfer
+		uint8_t d[8];
+		float h[3];
+		int k;
+
+		if (read_regs_at(sensor, AK8975_ADDRESS, AK_ST1, d, 8) < 0)
+			return 0;
+		if (!(d[0] & 0x01) || (d[7] & 0x0C)) {
+			// not ready, data error or magnetic overflow
+			sensor->mag_errors++;
+			return 0;
+		}
+		for (k = 0; k < 3; k++)
+			h[k] = le16(d + 1 + 2 * k) * sensor->mag_asa[k] * AK_UT_PER_LSB;
+
+		// AK8975 axes on the MPU-9150 die: X along the accelerometer Y,
+		// Y along the accelerometer X, Z opposite to the accelerometer Z
+		sensor->mag[0] = h[1];
+		sensor->mag[1] = h[0];
+		sensor->mag[2] = -h[2];
+		sensor->mag_new = true;
+		result = 1;
+	}
+	return result;
+}
+
+int mpu9150_mag_body(const t_mpu9150 *sensor, float m[3])
+{
+	int k;
+
+	if (!sensor->mag_present || !sensor->aligned)
+		return 0;
+	for (k = 0; k < 3; k++)
+		m[k] = sensor->axis_sign[k] * sensor->mag[sensor->axis_index[k]];
+	return 1;
 }

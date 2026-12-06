@@ -27,6 +27,8 @@
 #include "ads1110.h"
 #include "mpu9150.h"
 #include "vario_fusion.h"
+#include "heading_wind.h"
+#include "xcsoar_link.h"
 #include "configfile_parser.h"
 #include "vario.h"
 #include "AirDensity.h"
@@ -67,6 +69,19 @@ static bool fusion_active = false;
 
 // raw sensor data log (config: raw_log)
 static FILE *fp_rawlog = NULL;
+
+// heading and wind (config: gnss_input), LARUS output (config: larus_output)
+static t_heading_wind heading_wind;
+static t_xcsoar_link larus_link, gnss_link;
+static bool gnss_new = false;
+static float gnss_vn, gnss_ve;
+
+// settings from XCSoar ($POV,C on the main connection)
+static float xcs_overload = 1.0f;
+static float aoa_coeff_config;
+static char back_rx[1024];
+static int back_len = 0;
+static void xcsoar_setting(const char *line, void *ctx);
 
 
 // configuration object
@@ -149,6 +164,24 @@ static int NMEA_message_handler(int sock)
 		if (result != 1) fprintf(stderr, "POV Humidity NMEA Result = %d\n",result);
 		// Send NMEA string via socket to XCSoar send complete sentence including terminating '\0'
 		if ((sock_err = write(sock, s, strlen(s))) < 0) fprintf(stderr, "send failed %s\n",s);
+	}
+
+	// settings from XCSoar on this connection
+	fd_read_lines(sock, back_rx, &back_len, sizeof(back_rx), xcsoar_setting, NULL);
+
+	// LARUS: attitude and heading at 10 Hz, wind at 1 Hz
+	if (larus_link.connected && fusion_active && fusion.kf_init) {
+		if (nmea_counter % 8 == 0) {
+			Compose_PLARA(s, fusion.roll * 57.29578f, fusion.pitch * 57.29578f,
+				      heading_wind.heading_valid, heading_wind.heading * 57.29578f);
+			link_send(&larus_link, s);
+		}
+		if (nmea_counter % 80 == 0 && heading_wind.wind_valid) {
+			float dir, speed;
+			hw_wind_from(&heading_wind, &dir, &speed);
+			Compose_PLARW(s, dir, speed);
+			link_send(&larus_link, s);
+		}
 	}
 
 	if ((nmea_counter++)%4==0)
@@ -278,14 +311,84 @@ static void setup_imu_rotation(void)
 	}
 }
 
+static void gnss_line(const char *line, void *ctx)
+{
+	float vn, ve;
+
+	(void)ctx;
+	if (Parse_RMC(line, &vn, &ve)) {
+		gnss_vn = vn;
+		gnss_ve = ve;
+		gnss_new = true;
+		if (fusion_active && fusion.kf_init)
+			hw_update_gnss(&heading_wind, vn, ve);
+	}
+}
+
+static void discard_line(const char *line, void *ctx)
+{
+	(void)line;
+	(void)ctx;
+}
+
+/* settings XCSoar sends on the main connection (OpenVario driver) */
+static void xcsoar_setting(const char *line, void *ctx)
+{
+	char key[8];
+	float value;
+
+	(void)ctx;
+	if (!Parse_POV_C(line, key, sizeof(key), &value))
+		return;
+	if (strcmp(key, "WL") == 0 && value > 0.5f && value < 3.0f) {
+		// ballast overload: the angle of attack scales with the mass
+		if (fabsf(value - xcs_overload) > 0.001f)
+			fprintf(stderr, "XCSoar: ballast overload %.3f\n", value);
+		xcs_overload = value;
+		fusion.aoa_coeff = aoa_coeff_config * xcs_overload;
+	}
+}
+
+/*
+ * Once per loop: magnetometer, GNSS and LARUS connections (non-blocking)
+ */
+static void heading_wind_step(void)
+{
+	if (imu_sensor.mag_present && mpu9150_mag_poll(&imu_sensor) &&
+	    config.gnss_port > 0 && fusion_active && fusion.kf_init) {
+		float m[3];
+		if (mpu9150_mag_body(&imu_sensor, m))
+			hw_update_mag(&heading_wind, m);
+	}
+
+	gnss_new = false;
+	link_poll(&gnss_link);
+	link_read_lines(&gnss_link, gnss_line, NULL);
+
+	// XCSoar sends settings ($PLARS) to the LARUS device: not used
+	link_poll(&larus_link);
+	link_read_lines(&larus_link, discard_line, NULL);
+}
+
 static void fusion_step(int static_updated, int reject)
 {
 	float f[3], w[3];
 	int n = mpu9150_last_body(&imu_sensor, f, w);
 
 	// dt = time covered by the FIFO samples, not the loop time
-	if (n > 0)
-		vf_predict(&fusion, f, w, (float)n / MPU9150_SAMPLE_RATE_HZ);
+	if (n > 0) {
+		float dt = (float)n / MPU9150_SAMPLE_RATE_HZ;
+
+		vf_predict(&fusion, f, w, dt);
+		if (config.gnss_port > 0 && fusion.kf_init) {
+			float wc[3];
+			int k;
+			for (k = 0; k < 3; k++)
+				wc[k] = w[k] - fusion.gyro_bias[k];
+			hw_predict(&heading_wind, fusion.roll, fusion.pitch, fusion.alpha + fusion.x[5],
+				   fusion.x[3], fusion.airspeed_valid, wc, dt);
+		}
+	}
 
 	if (!reject) {
 		if (static_updated)
@@ -324,9 +427,24 @@ static void write_raw_log(int meas_counter, int reject)
 	else
 		fprintf(fp_rawlog, ",0,,,,,,");
 	if (fusion_active && fusion.kf_init)
-		fprintf(fp_rawlog, ",%.4f,%.4f,%.3f,%.2f,%.2f,%.3f\n",
+		fprintf(fp_rawlog, ",%.4f,%.4f,%.3f,%.2f,%.2f,%.3f",
 			fusion.te_vario, fusion.vz, fusion.airspeed_valid ? fusion.x[3] : 0.0,
 			fusion.roll * 57.29578f, fusion.pitch * 57.29578f, fusion.x[5] * 57.29578f);
+	else
+		fprintf(fp_rawlog, ",,,,,,");
+	if (imu->mag_new)
+		fprintf(fp_rawlog, ",%.2f,%.2f,%.2f", imu->mag[0], imu->mag[1], imu->mag[2]);
+	else
+		fprintf(fp_rawlog, ",,,");
+	if (gnss_new)
+		fprintf(fp_rawlog, ",%.2f,%.2f", gnss_vn, gnss_ve);
+	else
+		fprintf(fp_rawlog, ",,");
+	fprintf(fp_rawlog, ",%.3f", xcs_overload);
+	if (heading_wind.init)
+		fprintf(fp_rawlog, ",%.1f,%d,%.2f,%.2f,%d,%d\n", heading_wind.heading * 57.29578f,
+			heading_wind.heading_valid, heading_wind.wind_n, heading_wind.wind_e,
+			heading_wind.wind_valid, heading_wind.mag_state);
 	else
 		fprintf(fp_rawlog, ",,,,,,\n");
 
@@ -377,7 +495,9 @@ static void open_raw_log(void)
 	}
 	fprintf(fp_rawlog, "t_mono_s,static_updated,reject,p_tek_pa,p_static_pa,p_dyn_pa,kf_p_hpa,kf_dp_hpa_s,"
 		"imu_n,ax_ms2,ay_ms2,az_ms2,gx_dps,gy_dps,gz_dps,"
-		"fus_te,fus_vz,fus_tas,fus_roll_deg,fus_pitch_deg,fus_aoa_offset_deg\n");
+		"fus_te,fus_vz,fus_tas,fus_roll_deg,fus_pitch_deg,fus_aoa_offset_deg,"
+		"mx_ut,my_ut,mz_ut,gnss_vn,gnss_ve,overload,"
+		"hw_heading_deg,hw_heading_valid,hw_wind_n,hw_wind_e,hw_wind_valid,hw_mag_state\n");
 	fprintf(stderr, "Writing raw sensor log to %s\n", filename);
 }
 
@@ -532,6 +652,7 @@ static void pressure_measurement_handler(void)
 
 		if (fusion_active)
 			fusion_step(meas_counter & 1, reject);
+		heading_wind_step();
 	} else {
 
 		// read from sensor data from file if desired
@@ -749,6 +870,13 @@ int main (int argc, char **argv) {
 		fclose(fp_config);
 	}
 	setup_imu_rotation();
+	hw_init(&heading_wind);
+	if (config.gnss_latency > 0.0f)
+		heading_wind.gnss_latency = config.gnss_latency;
+	heading_wind.use_mag = imu_sensor.mag_enabled;
+	link_init(&larus_link, "LARUS output", config.larus_port);
+	link_init(&gnss_link, "GNSS input", config.gnss_port);
+	aoa_coeff_config = fusion.aoa_coeff;
 
 	// check if we are a daemon or stay in foreground
 	if (g_foreground)
@@ -1077,6 +1205,7 @@ int main (int argc, char **argv) {
 			}
 			else
 			{
+				mpu9150_mag_init(&imu_sensor);
 				mpu9150_calibration_start(&imu_sensor);
 			}
 		}

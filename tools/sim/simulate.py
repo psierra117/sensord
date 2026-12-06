@@ -17,7 +17,7 @@ Model:
   and tube lag.
 
 Usage: simulate.py SCENARIO OUT_PREFIX [--seed N]
-  Scenarios: glide, thermal, pullup, turbulence, mixed
+  Scenarios: glide, thermal, pullup, turbulence, mixed, xc
   Creates OUT_PREFIX.csv (raw_log format) and OUT_PREFIX.truth.csv
 """
 
@@ -47,7 +47,22 @@ SIG_ACC = 0.06        # m/s^2 per sample (incl. vibration)
 SIG_GYRO = 0.06       # deg/s per sample
 TEK_FACTOR = 0.95     # TEK probe compensation (1.0 = ideal)
 TEK_TAU = 0.12        # s, tube lag of the TEK line
-MOUNT = ("+x", "-y", "-z")  # sensor axis along body X, Y, Z (chip Z up)
+MOUNT = ("+x", "+y", "+z")  # sensor axis along body X, Y, Z (standard OpenVario)
+
+# magnetometer (AK8975, values in the accelerometer frame like sensord)
+MAG_EARTH = 49.0      # uT, Germany
+MAG_INCL = 66.0       # deg
+MAG_DECL = 3.5        # deg east
+MAG_HARD = (6.0, -9.0, 14.0)   # uT, cockpit field in the body frame
+MAG_SOFT = ((1.03, 0.02, 0.0), (0.02, 0.97, 0.01), (0.0, 0.01, 1.0))
+SIG_MAG = 0.4         # uT
+MAG_LSB = 0.3         # uT
+MAG_DT = 0.1          # s
+
+# GNSS (FLARM through XCSoar)
+GNSS_DT = 1.0         # s
+GNSS_LATENCY = 0.3    # s
+SIG_GNSS = 0.1        # m/s per component
 
 
 def isa_pressure(h):
@@ -92,9 +107,13 @@ class Air:
         self.s2 = [0.0, 0.0, 0.0]
         self.gw = 0.0
         self.gu = (0.0, 0.0)
-        self.wind = wind
+        self.wind_fn = wind if callable(wind) else (lambda t, w=wind: w)
+        self.t = 0.0
+        self.wind = self.wind_fn(0.0)
 
     def step(self, dt):
+        self.t += dt
+        self.wind = self.wind_fn(self.t)
         a = math.exp(-dt / self.tau)
         s = math.sqrt(1 - a * a)
         sig = (self.turb_u, self.turb_u, self.turb_w)
@@ -143,6 +162,34 @@ def scenario(name):
             return (0.0, 130.0)
         th = [(2300.0, 0.0, 150.0, 2.5), (2600.0, 300.0, 100.0, 1.5)]
         return 300.0, dict(thermals=th, turb_w=0.35, turb_u=0.5, tau=1.2, wind=(-3.0, 4.0)), pilot
+    if name == "xc":
+        # cross country: straight legs with turns, two climbs (right and left),
+        # wind that veers and increases between 400 and 500 s
+        def pilot(t):
+            if t < 60:
+                return (0.0, 110.0)
+            if t < 69:
+                return (30.0, 110.0)
+            if t < 150:
+                return (0.0, 130.0)
+            if t < 300:
+                return (45.0, 85.0)
+            if t < 480:
+                return (0.0, 140.0)
+            if t < 492:
+                return (-30.0, 120.0)
+            if t < 650:
+                return (0.0, 120.0)
+            if t < 700:
+                return (-40.0, 85.0)
+            return (0.0, 120.0)
+
+        def wind(t):
+            k = min(1.0, max(0.0, (t - 400.0) / 100.0))
+            spd = 4.7 + 1.5 * k
+            to = math.radians(58.0 + 40.0 * k)      # blowing towards (from 238 -> 278 deg)
+            return (spd * math.cos(to), spd * math.sin(to))
+        return 800.0, dict(thermals=[], turb_w=0.3, turb_u=0.4, tau=1.2, wind=wind), pilot
     raise SystemExit("unknown scenario " + name)
 
 
@@ -168,7 +215,8 @@ def mount_matrix(spec):
 
 
 def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_noise=SIG_ACC, cla=CL_ALPHA,
-        vib_freq=0.0, vib_acc=0.0, vib_rot=0.0, flex=0.0):
+        vib_freq=0.0, vib_acc=0.0, vib_rot=0.0, flex=0.0,
+        mag_disturb=None, gnss_dt=GNSS_DT, gnss_latency=GNSS_LATENCY, no_mag=False):
     rng = random.Random(seed)
     duration, air_cfg, pilot = scenario(name)
     air = Air(rng, **air_cfg)
@@ -206,14 +254,24 @@ def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_no
     energy_prev = None
     gyro_body = (0.0, 0.0, 0.0)
 
+    incl, decl = math.radians(MAG_INCL), math.radians(MAG_DECL)
+    m_ned = (MAG_EARTH * math.cos(incl) * math.cos(decl), MAG_EARTH * math.cos(incl) * math.sin(decl),
+             MAG_EARTH * math.sin(incl))
+    next_mag = 0.05
+    mag_new = None
+    next_gnss = 2.0
+    gnss_new = None
+    vel_hist = []
+
     raw = open(prefix + ".csv", "w")
     truth = open(prefix + ".truth.csv", "w")
     raw.write("# sensord raw log, version simulate.py scenario=%s seed=%d\n" % (name, seed))
     raw.write("# imu: MPU9150, gyro bias [deg/s] %.4f %.4f %.4f, orientation %s %s %s\n"
               % (gyro_cal[0], gyro_cal[1], gyro_cal[2], *MOUNT))
     raw.write("t_mono_s,static_updated,reject,p_tek_pa,p_static_pa,p_dyn_pa,kf_p_hpa,kf_dp_hpa_s,"
-              "imu_n,ax_ms2,ay_ms2,az_ms2,gx_dps,gy_dps,gz_dps\n")
-    truth.write("t,h,vz_up,tas,te_vario,w_air_up,roll_deg,pitch_deg,load,netto_free,north,east\n")
+              "imu_n,ax_ms2,ay_ms2,az_ms2,gx_dps,gy_dps,gz_dps,mx_ut,my_ut,mz_ut,gnss_vn,gnss_ve\n")
+    truth.write("t,h,vz_up,tas,te_vario,w_air_up,roll_deg,pitch_deg,load,netto_free,north,east,"
+                "heading_deg,wind_n,wind_e\n")
 
     te_true = 0.0
     while t < duration:
@@ -319,6 +377,31 @@ def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_no
                 imu_gyr_sum[i] += g_s[i] + gyro_bias[i] + rng.gauss(0, SIG_GYRO)
             imu_n += 1
 
+        # GNSS: ground velocity, delivered with latency
+        vel_hist.append((t, vel[0], vel[1]))
+        while vel_hist and vel_hist[0][0] < t - 3.0:
+            vel_hist.pop(0)
+        if t >= next_gnss:
+            next_gnss += gnss_dt
+            tv = t - gnss_latency
+            old = min(vel_hist, key=lambda e: abs(e[0] - tv))
+            vn = old[1] + rng.gauss(0, SIG_GNSS)
+            ve = old[2] + rng.gauss(0, SIG_GNSS)
+            # NMEA RMC resolution: 0.1 kn, 0.1 deg
+            spd = round(math.hypot(vn, ve) / 0.514444, 1) * 0.514444
+            trk = math.radians(round(math.degrees(math.atan2(ve, vn)), 1))
+            gnss_new = (spd * math.cos(trk), spd * math.sin(trk))
+
+        # magnetometer
+        if t >= next_mag and not no_mag:
+            next_mag += MAG_DT
+            mb = matT_vec(cols, m_ned)
+            mb = [sum(MAG_SOFT[i][j] * mb[j] for j in range(3)) + MAG_HARD[i] for i in range(3)]
+            if mag_disturb is not None and t >= mag_disturb[0] and t < mag_disturb[1]:
+                mb = [mb[0] + 15.0, mb[1] + 20.0, mb[2] - 5.0]
+            ms = sensor_from_body(mb)
+            mag_new = [round((x + rng.gauss(0, SIG_MAG)) / MAG_LSB) * MAG_LSB for x in ms]
+
         if t >= next_loop:
             next_loop += LOOP
             static_updated = loop_counter & 1
@@ -333,6 +416,11 @@ def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_no
                     imu_n, *(x / imu_n for x in imu_acc_sum), *(x / imu_n for x in imu_gyr_sum))
             else:
                 line += ",0,,,,,,\n"
+            line = line[:-1]
+            line += (",%.2f,%.2f,%.2f" % tuple(mag_new)) if mag_new else ",,,"
+            line += (",%.2f,%.2f\n" % gnss_new) if gnss_new else ",,\n"
+            mag_new = None
+            gnss_new = None
             raw.write(line)
             imu_acc_sum = [0.0, 0.0, 0.0]
             imu_gyr_sum = [0.0, 0.0, 0.0]
@@ -343,8 +431,10 @@ def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_no
             roll = math.degrees(math.atan2(yb[2], zb[2]))
             # sink of the glider itself in still air at this speed and load (for reference)
             sink = drag * v / (MASS * G)
-            truth.write("%.6f,%.3f,%.4f,%.3f,%.4f,%.4f,%.2f,%.2f,%.3f,%.4f,%.1f,%.1f\n" % (
-                t, h, -vel[2], v, te_true, -w[2], roll, pitch, n_load, te_true + sink, pos[0], pos[1]))
+            hdg = math.degrees(math.atan2(xb[1], xb[0])) % 360.0
+            truth.write("%.6f,%.3f,%.4f,%.3f,%.4f,%.4f,%.2f,%.2f,%.3f,%.4f,%.1f,%.1f,%.2f,%.3f,%.3f\n" % (
+                t, h, -vel[2], v, te_true, -w[2], roll, pitch, n_load, te_true + sink, pos[0], pos[1],
+                hdg, air.wind[0], air.wind[1]))
 
         # integrate (semi-implicit Euler)
         for i in range(3):
@@ -369,9 +459,14 @@ def main():
     ap.add_argument("--vib-acc", type=float, default=0.0, help="panel vibration acceleration amplitude (m/s^2)")
     ap.add_argument("--vib-rot", type=float, default=0.0, help="panel rocking amplitude (deg)")
     ap.add_argument("--flex", type=float, default=0.0, help="panel pitch deflection per g extra load (deg)")
+    ap.add_argument("--mag-disturb", type=float, nargs=2, metavar=("T0", "T1"),
+                    help="extra cockpit field (15, 20, -5 uT) between T0 and T1 (s)")
+    ap.add_argument("--gnss-dt", type=float, default=GNSS_DT, help="GNSS period (s)")
+    ap.add_argument("--gnss-latency", type=float, default=GNSS_LATENCY, help="GNSS latency (s)")
+    ap.add_argument("--no-mag", action="store_true", help="no magnetometer data")
     a = ap.parse_args()
     run(a.scenario, a.prefix, a.seed, a.tilt, math.radians(a.aoa0), a.tek_factor, a.acc_noise, a.cla,
-        a.vib_freq, a.vib_acc, a.vib_rot, a.flex)
+        a.vib_freq, a.vib_acc, a.vib_rot, a.flex, a.mag_disturb, a.gnss_dt, a.gnss_latency, a.no_mag)
 
 
 if __name__ == "__main__":

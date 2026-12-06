@@ -8,6 +8,7 @@ without hardware, and later with real flight logs.
 | `simulate.py` | Glider flight simulator. Writes sensor data in the format of sensord's `raw_log` plus a truth file. |
 | `../fusion_replay.c` | Runs the current sensord vario (Kalman on the TEK pressure) and the new fusion on a raw log. Build with `make fusion_replay`. |
 | `evaluate.py` | Compares both against the simulator truth, writes metrics and a plot. |
+| `evaluate_wind.py` | Heading and wind (`heading_wind.c`) against the truth: RMS/max straight vs. turning, time to first valid wind, magnetometer on/off time, `--plot`. |
 | `run_all.sh` | All scenarios in one go. |
 
 ```
@@ -127,3 +128,38 @@ Before these changes 3–6 Hz rocking made the fusion diverge (errors of 5–20 
 Slow rocking (≤ 6 Hz) is in the frequency range of real aircraft motion and
 cannot be filtered out; there the fusion is only as good as the old vario.
 Panel flex that grows with the load factor is not observable and hurts pull-ups.
+
+## Heading and wind (2026-12-06)
+
+`heading_wind.c` is an EKF with 12 states: heading, heading-rate bias,
+wind N/E, earth field N/E/D, magnetometer bias X/Y/Z, magnetometer heading
+offset, GNSS latency. It is the LARUS substitute: the heading is driven by
+the gyro (from the fusion attitude) and corrected by the GNSS ground velocity
+= heading-rotated air velocity (TAS, AoA, attitude) + wind. In straight flight
+heading and wind are not separable from one GNSS fix, only over changes of
+heading; the magnetometer bridges straight legs.
+
+Magnetometer: learned while turning (field model and offset), used as a
+heading measurement afterwards; switched on after one full circle when it
+agrees with the GNSS heading within 5 deg, off above 15 deg or 25 % field
+change, back on after 30 s agreement, relearned after 120 s off.
+
+```
+python3 tools/sim/simulate.py xc /tmp/hw/xc --seed 1     # 800 s cross country
+./fusion_replay /tmp/hw/xc.csv > /tmp/hw/xc.r.csv
+python3 tools/sim/evaluate_wind.py /tmp/hw/xc.truth.csv /tmp/hw/xc.r.csv --skip 70 --plot /tmp/hw/xc.png
+```
+
+Results xc (after the 65 s start until first circling):
+
+| Case | heading RMS | wind RMS | wind max |
+|---|---|---|---|
+| seed 1 / 2 / 3 | 1.1 / 1.5 / 0.7 deg | 0.52 / 0.63 / 0.43 m/s | 1.6 / 1.8 / 1.0 m/s |
+| without magnetometer, seed 1 | 1.2 deg | 0.73 m/s | 2.9 m/s |
+| GNSS latency 0.8 s (learned 0.87) | 1.1 deg | 0.50 m/s | 1.6 m/s |
+| same without latency learning | 7.5 deg | 1.76 m/s | 3.7 m/s |
+| magnetic disturbance 350–450 s | mag switched off at the disturbance, relearned and on again | | |
+
+The fix of the gyro bias learning (only below 3 deg/s rotation) removed an
+attitude error of up to 11 deg after circling, which made the magnetometer
+heading wrong (vertical field 44 uT) and also improved the vario.

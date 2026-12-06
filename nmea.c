@@ -22,6 +22,8 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
+#include <math.h>
 
 /**
 * @brief Implements the $POV NMEA Sentence for pressure data
@@ -367,4 +369,117 @@ unsigned char NMEA_checksum(char *string)
     value ^= string[i];
   }
   return value;
+}
+
+/**
+* @brief LARUS attitude sentence $PLARA (XCSoar driver "Larus")
+* roll (deg, positive right wing down), pitch (deg, nose up), true heading
+* (deg, empty if not known)
+*/
+int Compose_PLARA(char *sentence, float roll, float pitch, int heading_valid, float heading)
+{
+	int length;
+
+	if (heading_valid)
+		length = sprintf(sentence, "$PLARA,%.1f,%.1f,%.1f", roll, pitch, heading);
+	else
+		length = sprintf(sentence, "$PLARA,%.1f,%.1f,", roll, pitch);
+	sprintf(sentence + length, "*%02X\r\n", NMEA_checksum(sentence));
+	return 1;
+}
+
+/**
+* @brief LARUS wind sentence $PLARW, average wind: direction it comes from
+* (deg) and speed (km/h)
+*/
+int Compose_PLARW(char *sentence, float direction, float speed_kmh)
+{
+	int length = sprintf(sentence, "$PLARW,%.0f,%.1f,A,A", direction, speed_kmh);
+
+	sprintf(sentence + length, "*%02X\r\n", NMEA_checksum(sentence));
+	return 1;
+}
+
+/**
+* @brief Check the checksum of a received sentence "$...*hh"
+* @return 1 if valid, 0 otherwise
+*/
+int NMEA_verify(const char *line)
+{
+	const char *star = strrchr(line, '*');
+	unsigned char value = 0;
+	unsigned int given;
+	const char *p;
+
+	if (line[0] != '$' || !star)
+		return 0;
+	for (p = line + 1; p < star; p++)
+		value ^= (unsigned char)*p;
+	if (sscanf(star + 1, "%2x", &given) != 1)
+		return 0;
+	return value == given;
+}
+
+/* n-th comma separated field (0 = sentence name), copied to buf */
+static int nmea_field(const char *line, int n, char *buf, int size)
+{
+	const char *p = line, *end;
+	int len;
+
+	while (n-- > 0) {
+		p = strchr(p, ',');
+		if (!p)
+			return 0;
+		p++;
+	}
+	end = p + strcspn(p, ",*\r\n");
+	len = end - p;
+	if (len >= size)
+		len = size - 1;
+	memcpy(buf, p, len);
+	buf[len] = '\0';
+	return 1;
+}
+
+/**
+* @brief Ground velocity from $GPRMC / $GNRMC (any talker)
+* @return 1 if the sentence is a valid RMC with a fix, 0 otherwise
+*/
+int Parse_RMC(const char *line, float *vn, float *ve)
+{
+	char status[4], speed[16], track[16];
+	double v, a;
+
+	if (strlen(line) < 7 || line[0] != '$' || strncmp(line + 3, "RMC,", 4) != 0)
+		return 0;
+	if (!NMEA_verify(line))
+		return 0;
+	if (!nmea_field(line, 2, status, sizeof(status)) || status[0] != 'A')
+		return 0;
+	if (!nmea_field(line, 7, speed, sizeof(speed)) || !nmea_field(line, 8, track, sizeof(track)) ||
+	    speed[0] == '\0')
+		return 0;
+	v = atof(speed) * 0.514444;            // knots -> m/s
+	a = track[0] ? atof(track) * M_PI / 180.0 : 0.0;
+	*vn = (float)(v * cos(a));
+	*ve = (float)(v * sin(a));
+	return 1;
+}
+
+/**
+* @brief Settings from XCSoar on the OpenVario driver: $POV,C,<key>,<value>
+* (MC MacCready, WL ballast overload = total mass / polar reference mass,
+* BU bugs)
+* @return 1 if parsed
+*/
+int Parse_POV_C(const char *line, char *key, int key_size, float *value)
+{
+	char v[24];
+
+	if (strncmp(line, "$POV,C,", 7) != 0 || !NMEA_verify(line))
+		return 0;
+	if (!nmea_field(line, 2, key, key_size) || !nmea_field(line, 3, v, sizeof(v)) || v[0] == '\0')
+		return 0;
+	*value = (float)atof(v);
+	return 1;
 }
