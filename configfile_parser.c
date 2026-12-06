@@ -135,6 +135,11 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 							fprintf(stderr, "Ignoring invalid line: %s", line);
 					}
 
+					// port of the main connection to XCSoar ($POV, OpenVario driver)
+					// format: xcsoar_port <port>
+					if (strcmp(tmp,"xcsoar_port") == 0)
+						sscanf(line, "%19s %d", tmp, &config->xcsoar_port);
+
 					// LARUS sentences (attitude, heading, wind) on a second
 					// connection, for an XCSoar device with the Larus driver
 					// format: larus_output [port]

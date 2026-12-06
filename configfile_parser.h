@@ -38,6 +38,7 @@ typedef struct {
 	char raw_log_dir[48];
 	char fusion_enabled;
 	char te_from_fusion;
+	int xcsoar_port;        // main $POV connection to XCSoar (OpenVario driver)
 	int larus_port;         // LARUS sentences to XCSoar (0 = off)
 	int gnss_port;          // GNSS from XCSoar (NmeaOut device, 0 = off)
 	float gnss_latency;     // s, start value (adapted in flight)

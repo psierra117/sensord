@@ -895,6 +895,7 @@ int main (int argc, char **argv) {
 	config.timing_mult       = 50;
 	config.timing_off        = 12;
 	config.output_POV_E      = config.output_POV_P_Q = config.output_POV_T = config.output_POV_H = 0;
+	config.xcsoar_port = 4353;
 
 	vf_init(&fusion);
 	imu_sensor.fd = -1;
@@ -1348,7 +1349,7 @@ int main (int argc, char **argv) {
 		if (sock == -1) fprintf(stderr, "could not create socket\n");
 		server.sin_addr.s_addr = inet_addr("127.0.0.1");
 		server.sin_family = AF_INET;
-		server.sin_port = htons(4353);
+		server.sin_port = htons(config.xcsoar_port);
 
 		// try to connect to XCSoar
 		while (connect(sock, (struct sockaddr *)&server, sizeof(server)) < 0)
@@ -1397,6 +1398,7 @@ void print_runtime_config(void)
 	fprintf(stderr, "  Output A/G: \t%s\n", config.output_POV_A_G ? "yes" : "no");
 	fprintf(stderr, "Raw log dir: \t%s\n", config.raw_log_dir[0] ? config.raw_log_dir : "(off)");
 	fprintf(stderr, "Vario fusion: \t%s\n", !config.fusion_enabled ? "off" : config.te_from_fusion ? "te" : "on");
+	fprintf(stderr, "XCSoar port: \t%d (LARUS %d, GNSS %d)\n", config.xcsoar_port, config.larus_port, config.gnss_port);
 	if (config.fusion_enabled)
 		fprintf(stderr, "  AoA coeff %.2f, TEK %s %.3f, output tau %.2f s\n", fusion.aoa_coeff,
 			fusion.use_tek ? "on" : "off", fusion.tek_factor, fusion.out_tau);
