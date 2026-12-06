@@ -40,6 +40,7 @@
 #define PSI_KNOWN (6.0 * DEG)
 #define HEADING_VALID (10.0 * DEG)
 #define WIND_VALID 1.5        // m/s per component
+#define WIND_GNSS_MAX_AGE 30.0  // s without GNSS (FLARM lost): wind not valid
 #define MAG_BIAS_KNOWN 3.0    // uT per horizontal axis
 
 // low pass time constants for the magnetometer health
@@ -229,7 +230,18 @@ static void update_outputs(t_heading_wind *hw)
 	hw->wind_n = (float)hw->x[HW_WN];
 	hw->wind_e = (float)hw->x[HW_WE];
 	hw->heading_valid = hw->init && hw->P[HW_PSI][HW_PSI] < HEADING_VALID * HEADING_VALID;
-	hw->wind_valid = hw->init && hw->P[HW_WN][HW_WN] < WIND_VALID * WIND_VALID &&
+	if (hw->init) {
+		bool lost = hw->t - hw->t_gnss >= WIND_GNSS_MAX_AGE;
+		if (lost != hw->gnss_lost) {
+			hw->gnss_lost = lost;
+			fprintf(stderr, "heading/wind: t=%.0f s GNSS %s\n", hw->t,
+				lost ? "lost (FLARM?), wind no longer sent, heading from gyro/magnetometer"
+				     : "back");
+		}
+	}
+	// without GNSS the wind is only the last measured one: not sent
+	hw->wind_valid = hw->init && hw->t - hw->t_gnss < WIND_GNSS_MAX_AGE &&
+		hw->P[HW_WN][HW_WN] < WIND_VALID * WIND_VALID &&
 		hw->P[HW_WE][HW_WE] < WIND_VALID * WIND_VALID;
 }
 
@@ -384,6 +396,7 @@ int hw_update_gnss(t_heading_wind *hw, float vn, float ve)
 	}
 	hw->gnss_reject_run = 0;
 	hw->gnss_used++;
+	hw->t_gnss = hw->t;
 	hw->x[HW_LAT] = fmax(0.0, fmin(LATENCY_MAX, hw->x[HW_LAT]));
 	update_outputs(hw);
 	return 1;

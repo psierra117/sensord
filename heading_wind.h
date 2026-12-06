@@ -112,6 +112,8 @@ typedef struct {
 	float mag_turn;          // rad of heading change while learning
 	unsigned long mag_rejected;
 	unsigned long gnss_rejected;
+	double t_gnss;           // time of the last used GNSS velocity
+	bool gnss_lost;
 	unsigned long gnss_used;
 	int gnss_reject_run;
 
