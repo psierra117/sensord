@@ -162,6 +162,25 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 					if (strcmp(tmp,"gnss_latency") == 0)
 						sscanf(line, "%19s %f", tmp, &config->gnss_latency);
 
+					// IMU self calibration after Larus (default on)
+					// format: imu_autocal [on|off]
+					if (strcmp(tmp,"imu_autocal") == 0)
+					{
+						char arg[8] = "on";
+						sscanf(line, "%19s %7s", tmp, arg);
+						config->imu_autocal = strcmp(arg, "off") != 0;
+					}
+
+					// attitude and wind to XCSoar only after the six position
+					// accelerometer calibration (default on)
+					// format: imu_require_cal [on|off]
+					if (strcmp(tmp,"imu_require_cal") == 0)
+					{
+						char arg[8] = "on";
+						sscanf(line, "%19s %7s", tmp, arg);
+						config->imu_require_cal = strcmp(arg, "off") != 0;
+					}
+
 					// magnetometer of the MPU-9150 (default on)
 					// format: imu_mag [on|off]
 					if (strcmp(tmp,"imu_mag") == 0)

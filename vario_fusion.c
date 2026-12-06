@@ -3,6 +3,12 @@
     Copyright (C) 2014-2026  The openvario project
     A detailed list of copyright holders can be found in the file "AUTHORS"
 
+    The circling state (turn rate limits, 10 s hysteresis) and the gyro bias
+    integration in straight flight only follow the Larus flight sensor,
+    larus-breeze/sw_algorithms_lib (commit ff3db42), NAV_Algorithms/AHRS.cpp
+    and NAV_tuning_parameters.h, Copyright 2021 Dr. Klaus Schaefer, GNU
+    General Public License, version 3 or (at your option) any later version.
+
     This program is free software; you can redistribute it and/or
     modify it under the terms of the GNU General Public License
     as published by the Free Software Foundation; either version 3
@@ -41,6 +47,9 @@
 
 // initial alignment only without acceleration (|f| = g) and rotation
 #define ALIGN_G_TOL 0.04
+#define G_REF_RATE_MAX (1.0 * M_PI / 180.0)   // at rest
+#define G_REF_MAX_DEV 0.25
+#define G_REF_TAU 1.0
 
 // a vertical speed beyond this means the filter diverged
 #define DIVERGED_MS 25.0
@@ -53,6 +62,11 @@
 
 // largest angular rate (rad/s) at which the gyro bias is learned
 #define BIAS_RATE_MAX (3.0 * M_PI / 180.0)
+// circling state, values from Larus NAV_tuning_parameters.h
+#define CIRCLE_LIMIT 10.0          // s into / out of circling
+#define HIGH_TURN_RATE (4.0 * M_PI / 180.0)
+#define LOW_TURN_RATE (0.5 * M_PI / 180.0)
+#define TURN_RATE_TAU 0.5          // s
 
 // limit of the angle of attack offset (rad)
 #define DA_MAX 0.26
@@ -63,6 +77,7 @@ void vf_init(t_vario_fusion *vf)
 {
 	memset(vf, 0, sizeof(*vf));
 	vf->align_v0 = -1.0;
+	vf->g_ref = (float)G;
 
 	vf->ahrs_kp = 0.15f;
 	vf->ahrs_ki = 0.01f;
@@ -170,7 +185,7 @@ static void ahrs_update(t_vario_fusion *vf, const float fs[3], const float ws[3]
 	n = sqrt(gm[0] * gm[0] + gm[1] * gm[1] + gm[2] * gm[2]);
 
 	// only trust it if it looks like gravity
-	if (fabs(n - G) < 0.2 * G) {
+	if (fabs(n - vf->g_ref) < 0.2 * G) {
 		double d[3] = { gm[0] / n, gm[1] / n, gm[2] / n };
 		// estimated down direction in the body frame
 		double de[3] = { R[2][0], R[2][1], R[2][2] };
@@ -180,13 +195,31 @@ static void ahrs_update(t_vario_fusion *vf, const float fs[3], const float ws[3]
 		e[2] = d[0] * de[1] - d[1] * de[0];
 	}
 
+	// circling state (after Larus AHRS_type::update_circling_state): turn
+	// rate about the vertical, low pass, with a 10 s hysteresis counter
+	{
+		double r = R[2][0] * (ws[0] - vf->gyro_bias[0]) + R[2][1] * (ws[1] - vf->gyro_bias[1]) +
+			   R[2][2] * (ws[2] - vf->gyro_bias[2]);
+		double ra;
+
+		vf->turn_rate_lp += (float)((r - vf->turn_rate_lp) * dt / (TURN_RATE_TAU + dt));
+		ra = fabs(vf->turn_rate_lp);
+		if (ra > HIGH_TURN_RATE && vf->circling_counter < CIRCLE_LIMIT)
+			vf->circling_counter = (float)fmin(CIRCLE_LIMIT, vf->circling_counter + dt);
+		if (ra < LOW_TURN_RATE && vf->circling_counter > 0)
+			vf->circling_counter = (float)fmax(0.0, vf->circling_counter - dt);
+		vf->flight_state = vf->circling_counter <= 0 ? VF_STRAIGHT :
+			vf->circling_counter >= CIRCLE_LIMIT ? VF_CIRCLING : VF_TRANSITION;
+	}
+
 	kp = vf->run_t < ALIGN_TIME ? ALIGN_KP : vf->ahrs_kp;
 	// gyro bias only in calm straight flight: in turns the gravity reference
 	// has small systematic errors that the integrator would collect as bias
 	// (several degrees of attitude error after circling)
 	{
 		double r0 = ws[0] - vf->gyro_bias[0], r1 = ws[1] - vf->gyro_bias[1], r2 = ws[2] - vf->gyro_bias[2];
-		learn_bias = vf->run_t >= ALIGN_TIME && sqrt(r0 * r0 + r1 * r1 + r2 * r2) < BIAS_RATE_MAX;
+		learn_bias = vf->run_t >= ALIGN_TIME && sqrt(r0 * r0 + r1 * r1 + r2 * r2) < BIAS_RATE_MAX &&
+			vf->flight_state == VF_STRAIGHT;
 	}
 	for (k = 0; k < 3; k++) {
 		if (learn_bias)
@@ -347,6 +380,27 @@ void vf_predict(t_vario_fusion *vf, const float f_body[3], const float gyro_body
 	if (dt <= 0.0f || dt > 0.5f)
 		dt = 0.0125f;
 
+	// what the accelerometer shows as 1 g: on the ground at rest. An
+	// uncalibrated MPU-9150 may be off by 15 % (offsets up to 150 mg),
+	// the alignment checks compare with this value
+	if (!vf->airspeed_valid) {
+		double n = sqrt((double)f_body[0] * f_body[0] + (double)f_body[1] * f_body[1] + (double)f_body[2] * f_body[2]);
+		double w = sqrt((double)(gyro_body[0] - vf->gyro_bias[0]) * (gyro_body[0] - vf->gyro_bias[0]) +
+				(double)(gyro_body[1] - vf->gyro_bias[1]) * (gyro_body[1] - vf->gyro_bias[1]) +
+				(double)(gyro_body[2] - vf->gyro_bias[2]) * (gyro_body[2] - vf->gyro_bias[2]));
+
+		if (w < G_REF_RATE_MAX && fabs(n - G) < G_REF_MAX_DEV * G) {
+			vf->g_ref_time += dt;
+			vf->g_ref_lp += (n - vf->g_ref_lp) * dt / (G_REF_TAU + dt);
+			if (vf->g_ref_time < dt * 1.5)
+				vf->g_ref_lp = (float)n;
+			if (vf->g_ref_time > 3 * G_REF_TAU)
+				vf->g_ref = vf->g_ref_lp;
+		} else {
+			vf->g_ref_time = 0;
+		}
+	}
+
 	if (!vf->ahrs_init) {
 		// average first: a vibrating panel makes single samples useless
 		int k;
@@ -375,7 +429,7 @@ void vf_predict(t_vario_fusion *vf, const float f_body[3], const float gyro_body
 			// or push-over looks like a pitch angle to the accelerometer)
 			if (flying && vf->init_t < ALIGN_FLIGHT_TIME)
 				return;
-			if (fabs(n - G) < ALIGN_G_TOL * G && w < ALIGN_RATE_MAX &&
+			if (fabs(n - vf->g_ref) < ALIGN_G_TOL * G && w < ALIGN_RATE_MAX &&
 			    (!flying || dv < ALIGN_DV_MAX)) {
 				ahrs_init_from_acc(vf, fm);
 				vf->run_t = 0;

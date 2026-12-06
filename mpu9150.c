@@ -251,7 +251,7 @@ int mpu9150_read_fifo(t_mpu9150 *sensor)
 	uint8_t buf[MAX_READ_SAMPLES * SAMPLE_BYTES];
 	uint8_t cnt[2];
 	int count, n, i, k;
-	float acc[3] = {0, 0, 0}, gyro[3] = {0, 0, 0};
+	float acc[3] = {0, 0, 0}, gyro[3] = {0, 0, 0}, acc_raw[3] = {0, 0, 0};
 
 	sensor->samples = 0;
 	if (!sensor->present)
@@ -281,14 +281,19 @@ int mpu9150_read_fifo(t_mpu9150 *sensor)
 
 	for (i = 0; i < n; i++) {
 		const uint8_t *s = &buf[i * SAMPLE_BYTES];
+		float a[3];
 
 		for (k = 0; k < 3; k++) {
-			float a = be16(s + 2 * k) * (STANDARD_GRAVITY / ACCEL_LSB_PER_G);
+			a[k] = be16(s + 2 * k) * (STANDARD_GRAVITY / ACCEL_LSB_PER_G);
+			acc_raw[k] += a[k];
+		}
+		imu_cal_acc(sensor->cal, a);
+		for (k = 0; k < 3; k++) {
 			float g = be16(s + 6 + 2 * k) / GYRO_LSB_PER_DPS;
 
-			acc[k] += a;
+			acc[k] += a[k];
 			gyro[k] += g;
-			sensor->acc_sum[k] += a;
+			sensor->acc_sum[k] += a[k];
 			sensor->gyro_sum[k] += g - sensor->gyro_bias[k];
 		}
 	}
@@ -296,6 +301,7 @@ int mpu9150_read_fifo(t_mpu9150 *sensor)
 
 	for (k = 0; k < 3; k++) {
 		sensor->acc[k] = acc[k] / n;
+		sensor->acc_raw[k] = acc_raw[k] / n;
 		sensor->gyro[k] = gyro[k] / n;
 	}
 	sensor->samples = n;
@@ -363,6 +369,8 @@ void mpu9150_defaults(t_mpu9150 *sensor)
 	sensor->rotation_setting = IMU_ROTATION_AUTO;
 	sensor->aligned = false;
 	sensor->mag_enabled = true;
+	sensor->cal = NULL;
+	sensor->g_ref = STANDARD_GRAVITY;
 }
 
 /*
@@ -511,7 +519,7 @@ int mpu9150_calibration_finish(t_mpu9150 *sensor)
 			double m = sensor->cal_acc_sum[k] / sensor->cal_n;
 			a += m * m;
 		}
-		a = sqrt(a) / STANDARD_GRAVITY;
+		a = sqrt(a) / (sensor->g_ref > 0 ? sensor->g_ref : STANDARD_GRAVITY);
 		if (fabs(a - 1.0) > CAL_MAX_G_DEV) {
 			fprintf(stderr, "MPU9150: aircraft accelerating or turning during startup (%.2f g), bias not set\n", a);
 			return 1;
@@ -558,6 +566,10 @@ int mpu9150_take_mean(t_mpu9150 *sensor, float acc[3], float gyro[3])
 		acc[k] = s * sensor->acc_sum[i] / n;
 		gyro[k] = s * sensor->gyro_sum[i] / n;
 	}
+	if (sensor->aligned) {
+		imu_cal_mount(sensor->cal, acc);
+		imu_cal_mount(sensor->cal, gyro);
+	}
 
 	sensor->acc_sum[0] = sensor->acc_sum[1] = sensor->acc_sum[2] = 0.0;
 	sensor->gyro_sum[0] = sensor->gyro_sum[1] = sensor->gyro_sum[2] = 0.0;
@@ -579,6 +591,8 @@ int mpu9150_last_body(const t_mpu9150 *sensor, float acc[3], float gyro_rad[3])
 		acc[k] = s * sensor->acc[i];
 		gyro_rad[k] = s * (sensor->gyro[i] - sensor->gyro_bias[i]) * (float)(M_PI / 180.0);
 	}
+	imu_cal_mount(sensor->cal, acc);
+	imu_cal_mount(sensor->cal, gyro_rad);
 	return sensor->samples;
 }
 
@@ -672,5 +686,6 @@ int mpu9150_mag_body(const t_mpu9150 *sensor, float m[3])
 		return 0;
 	for (k = 0; k < 3; k++)
 		m[k] = sensor->axis_sign[k] * sensor->mag[sensor->axis_index[k]];
+	imu_cal_mount(sensor->cal, m);
 	return 1;
 }

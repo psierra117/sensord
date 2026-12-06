@@ -42,6 +42,8 @@ typedef struct {
 	int larus_port;         // LARUS sentences to XCSoar (0 = off)
 	int gnss_port;          // GNSS from XCSoar (NmeaOut device, 0 = off)
 	float gnss_latency;     // s, start value (adapted in flight)
+	char imu_autocal;       // IMU self calibration (imu_cal.h), default on
+	char imu_require_cal;   // attitude and wind to XCSoar only with a calibrated accelerometer
 	float vario_x_accel;
 	double timing_log;
 	double timing_mult;

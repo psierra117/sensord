@@ -2,3 +2,26 @@
 
 # sensord
 Daemon to poll air data from Openvario sensorboard
+
+## sensord_fusion
+
+This fork adds `sensord_fusion`: the MPU-9150 IMU of the sensorboard for an
+inertial vario, attitude, heading and wind (Larus compatible NMEA output for
+XCSoar), see [docs/sensord_fusion.md](docs/sensord_fusion.md) (German).
+
+## License
+
+GPL-3.0-or-later, see the file headers and [AUTHORS](AUTHORS).
+
+Third party code:
+
+- **Larus flight sensor firmware**
+  ([larus-breeze/sw_algorithms_lib](https://github.com/larus-breeze/sw_algorithms_lib),
+  Copyright 2021-2026 Dr. Klaus Schaefer, GPL-3.0-or-later): the six position
+  accelerometer calibration and the mounting trim (`imu_cal.c`, from
+  `organizer.cpp`/`organizer.h`) and the circling state of the AHRS
+  (`vario_fusion.c`, from `AHRS.cpp` and `NAV_tuning_parameters.h`), ported
+  to C and adapted. sensord_fusion is not a Larus product and not affiliated
+  with the larus-breeze project; the name is used to describe the
+  compatibility of the NMEA output (`$PLARA`, `$PLARW`, see
+  [doc_larus](https://github.com/larus-breeze/doc_larus), CC-BY-SA-4.0).

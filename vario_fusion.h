@@ -46,6 +46,8 @@
 
 #pragma once
 
+enum { VF_STRAIGHT, VF_TRANSITION, VF_CIRCLING };
+
 #include <stdbool.h>
 
 #define VF_NX 6
@@ -84,6 +86,15 @@ typedef struct {
 	float init_t;           // time accumulated (s)
 	double init_w[3];       // accumulated rotation rate (alignment check)
 	double align_v0, align_v; // airspeed at the start / end of the alignment window
+	// flight state after Larus (AHRS_type::update_circling_state): turn
+	// rate low pass, counter 0 .. CIRCLE_LIMIT (s), into circling above
+	// 4 deg/s, out below 0.5 deg/s
+	float turn_rate_lp;         // rad/s, signed (body rates projected on down)
+	float circling_counter;     // s
+	int flight_state;           // VF_STRAIGHT, VF_TRANSITION, VF_CIRCLING
+	// |specific force| at rest on the ground (m/s^2): 1 g as the
+	// (possibly uncalibrated) accelerometer shows it
+	float g_ref, g_ref_lp, g_ref_time;
 	unsigned long align_waits;  // alignment postponed (accelerating / turning)
 	unsigned long restarts;     // restarts after divergence
 	float run_t;            // time since the attitude was initialised (s)

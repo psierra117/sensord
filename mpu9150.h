@@ -31,6 +31,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "imu_cal.h"
+
 #define MPU9150_DEFAULT_ADDRESS 0x68
 #define MPU9150_SAMPLE_RATE_HZ  100
 
@@ -88,9 +90,15 @@ typedef struct {
 	int cal_n;
 	float cal_spread;       // largest gyro spread during the calibration (deg/s)
 
+	// self calibration (accelerometer in the sensor frame, mounting trim
+	// in the body frame), NULL = none
+	const t_imu_cal *cal;
+	// 1 g as the accelerometer shows it, for the startup checks
+	float g_ref;
 	// mean of the samples read by the last mpu9150_read_fifo() call,
 	// sensor frame, without bias correction
-	float acc[3];   // m/s^2
+	float acc[3];   // m/s^2, calibrated
+	float acc_raw[3];   // m/s^2, as read (raw log)
 	float gyro[3];  // deg/s
 	int samples;
 

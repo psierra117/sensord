@@ -164,3 +164,58 @@ Results xc (after the 65 s start until first circling):
 The fix of the gyro bias learning (only below 3 deg/s rotation) removed an
 attitude error of up to 11 deg after circling, which made the magnetometer
 heading wrong (vertical field 44 uT) and also improved the vario.
+
+## IMU self calibration after Larus (2026-12-06)
+
+`imu_cal.c` ports two procedures of the Larus flight sensor (see the file
+header): the six position accelerometer calibration and the mounting trim.
+The simulator models one device over several flights with `--device N`
+(accelerometer offset independent of the seed, sigma `--acc-bias`);
+`sixpos.py` writes the workshop log (device on six sides, one slanted
+position that has to be rejected, `--tilt-err` for an inexact housing).
+
+Device 7, `--acc-bias 1.0` (offsets 1.1, -1.4, -1.7 m/s^2, the limit of
+the MPU-9150 data sheet), panel tilted 10 deg, flights seeds 2–4:
+
+| calibration file | heading rms | wind rms | vario (mixed) |
+|---|---|---|---|
+| none | 6.7–9.4 deg | 2.9–4.3 m/s | not aligned (classic vario sent) |
+| six positions | 3.7–4.7 deg | 0.54–0.63 m/s | 0.52 |
+| plus trim learned in flight 1 | 1.1–1.6 deg | 0.49–0.88 m/s | 0.52 |
+
+The six position result matches the simulated offsets within 3 mm/s^2 with
+up to 9 deg tilt per side (the tilt is computed from the horizontal axes
+and corrected; Larus requires 2.3 deg).
+
+Findings that changed the procedures:
+
+- **Offset or tilt:** in straight flight an accelerometer offset looks like
+  a panel tilt. A trim learned with uncalibrated offsets (7 deg roll from a
+  1.4 m/s^2 Y offset) acts differently in a turn and let the heading run
+  away by up to 80 deg. The trim is therefore only learned with a
+  calibrated accelerometer, and attitude and wind go to XCSoar only then
+  (`imu_require_cal`). The GNSS velocity residual does not reveal this case:
+  the filter turns the attitude error into a wrong but consistent wind.
+- **Alignment:** the 1 g check of the alignment (4 %) never passed with a
+  0.18 g offset; the fusion now learns |f| at rest on the ground (`g_ref`,
+  also stored for a start in flight).
+- **Pitch convention:** as in Larus the aircraft is level in straight
+  flight. Against the simulated fuselage (about 2 deg nose up at cruise)
+  this costs about 0.2 deg heading rms in circles; the horizon in XCSoar
+  shows 0 deg in straight flight.
+
+Tested and **not** taken over:
+
+- **3D magnetometer calibration** (`compass_calibrator_3D`, 40 heading
+  sectors per circling direction, least squares, IIR blending): the fit
+  needs heading and attitude as reference. With the 1 Hz FLARM GNSS this
+  reference has systematic errors while circling; the fitted matrix was off
+  (Y gain 0.957 instead of 1.031, offsets 2–4 uT), and heading and wind got
+  worse (mean of 6 flights: wind 0.56 -> 0.66 m/s, straight heading
+  1.06 -> 1.26 deg). The fast one-direction mode is badly conditioned with
+  steady circles (all samples on a cone). Larus has 10 Hz GNSS or a dual
+  antenna heading.
+- **Earth field model** and an inclination check: without the 3D
+  calibration the measured inclination scatters 4–8 deg (soft iron,
+  attitude), too much to detect a disturbance; the existing checks switch
+  the magnetometer off at a disturbance also without GNSS (gyro heading).

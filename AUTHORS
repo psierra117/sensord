@@ -4,3 +4,8 @@ Copyright (C) 2014  The openvario project
 The following people and organizations have contributed code to openvario.org:
 
 Timo Bruderek <timo.bruderek@gmx.de>
+
+Parts of the IMU self calibration (imu_cal.c) and the circling state in
+vario_fusion.c are ported from the Larus flight sensor firmware,
+https://github.com/larus-breeze/sw_algorithms_lib,
+Copyright 2021-2026 Dr. Klaus Schaefer, GPL-3.0-or-later.

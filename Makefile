@@ -3,10 +3,10 @@
 CFLAGS += -std=c11 -D_GNU_SOURCE
 CFLAGS += -g -Wall -Wextra
 EXECUTABLE = sensord sensorcal compdata
-_OBJ = wait.o ms5611.o ams5915.o ads1110.o main.o nmea.o KalmanFilter1d.o cmdline_parser.o configfile_parser.o vario.o AirDensity.o 24c16.o ds2482.o humidity.o log.o mpu9150.o vario_fusion.o heading_wind.o xcsoar_link.o
+_OBJ = wait.o ms5611.o ams5915.o ads1110.o main.o nmea.o KalmanFilter1d.o cmdline_parser.o configfile_parser.o vario.o AirDensity.o 24c16.o ds2482.o humidity.o log.o mpu9150.o vario_fusion.o heading_wind.o xcsoar_link.o imu_cal.o
 _OBJ_CAL = wait.o 24c16.o ams5915.o sensorcal.o log.o
-_OBJ_REPLAY = KalmanFilter1d.o vario.o vario_fusion.o heading_wind.o
-_OBJ_COMPDATA = wait.o ms5611.o compdata.o cmdline_parser.o configfile_parser.o ds2482.o log.o mpu9150.o vario_fusion.o
+_OBJ_REPLAY = KalmanFilter1d.o vario.o vario_fusion.o heading_wind.o imu_cal.o
+_OBJ_COMPDATA = wait.o ms5611.o compdata.o cmdline_parser.o configfile_parser.o ds2482.o log.o mpu9150.o vario_fusion.o imu_cal.o
 OBJ = $(patsubst %,$(ODIR)/%,$(_OBJ))
 OBJ_CAL = $(patsubst %,$(ODIR)/%,$(_OBJ_CAL))
 OBJ_REPLAY = $(patsubst %,$(ODIR)/%,$(_OBJ_REPLAY))

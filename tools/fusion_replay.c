@@ -30,12 +30,16 @@
  *   -t tau      output low pass time constant in s (default 0.5)
  *   -o "+x -y -z"  mounting orientation, overrides the log header
  *   -p name=value  set a filter parameter (see vario_fusion.h), repeatable
+ *   -c file     IMU self calibration to apply (imu_cal.h), as sensord at start
+ *   -C file     write the calibration learned during the replay to this file
+ *   -L          no self calibration learning
  */
 
 #include "../KalmanFilter1d.h"
 #include "../vario.h"
 #include "../vario_fusion.h"
 #include "../heading_wind.h"
+#include "../imu_cal.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -50,6 +54,7 @@ static int axis_index[3] = { 0, 1, 2 };
 static float axis_sign[3] = { 1, 1, 1 };
 static float gyro_bias[3] = { 0, 0, 0 };
 static int have_orientation = 0;
+static t_imu_cal cal;
 
 static int parse_orientation(const char *s)
 {
@@ -160,17 +165,23 @@ int main(int argc, char **argv)
 	double t_last_tek = 0;
 	float vario_old = 0;
 
+	char *cal_in = NULL, *cal_out = NULL;
+
 	vf_init(&vf);
 	hw_init(&hw);
+	imu_cal_init(&cal);
 	for (i = 0; i < C_N; i++)
 		col_index[i] = i < C_IMUN ? i : (i < C_MX ? i + 2 : -1);   // old logs without header
 
-	while ((c = getopt(argc, argv, "k:nt:o:p:")) != -1) {
+	while ((c = getopt(argc, argv, "k:nt:o:p:c:C:L")) != -1) {
 		switch (c) {
 		case 'k': vf.tek_factor = atof(optarg); break;
 		case 'n': vf.use_tek = false; break;
 		case 't': vf.out_tau = atof(optarg); break;
 		case 'o': orientation_arg = optarg; break;
+		case 'c': cal_in = optarg; break;
+		case 'C': cal_out = optarg; break;
+		case 'L': cal.learn = false; break;
 		case 'p':
 			if (set_param(&vf, optarg) < 0) {
 				fprintf(stderr, "unknown parameter %s\n", optarg);
@@ -196,11 +207,16 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
+	if (cal_in && imu_cal_load(&cal, cal_in, 0) < 0)
+		fprintf(stderr, "no calibration file %s\n", cal_in);
+	if (!cal.acc_valid && cal.gref_valid)
+		vf.g_ref = cal.gref;
+
 	KalmanFilter1d_reset(&kf);
 	kf.var_x_accel_ = 0.3f;
 
 	printf("t,te_old,te_new,te_new_raw,vz_new,tas,roll_deg,pitch_deg,bz,bx,acc_path,alpha_deg,acc_up,da_deg,acc_n,"
-	       "heading_deg,heading_valid,wind_n,wind_e,wind_valid,mag_state,mag_err_deg,fus_ok,te_sent\n");
+	       "heading_deg,heading_valid,wind_n,wind_e,wind_valid,mag_state,mag_err_deg,fus_ok,te_sent,flight_state\n");
 
 	while (fgets(line, sizeof(line), fp)) {
 		double t, v;
@@ -266,12 +282,30 @@ int main(int argc, char **argv)
 			float dt = imu_n * 0.01f;
 			int k;
 
+			{
+				float gs[3];
+				for (k = 0; k < 3; k++)
+					gs[k] = g[k] - gyro_bias[k];
+				imu_cal_learn_acc(&cal, a, gs, dt, p_dyn < IMU_CAL_GROUND_PA);
+			}
+			imu_cal_acc(&cal, a);
 			for (k = 0; k < 3; k++) {
 				int s = axis_index[k];
 				f_body[k] = axis_sign[k] * a[s];
 				w_body[k] = axis_sign[k] * (g[s] - gyro_bias[s]) * (float)(M_PI / 180.0);
 			}
+			imu_cal_mount(&cal, f_body);
+			imu_cal_mount(&cal, w_body);
 			vf_predict(&vf, f_body, w_body, dt);
+			if (p_dyn < IMU_CAL_GROUND_PA && vf.g_ref_time > 3.0f)
+				imu_cal_learn_gref(&cal, 0, vf.g_ref);
+			if (vf.kf_init) {
+				float wc[3];
+				for (k = 0; k < 3; k++)
+					wc[k] = w_body[k] - vf.gyro_bias[k];
+				imu_cal_learn_mount(&cal, 0, vf.airspeed_valid, vf.flight_state == VF_STRAIGHT, vf.g_ref,
+						    vf.roll, vf.pitch, f_body, wc, dt);
+			}
 
 			// --- heading and wind
 			if (vf.kf_init) {
@@ -297,6 +331,7 @@ int main(int argc, char **argv)
 				int k;
 				for (k = 0; k < 3; k++)
 					mb[k] = axis_sign[k] * ms[axis_index[k]];
+				imu_cal_mount(&cal, mb);
 				hw_update_mag(&hw, mb);
 			}
 			if (col(field, n, C_GVN, &gvn) && col(field, n, C_GVE, &gve))
@@ -304,14 +339,14 @@ int main(int argc, char **argv)
 		}
 
 		printf("%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.2f,%.2f,%.4f,%.4f,%.4f,%.3f,%.4f,%.3f,%.4f,"
-		       "%.2f,%d,%.3f,%.3f,%d,%d,%.2f,%d,%.4f\n",
+		       "%.2f,%d,%.3f,%.3f,%d,%d,%.2f,%d,%.4f,%d\n",
 		       t, vario_old, vf.te_vario, vf.te_vario_raw, vf.vz,
 		       vf.airspeed_valid ? vf.x[3] : 0.0,
 		       vf.roll * 180 / M_PI, vf.pitch * 180 / M_PI, vf.x[2], vf.x[4],
 		       vf.acc_x, vf.alpha * 180 / M_PI, vf.acc_up, vf.x[5] * 180 / M_PI, vf.acc_n,
 		       hw.heading * 180 / M_PI, hw.heading_valid, hw.wind_n, hw.wind_e, hw.wind_valid,
 		       hw.mag_state, hw.mag_err * 180 / M_PI,
-		       vf.kf_init, vf.kf_init ? vf.te_vario : vario_old);
+		       vf.kf_init, vf.kf_init ? vf.te_vario : vario_old, vf.flight_state);
 		rows++;
 	}
 
@@ -321,5 +356,11 @@ int main(int argc, char **argv)
 	if (!have_orientation)
 		fprintf(stderr, "warning: no IMU orientation in the log and no -o option, fusion did not run\n");
 	fclose(fp);
+	if (cal_out) {
+		if (cal.dirty)
+			imu_cal_save(&cal, cal_out);
+		else
+			fprintf(stderr, "calibration: nothing new learned, %s not written\n", cal_out);
+	}
 	return 0;
 }

@@ -28,6 +28,7 @@
 #include "mpu9150.h"
 #include "vario_fusion.h"
 #include "heading_wind.h"
+#include "imu_cal.h"
 #include "xcsoar_link.h"
 #include "configfile_parser.h"
 #include "vario.h"
@@ -117,22 +118,56 @@ static t_io_mode io_mode;
 #define BIAS_FILE_MAX_DIFF 2.0f     // deg/s, larger: calibration not trusted
 #define BIAS_STILL_SPREAD 0.5f      // deg/s, below: standing still for sure
 
+// IMU self calibration (Larus procedures), file <config>.cal
+static t_imu_cal imu_cal;
+static char imu_cal_name[80];
+static bool imu_trusted_warned;
+
+/* <config file without .conf><ext>, empty if no config file */
+static void config_derived_name(char *name, size_t size, const char *ext)
+{
+	char *dot;
+
+	name[0] = '\0';
+	if (config_filename[0] == '\0')
+		return;
+	snprintf(name, size, "%s", config_filename);
+	dot = strrchr(name, '.');
+	if (dot != NULL && strcmp(dot, ".conf") == 0)
+		*dot = '\0';
+	strncat(name, ext, size - strlen(name) - 1);
+}
+
+/* attitude and wind to XCSoar: only with a calibrated accelerometer, an
+ * uncalibrated MPU-9150 may show several degrees of tilt (imu_require_cal) */
+static bool imu_trusted(void)
+{
+	return imu_cal.acc_valid || !config.imu_require_cal;
+}
+
+static void imu_cal_save_if_new(void)
+{
+	static int timer = 0;
+
+	// at most every 10 s
+	if (!imu_cal.dirty || imu_cal_name[0] == '\0' || ++timer < 800)
+		return;
+	timer = 0;
+	if (imu_cal_save(&imu_cal, imu_cal_name) == 0)
+		fprintf(stderr, "IMU calibration: saved to %s\n", imu_cal_name);
+}
+
 static void gyro_bias_file(int cal_ok)
 {
-	char name[64];
-	char *dot;
+	char name[80];
 	float stored[3];
 	int have = 0, k;
 	float diff = 0.0f;
 	FILE *fp;
 
-	if (config_filename[0] == '\0')
+	config_derived_name(name, sizeof(name), ".gyro");
+	if (name[0] == '\0')
 		return;
-	snprintf(name, sizeof(name), "%s", config_filename);
-	dot = strrchr(name, '.');
-	if (dot != NULL && strcmp(dot, ".conf") == 0)
-		*dot = '\0';
-	strncat(name, ".gyro", sizeof(name) - strlen(name) - 1);
 
 	fp = fopen(name, "r");
 	if (fp != NULL) {
@@ -275,7 +310,12 @@ static int NMEA_message_handler(int sock)
 	fd_read_lines(sock, back_rx, &back_len, sizeof(back_rx), xcsoar_setting, NULL);
 
 	// LARUS: attitude and heading at 10 Hz, wind at 1 Hz
-	if (larus_link.connected && fusion_active && fusion.kf_init) {
+	if (larus_link.connected && fusion_active && fusion.kf_init && !imu_trusted() && !imu_trusted_warned) {
+		imu_trusted_warned = true;
+		fprintf(stderr, "LARUS output: accelerometer not calibrated, attitude and wind not sent "
+			"(lay the device on each of its six sides, or imu_require_cal off)\n");
+	}
+	if (larus_link.connected && fusion_active && fusion.kf_init && imu_trusted()) {
 		if (nmea_counter % 8 == 0) {
 			Compose_PLARA(s, fusion.roll * 57.29578f, fusion.pitch * 57.29578f,
 				      heading_wind.heading_valid, heading_wind.heading * 57.29578f);
@@ -465,6 +505,7 @@ static void heading_wind_step(void)
 		if (mpu9150_mag_body(&imu_sensor, m))
 			hw_update_mag(&heading_wind, m);
 	}
+	imu_cal_save_if_new();
 
 	gnss_new = false;
 	link_poll(&gnss_link);
@@ -473,6 +514,22 @@ static void heading_wind_step(void)
 	// XCSoar sends settings ($PLARS) to the LARUS device: not used
 	link_poll(&larus_link);
 	link_read_lines(&larus_link, discard_line, NULL);
+}
+
+/*
+ * Accelerometer calibration (six positions on the ground): independent of
+ * the fusion, which does not run with the device lying on its side
+ */
+static void imu_cal_acc_step(void)
+{
+	float gs[3];
+	int k;
+
+	for (k = 0; k < 3; k++)
+		gs[k] = imu_sensor.gyro[k] - imu_sensor.gyro_bias[k];
+	if (imu_cal_learn_acc(&imu_cal, imu_sensor.acc_raw, gs, (float)imu_sensor.samples / MPU9150_SAMPLE_RATE_HZ,
+			      dynamic_sensor.p * 100.0f < IMU_CAL_GROUND_PA))
+		imu_trusted_warned = false;
 }
 
 static void fusion_step(int static_updated, int reject)
@@ -498,6 +555,23 @@ static void fusion_step(int static_updated, int reject)
 		float dt = (float)n / MPU9150_SAMPLE_RATE_HZ;
 
 		vf_predict(&fusion, f, w, dt);
+
+		// self calibration: 1 g reference at rest, mounting trim in
+		// straight flight
+		{
+			bool ground = dynamic_sensor.p * 100.0f < IMU_CAL_GROUND_PA;
+			float wc[3];
+			int k;
+
+			for (k = 0; k < 3; k++)
+				wc[k] = w[k] - fusion.gyro_bias[k];
+			if (ground && fusion.g_ref_time > 3.0f)
+				imu_cal_learn_gref(&imu_cal, imu_sensor.rotation, fusion.g_ref);
+			if (fusion.kf_init)
+				imu_cal_learn_mount(&imu_cal, imu_sensor.rotation, fusion.airspeed_valid,
+						    fusion.flight_state == VF_STRAIGHT, fusion.g_ref,
+						    fusion.roll, fusion.pitch, f, wc, dt);
+		}
 		if (config.gnss_port > 0 && fusion.kf_init) {
 			float wc[3];
 			int k;
@@ -540,7 +614,7 @@ static void write_raw_log(int meas_counter, int reject)
 		vkf.x_abs_, vkf.x_vel_);
 	if (imu->samples > 0)
 		fprintf(fp_rawlog, ",%d,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f",
-			imu->samples, imu->acc[0], imu->acc[1], imu->acc[2],
+			imu->samples, imu->acc_raw[0], imu->acc_raw[1], imu->acc_raw[2],
 			imu->gyro[0], imu->gyro[1], imu->gyro[2]);
 	else
 		fprintf(fp_rawlog, ",0,,,,,,");
@@ -595,6 +669,9 @@ static void open_raw_log(void)
 	setvbuf(fp_rawlog, NULL, _IOFBF, 65536);
 
 	fprintf(fp_rawlog, "# sensord raw log, version %s\n", VERSION_GIT);
+	fprintf(fp_rawlog, "# imu calibration (%s): accelerometer %s, mounting trim %s; "
+		"acc columns are uncalibrated, replay with fusion_replay -c\n",
+		imu_cal_name, imu_cal.acc_valid ? "yes" : "no", imu_cal.mount_valid ? "yes" : "no");
 	fprintf(fp_rawlog, "# imu: %s, gyro bias [deg/s] %.4f %.4f %.4f, orientation %s",
 		imu_sensor.present ? "MPU9150" : "none",
 		imu_sensor.gyro_bias[0], imu_sensor.gyro_bias[1], imu_sensor.gyro_bias[2],
@@ -765,8 +842,8 @@ static void pressure_measurement_handler(void)
 
 		// drain the IMU FIFO (after the MS5611 conversions were started,
 		// so the extra bus traffic does not shift their timing)
-		if (imu_sensor.present)
-			mpu9150_read_fifo(&imu_sensor);
+		if (imu_sensor.present && mpu9150_read_fifo(&imu_sensor) > 0)
+			imu_cal_acc_step();
 
 		if (fusion_active)
 			fusion_step(meas_counter & 1, reject);
@@ -973,6 +1050,8 @@ int main (int argc, char **argv) {
 	config.timing_off        = 12;
 	config.output_POV_E      = config.output_POV_P_Q = config.output_POV_T = config.output_POV_H = 0;
 	config.xcsoar_port = 4353;
+	config.imu_autocal = 1;
+	config.imu_require_cal = 1;
 
 	vf_init(&fusion);
 	imu_sensor.fd = -1;
@@ -1333,6 +1412,16 @@ int main (int argc, char **argv) {
 			else
 			{
 				mpu9150_mag_init(&imu_sensor);
+				// self calibration: accelerometer now, trim and 1 g
+				// reference once the rotation is known
+				imu_cal_init(&imu_cal);
+				imu_cal.learn = config.imu_autocal;
+				config_derived_name(imu_cal_name, sizeof(imu_cal_name), ".cal");
+				if (imu_cal_name[0] != '\0')
+					imu_cal_load(&imu_cal, imu_cal_name, -1);
+				imu_sensor.cal = &imu_cal;
+				if (!imu_cal.acc_valid && imu_cal.gref_loaded)
+					imu_sensor.g_ref = imu_cal.gref;
 				mpu9150_calibration_start(&imu_sensor);
 			}
 		}
@@ -1360,6 +1449,14 @@ int main (int argc, char **argv) {
 				gyro_bias_file(cal_ok);
 			if (imu_sensor.rotation_setting == IMU_ROTATION_AUTO)
 				mpu9150_detect_rotation(&imu_sensor);
+			imu_cal_set_rotation(&imu_cal, imu_sensor.rotation);
+			if (!imu_cal.acc_valid && imu_cal.gref_valid)
+				fusion.g_ref = imu_cal.gref;
+			if (!imu_cal.acc_valid)
+				fprintf(stderr, "IMU calibration: accelerometer not calibrated. On the ground lay the "
+					"device on each of its six sides for 5 s (automatic, see %s)%s\n",
+					imu_cal_name[0] ? imu_cal_name : "config",
+					config.imu_require_cal ? "; until then no attitude and wind to XCSoar" : "");
 		}
 
 		if (config.fusion_enabled) {

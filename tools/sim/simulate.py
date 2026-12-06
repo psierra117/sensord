@@ -216,14 +216,18 @@ def mount_matrix(spec):
 
 def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_noise=SIG_ACC, cla=CL_ALPHA,
         vib_freq=0.0, vib_acc=0.0, vib_rot=0.0, flex=0.0,
-        mag_disturb=None, gnss_dt=GNSS_DT, gnss_latency=GNSS_LATENCY, no_mag=False):
+        mag_disturb=None, gnss_dt=GNSS_DT, gnss_latency=GNSS_LATENCY, no_mag=False, acc_bias_sig=0.15, device=None):
     rng = random.Random(seed)
     duration, air_cfg, pilot = scenario(name)
     air = Air(rng, **air_cfg)
     sensor_from_body = mount_matrix(MOUNT)
 
     # sensor biases
-    acc_bias = [rng.gauss(0, 0.15) for _ in range(3)]
+    acc_bias = [rng.gauss(0, acc_bias_sig) for _ in range(3)]
+    if device is not None:
+        # the same device in several flights: its own accelerometer offset
+        drng = random.Random(1000 + device)
+        acc_bias = [drng.gauss(0, acc_bias_sig) for _ in range(3)]
     gyro_bias = [rng.gauss(0, 1.5) for _ in range(3)]        # deg/s, raw chip
     gyro_cal = [b + rng.gauss(0, 0.05) for b in gyro_bias]   # startup estimate
     ams_offset = rng.gauss(0, 1.0)
@@ -464,9 +468,11 @@ def main():
     ap.add_argument("--gnss-dt", type=float, default=GNSS_DT, help="GNSS period (s)")
     ap.add_argument("--gnss-latency", type=float, default=GNSS_LATENCY, help="GNSS latency (s)")
     ap.add_argument("--no-mag", action="store_true", help="no magnetometer data")
+    ap.add_argument("--acc-bias", type=float, default=0.15, help="accelerometer offset sigma per axis (m/s^2)")
+    ap.add_argument("--device", type=int, default=None, help="device number: accelerometer offset independent of the seed")
     a = ap.parse_args()
     run(a.scenario, a.prefix, a.seed, a.tilt, math.radians(a.aoa0), a.tek_factor, a.acc_noise, a.cla,
-        a.vib_freq, a.vib_acc, a.vib_rot, a.flex, a.mag_disturb, a.gnss_dt, a.gnss_latency, a.no_mag)
+        a.vib_freq, a.vib_acc, a.vib_rot, a.flex, a.mag_disturb, a.gnss_dt, a.gnss_latency, a.no_mag, a.acc_bias, a.device)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,122 @@
+/*
+	sensord - Sensor Interface for XCSoar Glide Computer - http://www.openvario.org/
+    Copyright (C) 2014-2026  The openvario project
+    A detailed list of copyright holders can be found in the file "AUTHORS"
+
+    This program is free software; you can redistribute it and/or
+    modify it under the terms of the GNU General Public License
+    as published by the Free Software Foundation; either version 3
+    of the License, or (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program; if not, see <http://www.gnu.org/licenses/>.
+*/
+/*
+ * Self calibration of the IMU, stored in a file and applied at the next
+ * start. The procedures are taken over from the Larus flight sensor
+ * (larus-breeze/sw_algorithms_lib, commit ff3db42, Copyright Dr. Klaus
+ * Schaefer, GPL-3.0):
+ *
+ * 1. Accelerometer offset and gain per axis from six resting positions
+ *    (organizer_t::manage_acceleration_calibration): the device is laid on
+ *    each of its six sides for a few seconds. Runs automatically whenever
+ *    the device rests on the ground; complete after all six positions.
+ *    The calibration is in the sensor frame, independent of the mounting.
+ *
+ * 2. Mounting trim (organizer_t::fine_tune_sensor_orientation): the
+ *    residual tilt of the instrument panel. Larus measures the gravity
+ *    direction in straight flight on a pilot command; here it is averaged
+ *    automatically over calm straight flight (roll and pitch of the
+ *    aircraft are taken as zero there). Only with a calibrated
+ *    accelerometer: in straight flight an offset looks like a tilt. The
+ *    trim belongs to one panel rotation.
+ *
+ * Not taken over: the 3D magnetometer calibration (compass_calibrator_3D).
+ * It fits against the heading and attitude while circling; with the 1 Hz
+ * GNSS of a FLARM this reference is not good enough, the calibrated field
+ * made heading and wind worse in the simulation than the hard iron model
+ * of heading_wind.c.
+ *
+ * In addition (sensord): the |specific force| at rest, i.e. 1 g as an
+ * uncalibrated accelerometer shows it, for the alignment checks of the
+ * fusion after a start in flight.
+ */
+#pragma once
+#include <stdbool.h>
+
+#define IMU_CAL_GROUND_PA 50.0f   // dynamic pressure below: on the ground (about 30 km/h)
+
+typedef struct {
+	// --- calibration in use (loaded at start) ---
+	bool acc_valid;
+	float acc_off[3];       // m/s^2, sensor frame
+	float acc_gain[3];      // sensitivity, a_cal = (a - off) / gain
+	bool mount_valid;
+	bool mount_loaded;      // in the file, rotation not checked yet
+	int mount_rotation;     // panel rotation the trim belongs to
+	float mount_roll;       // rad, body = Ry(pitch) Rx(roll) * mapped
+	float mount_pitch;      // rad
+	float mount_m[3][3];
+	bool gref_valid;        // 1 g as the accelerometer shows it at rest
+	bool gref_loaded;
+	int gref_rotation;
+	float gref;             // m/s^2
+
+	// --- learners ---
+	bool learn;             // automatic calibration enabled
+	// accelerometer, six positions
+	int acc_position;       // position in progress, -1 none
+	float acc_still;        // s resting in this position
+	double acc_sum[3];
+	double acc_sum_n;
+	unsigned acc_done;      // bit mask of the six positions
+	float acc_mean[6][3];   // m/s^2, mean of all axes per position
+	// mounting trim
+	float mount_f_lp[3], mount_w_lp[3];
+	float mount_steady;     // s calm straight flight in a row
+	double mount_sum_roll, mount_sum_pitch, mount_time;
+	double mount_saved_at;  // mount_time of the last result
+	// results of this session to be saved (applied at the next start)
+	bool new_acc, new_mount, new_gref;
+	float next_acc_off[3], next_acc_gain[3];
+	int next_mount_rotation;
+	float next_mount_roll, next_mount_pitch;
+	float next_gref;
+	int next_gref_rotation;
+	bool dirty;             // something to save
+} t_imu_cal;
+
+void imu_cal_init(t_imu_cal *cal);
+// load the stored calibration; rotation = panel rotation in use (0..3),
+// -1 = not known yet: then call imu_cal_set_rotation() once it is
+int imu_cal_load(t_imu_cal *cal, const char *path, int rotation);
+// mounting trim and the 1 g reference belong to one panel rotation
+void imu_cal_set_rotation(t_imu_cal *cal, int rotation);
+// write calibration in use plus the new results; clears dirty
+int imu_cal_save(t_imu_cal *cal, const char *path);
+
+// --- application ---
+void imu_cal_acc(const t_imu_cal *cal, float a_sensor[3]);
+void imu_cal_mount(const t_imu_cal *cal, float v_body[3]);
+
+// --- learning ---
+// raw accelerometer and gyro (sensor frame, gyro bias corrected, deg/s),
+// mean over dt; on_ground: dynamic pressure below IMU_CAL_GROUND_PA.
+// Returns 1 when all six positions are complete and the new calibration
+// is plausible.
+int imu_cal_learn_acc(t_imu_cal *cal, const float a_raw[3], const float gyro_dps[3], float dt, bool on_ground);
+// |specific force| at rest on the ground as learned by the fusion (m/s^2):
+// stored so a start in flight knows it too (uncalibrated accelerometer)
+void imu_cal_learn_gref(t_imu_cal *cal, int rotation, float g_ref);
+// attitude of the fusion (rad) in the trimmed body frame, specific force
+// (m/s^2) and rates (rad/s, bias corrected) in the body frame. straight:
+// circling state is straight flight; flying: airspeed valid and aligned;
+// g_ref: 1 g as the accelerometer shows it (vario_fusion g_ref).
+// Returns 1 when a new trim is available.
+int imu_cal_learn_mount(t_imu_cal *cal, int rotation, bool flying, bool straight, float g_ref,
+			float roll, float pitch, const float f_body[3], const float w_body[3], float dt);

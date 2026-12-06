@@ -26,6 +26,10 @@ nutzt:
 - **Larus-kompatible Ausgabe:** Lage, Kurs und Wind gehen im Format des
   XCSoar-Treibers „Larus“ an XCSoar. Eine eigene Larus-Hardware ist nicht
   nötig.
+- **Selbstkalibrierung nach Larus:** Beschleunigungssensor (einmal am Boden,
+  Gerät auf alle sechs Seiten legen) und Einbaulage im Instrumentenbrett
+  (automatisch im Geradeausflug). Die Verfahren stammen aus der
+  Larus-Firmware (siehe Abschnitt 12).
 
 sensord_fusion ist ein **eigenes Paket neben dem klassischen sensord**. Es
 läuft immer nur einer von beiden; welcher, wählt man in XCSoar.
@@ -60,6 +64,7 @@ stören.
 | `mpu9150.c` | IMU-Treiber, Einbaulage, Gyro-Kalibrierung, Magnetometer (AK8975) |
 | `vario_fusion.c` | Lage (Mahony-Filter) und Kalman-Filter für Höhe, Steigen, Fahrt und Anstellwinkel; daraus das TE-Vario |
 | `heading_wind.c` | erweitertes Kalman-Filter (12 Zustände) für Kurs, Wind, Magnetometer-Kalibrierung und GPS-Verzögerung |
+| `imu_cal.c` | Selbstkalibrierung nach Larus: Beschleunigungssensor (6 Lagen), Einbaulage, Speicherung in `<config>.cal` |
 | `xcsoar_link.c` | nicht blockierende TCP-Verbindungen zu XCSoar |
 | `nmea.c` | `$POV`-, `$PLARA`- und `$PLARW`-Sätze; liest `$GPRMC` und `$POV,C` |
 | `main.c` | Messschleife (12,5 ms), Konfiguration, Logs, Umschaltung per SIGHUP |
@@ -182,6 +187,51 @@ Neu flashen ist dafür nicht nötig.
    Dort stehen erkannte Einbaulage, Gyro-Nullpunkt, „Vario fusion: aligned“,
    Verbindungen und Magnetometer-Status.
 
+### 7.1 Einmalig: Beschleunigungssensor kalibrieren
+
+Der Beschleunigungssensor des MPU-9150 darf laut Datenblatt ab Werk bis zu
+0,08 g (X, Y) bzw. 0,15 g (Z) Nullpunktfehler haben. Das sind mehrere Grad
+Lagefehler, die Kurs und Wind deutlich verschlechtern. Im Simulator war der
+Windfehler damit 3- bis 6-mal so groß. Deshalb gilt:
+
+- **Ohne Kalibrierung** sendet sensord_fusion **keine Lage und keinen Wind**
+  an XCSoar (`imu_require_cal`). Das Vario funktioniert trotzdem.
+- Die Kalibrierung braucht man **einmal pro Gerät**, nicht pro Flugzeug.
+
+So geht es (Verfahren aus der Larus-Firmware):
+
+1. Das Gerät mit laufendem **Sensord Fusion** auf einen Tisch legen. Ist es
+   eingebaut, vorher ausbauen; die Kabel können dranbleiben.
+2. Nacheinander auf **alle sechs Seiten** legen (oben, unten, links, rechts,
+   vorne, hinten; Reihenfolge egal), jeweils **5 s still** liegen lassen.
+   Bis 10° schief ist in Ordnung, das wird herausgerechnet.
+3. Im Log steht für jede Seite „position … measured, n of 6“, am Ende
+   „accelerometer offset … (used from the next start)“. Eine zu schiefe Seite
+   wird mit „please repeat it“ gemeldet: noch einmal hinlegen.
+4. **sensord_fusion neu starten** (oder das Gerät). Ab dann ist die
+   Kalibrierung aktiv, und Lage und Wind gehen an XCSoar.
+
+Ohne Shell-Zugang: Jede Seite 5 s, dann neu starten. Ob es geklappt hat, sieht
+man im XCSoar-Gerätemonitor von Gerät B: Dort erscheinen dann `$PLARA`-Sätze.
+
+Die Ergebnisse stehen in `/opt/conf/sensord_fusion.cal`. Wer neu anfangen
+will, löscht die Datei.
+
+### 7.2 Automatisch: Einbaulage
+
+Ist das Instrumentenbrett geneigt, zeigt die IMU die Lage des Bretts statt
+der des Flugzeugs. Bei 10° Neigung stünde der Horizont in XCSoar dauerhaft
+10° nase-hoch, und der Kurs wäre im Kreis um mehrere Grad falsch. Wind und
+Vario stört das nicht.
+
+sensord_fusion lernt diese Neigung im **ruhigen Geradeausflug** wie das
+Larus-Menü „straight flight“, nur ohne Knopfdruck. Nach 2 min Geradeausflug
+wird sie gespeichert und **ab dem nächsten Start** verwendet. Danach wird
+weiter nachgelernt. Bezug ist wie bei Larus: Im Geradeausflug gelten
+Längs- und Querneigung des Flugzeugs als 0°. Das Lernen läuft nur mit
+kalibriertem Beschleunigungssensor, denn ein Nullpunktfehler sieht im
+Geradeausflug genauso aus wie eine Neigung.
+
 ## 8. Verhalten in besonderen Situationen
 
 | Situation | Verhalten |
@@ -192,6 +242,8 @@ Neu flashen ist dafür nicht nötig.
 | **Magnetometer** | Es kalibriert sich im Kreisflug gegen den GPS-Kurs und schaltet sich nach einem Vollkreis ein. Bei mehr als 15° Abweichung oder 25 % Feldstärke-Änderung geht es aus; nach 30 s ohne Auffälligkeiten wieder an. Nach 120 s im Aus-Zustand lernt es neu. |
 | **Ballast** | XCSoar sendet die Überladung; sensord_fusion passt die Anstellwinkel-Schätzung an. |
 | **GPS-Verzögerung** | wird im Kreisflug automatisch gelernt (getestet 0–1,2 s) |
+| **Beschleunigungssensor nicht kalibriert** | Vario läuft (am Boden lernt die Fusion, was der Sensor als 1 g zeigt). Lage und Wind gehen nicht an XCSoar, das Log nennt die Abhilfe (Abschnitt 7.1). |
+| **Gyro-Nullpunkt im Flug** | wird nur im Geradeausflug nachgeführt; nach dem Kreisen erst 10 s später wieder (Kreisflug-Erkennung nach Larus: ein über 4°/s, aus unter 0,5°/s) |
 
 ## 9. Konfiguration (`/opt/conf/sensord_fusion.conf`)
 
@@ -205,6 +257,8 @@ Für den Normalfall muss nichts geändert werden. Die wichtigsten Schlüssel:
 | `larus_output [port]` | 4354 | Lage, Kurs und Wind im Larus-Format |
 | `gnss_input [port]` | 4355 | GPS-Daten von XCSoar |
 | `imu_mag on\|off` | on | Magnetometer verwenden |
+| `imu_autocal on\|off` | on | Selbstkalibrierung (Beschleunigungssensor, Einbaulage) |
+| `imu_require_cal on\|off` | on | Lage und Wind erst nach der Kalibrierung des Beschleunigungssensors senden |
 | `fusion_aoa_coeff` | 6.0 | Flugzeugmasse / (Flügelfläche · 5,5) in kg/m²; ±25 % Fehler sind tolerierbar |
 | `fusion_tek 1.0\|off` | 1.0 | TEK-Düsen-Kompensationsfaktor, `off` = ohne TEK-Druck |
 | `fusion_output_tau` | 0.5 | Glättung des Varios in s |
@@ -228,9 +282,19 @@ prüfen lassen:
 | `fusion_replay` (`make fusion_replay`) | rechnet Vario, Lage, Kurs und Wind auf einem Log nach, auch auf echten Flug-Logs |
 | `tools/sim/evaluate.py` | Vario-Vergleich alt/neu gegen die Wahrheit |
 | `tools/sim/evaluate_wind.py` | Kurs, Wind und Magnetometer gegen die Wahrheit |
+| `tools/sim/sixpos.py` | Werkstatt-Log: Gerät auf sechs Seiten (Kalibrierung des Beschleunigungssensors) |
+
+Ein Gerät mit festem Sensorfehler über mehrere Flüge: `simulate.py --device N
+--acc-bias 1.0`. `fusion_replay -c datei` wendet eine Kalibrierung an, wie
+sensord_fusion beim Start; `-C datei` speichert, was im Log gelernt wurde;
+`-L` schaltet das Lernen ab.
 
 ```
 make fusion_replay
+python3 tools/sim/sixpos.py /tmp/ws --device 7 --acc-bias 1.0     # Werkstatt
+./fusion_replay -C /tmp/cal /tmp/ws.csv > /dev/null
+python3 tools/sim/simulate.py xc /tmp/xc --seed 1 --device 7 --acc-bias 1.0
+./fusion_replay -c /tmp/cal -C /tmp/cal /tmp/xc.csv > /tmp/xc.r.csv  # Flug 1 lernt die Einbaulage
 python3 tools/sim/simulate.py xc /tmp/xc --seed 1
 ./fusion_replay /tmp/xc.csv > /tmp/xc.r.csv
 python3 tools/sim/evaluate_wind.py /tmp/xc.truth.csv /tmp/xc.r.csv --plot /tmp/xc.png
@@ -244,7 +308,11 @@ Einzelheiten zu Algorithmen und Ergebnissen stehen in `tools/sim/README.md`.
 - **Erprobung:** bisher nur im Simulator. Die ersten Flüge mit `raw_log` und
   zunächst **Vario Classic** machen, dann Logs auswerten.
 - **Magnetometer:** Das Filter lernt Verschiebung und Kursversatz, aber keine
-  richtungsabhängige Verzerrung durch Eisen direkt am Board. Wechselnde Ströme
+  richtungsabhängige Verzerrung durch Eisen direkt am Board. Die
+  3D-Magnetometer-Kalibrierung von Larus wurde getestet und **nicht**
+  übernommen: Sie braucht einen genauen Kurs als Bezug (Larus: eigenes GPS mit
+  10 Hz oder zwei Antennen). Mit dem 1-Hz-GPS des FLARM wurden Kurs und Wind
+  damit im Simulator schlechter. Wechselnde Ströme
   in der Nähe (Funkgerät beim Senden) können stören; dann schaltet es sich ab.
   Prüfen lässt sich das am Boden mit `raw_log` (Spalten `mx_ut…`): 360°
   drehen, die Feldstärke sollte konstant bleiben.
@@ -254,23 +322,42 @@ Einzelheiten zu Algorithmen und Ergebnissen stehen in `tools/sim/README.md`.
 - **Start im Kreis:** Bis zum nächsten ruhigen Geradeausflug kommt das
   klassische Vario. Das Magnetometer braucht nach jedem Start wieder einen
   Vollkreis.
+- **GPS-Rate:** FLARM, PowerFLARM und LX PowerMouse geben GPS mit 1 Hz aus
+  (FLARM Data Port ICD FTD-012: „Sent once per second“, nicht einstellbar).
+  Die schnellen Larus-Algorithmen (Lage aus GPS-Beschleunigung, GNSS/INS-Vario)
+  bräuchten einen eigenen GNSS-Empfänger mit 10 Hz und mehr.
 
 ## 12. Herkunft und Lizenzen
 
 - **sensord_fusion** ist ein Fork von Openvario/sensord und steht wie dieses
   unter der **GPL-3.0-or-later**. Alle neuen Dateien tragen den sensord-Kopf.
-- **Larus:** sensord_fusion gibt Daten im **NMEA-Format des Larus-Protokolls**
-  (`$PLARA`, `$PLARW`) aus, damit der vorhandene XCSoar-Treiber „Larus“ sie
-  lesen kann. Feldinhalte und Bedeutung wurden aus dem Larus-Treiber von
-  XCSoar abgeleitet (`src/Device/Driver/Larus.cpp`, GPL-2.0-or-later); die
-  Protokollbeschreibung ist
-  [doc_larus/Larus_NMEA_Protocol.md](https://github.com/larus-breeze/doc_larus/blob/master/documentation/Larus_NMEA_Protocol.md).
-  **Es wurde kein Quellcode aus Larus (Firmware, Tools) oder aus XCSoar
-  übernommen.** Die Algorithmen sind eigene Implementierungen bekannter
-  Verfahren (Mahony-Filter, erweiterte Kalman-Filter, Windschätzung aus GPS
-  und Fahrt). „Larus“ ist der Name eines Produkts des larus-breeze-Projekts.
-  sensord_fusion ist **kein Larus** und steht in keiner Verbindung dazu; der
-  Name erscheint nur zur Beschreibung der Kompatibilität.
+- **Larus-Protokoll:** sensord_fusion gibt Daten im **NMEA-Format des
+  Larus-Protokolls** (`$PLARA`, `$PLARW`) aus, damit der vorhandene
+  XCSoar-Treiber „Larus“ sie lesen kann. Feldinhalte und Bedeutung wurden aus
+  dem Larus-Treiber von XCSoar abgeleitet (`src/Device/Driver/Larus.cpp`,
+  GPL-2.0-or-later); die Protokollbeschreibung ist
+  [doc_larus/Larus_NMEA_Protocol.md](https://github.com/larus-breeze/doc_larus/blob/master/documentation/Larus_NMEA_Protocol.md)
+  (CC-BY-SA-4.0). Aus dem XCSoar-Treiber wurde kein Code übernommen.
+- **Larus-Firmware (übernommene Verfahren):** Aus
+  [larus-breeze/sw_algorithms_lib](https://github.com/larus-breeze/sw_algorithms_lib)
+  (Stand ff3db42), **Copyright Dr. Klaus Schaefer, GPL-3.0-or-later**, wurden
+  folgende Teile nach C übertragen und angepasst:
+
+  | sensord_fusion | Larus-Vorlage |
+  |---|---|
+  | `imu_cal.c`: Kalibrierung des Beschleunigungssensors in 6 Lagen | `NAV_Algorithms/organizer.cpp` `manage_acceleration_calibration`, `organizer.h` `set_acceleration_calibration`, Grenzwerte aus `NAV_tuning_parameters.h` |
+  | `imu_cal.c`: Einbaulage im Geradeausflug | `NAV_Algorithms/organizer.cpp` `fine_tune_sensor_orientation` |
+  | `vario_fusion.c`: Kreisflug-Erkennung (4°/s, 0,5°/s, 10 s), Gyro-Nullpunkt nur im Geradeausflug | `NAV_Algorithms/AHRS.cpp` `update_circling_state`, Integrator nur in `STRAIGHT_FLIGHT`; Werte aus `NAV_tuning_parameters.h` |
+
+  Die Dateien tragen den Hinweis auf Herkunft und Urheber. Beide Projekte
+  stehen unter GPL-3.0-or-later; die übernommenen Teile bleiben unter dieser
+  Lizenz. Änderungen gegenüber Larus: automatische Auslösung statt
+  Menübefehl, weiteres Fangband und Schräglagen-Korrektur bei den sechs
+  Lagen, Speicherung in einer Datei, Plausibilitätsprüfungen.
+  Die übrigen Algorithmen (Mahony-Filter, Kalman-Filter für Vario, Kurs und
+  Wind) sind eigene Implementierungen.
+  „Larus“ ist der Name eines Produkts des larus-breeze-Projekts.
+  sensord_fusion ist **kein Larus** und steht in keiner Verbindung dazu.
 - **XCSoar-Patch** (`0003-SystemdServiceList-add-sensord-fusion.patch`):
   eigene Änderung an XCSoar, GPL-2.0-or-later wie XCSoar.
 - **OpenVario-Protokoll** `$POV` und der Rückkanal `$POV,C`: wie im
