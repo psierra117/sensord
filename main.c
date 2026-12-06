@@ -25,6 +25,7 @@
 #include "ms5611.h"
 #include "ams5915.h"
 #include "ads1110.h"
+#include "mpu9150.h"
 #include "configfile_parser.h"
 #include "vario.h"
 #include "AirDensity.h"
@@ -57,6 +58,10 @@ static t_ms5611 tep_sensor;
 static t_ams5915 dynamic_sensor;
 static t_ads1110 voltage_sensor;
 static t_ds2482 temp_sensor;
+static t_mpu9150 imu_sensor;
+
+// raw sensor data log (config: raw_log)
+static FILE *fp_rawlog = NULL;
 
 
 // configuration object
@@ -94,6 +99,9 @@ static void sigintHandler(int sig_num)
 	// if sensordata from file
 	if (fp_sensordata != NULL)
 		fclose(fp_sensordata);
+
+	if (fp_rawlog != NULL)
+		fclose(fp_rawlog);
 
 	fprintf(stderr, "Exiting ...\n");
 
@@ -181,6 +189,35 @@ static int NMEA_message_handler(int sock)
 			}
 		}
 
+		if (imu_sensor.present)
+		{
+			float acc[3], gyro[3];
+
+			// always drain the accumulators, output only if the
+			// mounting orientation is known (body frame sentences)
+			if (mpu9150_take_mean(&imu_sensor, acc, gyro) > 0 &&
+			    config.output_POV_A_G == 1 && imu_sensor.aligned)
+			{
+				result = Compose_Acceleration_POV(&s[0], 'A', acc);
+				if (result != 1)
+					fprintf(stderr, "POV acceleration NMEA Result = %d\n",result);
+				if ((sock_err = write(sock, s, strlen(s))) < 0)
+				{
+					fprintf(stderr, "send failed %s\n",s);
+					return sock_err;
+				}
+
+				result = Compose_Gyro_POV(&s[0], 'G', gyro);
+				if (result != 1)
+					fprintf(stderr, "POV gyro NMEA Result = %d\n",result);
+				if ((sock_err = write(sock, s, strlen(s))) < 0)
+				{
+					fprintf(stderr, "send failed %s\n",s);
+					return sock_err;
+				}
+			}
+		}
+
 		if (config.output_POV_V == 1 && voltage_sensor.present)
 		{
 
@@ -202,6 +239,77 @@ static int NMEA_message_handler(int sock)
 	}
 
 	return(sock_err);
+}
+
+/**
+* @brief Write one line of raw sensor data (config: raw_log)
+*
+* One line per measurement loop (12.5 ms). The two MS5611 are read
+* alternately: odd loops update the static pressure, even loops the TEK
+* pressure. The IMU values are the mean of the FIFO samples read in this
+* loop, in the sensor frame and without gyro bias correction.
+*/
+static void write_raw_log(int meas_counter, int reject)
+{
+	static int lines = 0;
+	struct timespec now;
+	const t_mpu9150 *imu = &imu_sensor;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	fprintf(fp_rawlog, "%ld.%06ld,%d,%d,%.2f,%.2f,%.3f,%.5f,%.5f",
+		(long)now.tv_sec, now.tv_nsec / 1000L,
+		meas_counter & 1, reject,
+		tep_sensor.p, static_sensor.p, dynamic_sensor.p * 100.0f,
+		vkf.x_abs_, vkf.x_vel_);
+	if (imu->samples > 0)
+		fprintf(fp_rawlog, ",%d,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f\n",
+			imu->samples, imu->acc[0], imu->acc[1], imu->acc[2],
+			imu->gyro[0], imu->gyro[1], imu->gyro[2]);
+	else
+		fprintf(fp_rawlog, ",0,,,,,,\n");
+
+	// flush about once per second
+	if (++lines >= 80) {
+		fflush(fp_rawlog);
+		lines = 0;
+	}
+}
+
+static void open_raw_log(void)
+{
+	char filename[128];
+	char stamp[32];
+	time_t t = time(NULL);
+	struct tm tm;
+
+	if (config.raw_log_dir[0] == '\0')
+		return;
+
+	localtime_r(&t, &tm);
+	strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
+	snprintf(filename, sizeof(filename), "%s/sensord-raw-%s.csv", config.raw_log_dir, stamp);
+
+	fp_rawlog = fopen(filename, "w");
+	if (fp_rawlog == NULL) {
+		fprintf(stderr, "Cannot open raw log %s: %s\n", filename, strerror(errno));
+		return;
+	}
+	setvbuf(fp_rawlog, NULL, _IOFBF, 65536);
+
+	fprintf(fp_rawlog, "# sensord raw log, version %s\n", VERSION_GIT);
+	fprintf(fp_rawlog, "# imu: %s, gyro bias [deg/s] %.4f %.4f %.4f, orientation %s",
+		imu_sensor.present ? "MPU9150" : "none",
+		imu_sensor.gyro_bias[0], imu_sensor.gyro_bias[1], imu_sensor.gyro_bias[2],
+		imu_sensor.aligned ? "" : "not set\n");
+	if (imu_sensor.aligned) {
+		int k;
+		for (k = 0; k < 3; k++)
+			fprintf(fp_rawlog, "%c%c%s", imu_sensor.axis_sign[k] > 0 ? '+' : '-',
+				'x' + imu_sensor.axis_index[k], k < 2 ? " " : "\n");
+	}
+	fprintf(fp_rawlog, "t_mono_s,static_updated,reject,p_tek_pa,p_static_pa,p_dyn_pa,kf_p_hpa,kf_dp_hpa_s,"
+		"imu_n,ax_ms2,ay_ms2,az_ms2,gx_dps,gy_dps,gz_dps\n");
+	fprintf(stderr, "Writing raw sensor log to %s\n", filename);
 }
 
 /**
@@ -347,6 +455,11 @@ static void pressure_measurement_handler(void)
 			ms5611_calculate_pressure(&tep_sensor);
 		}
 		ams5915_calculate(&dynamic_sensor);
+
+		// drain the IMU FIFO (after the MS5611 conversions were started,
+		// so the extra bus traffic does not shift their timing)
+		if (imu_sensor.present)
+			mpu9150_read_fifo(&imu_sensor);
 	} else {
 
 		// read from sensor data from file if desired
@@ -394,6 +507,9 @@ static void pressure_measurement_handler(void)
 			}
 		}
 	}
+	if (fp_rawlog != NULL)
+		write_raw_log(meas_counter, reject);
+
 	meas_counter++;
 }
 
@@ -544,6 +660,10 @@ int main (int argc, char **argv) {
 	config.timing_off        = 12;
 	config.output_POV_E      = config.output_POV_P_Q = config.output_POV_T = config.output_POV_H = 0;
 
+	imu_sensor.fd = -1;
+	imu_sensor.address = MPU9150_DEFAULT_ADDRESS;
+	imu_sensor.bus = 1;
+
 	temp_sensor.rollover = temp_sensor.maxrollover = temp_sensor.databits = temp_sensor.sensor_type = temp_sensor.compensate = 0;
 
 	//parse command line arguments
@@ -551,7 +671,7 @@ int main (int argc, char **argv) {
 
 	// get config file options
 	if (fp_config != NULL) {
-		cfgfile_parser(fp_config, &static_sensor, &tep_sensor, &dynamic_sensor, &voltage_sensor, &temp_sensor, &config);
+		cfgfile_parser(fp_config, &static_sensor, &tep_sensor, &dynamic_sensor, &voltage_sensor, &temp_sensor, &imu_sensor, &config);
 		fclose(fp_config);
 	}
 
@@ -872,6 +992,20 @@ int main (int argc, char **argv) {
 		// if(voltage_sensor.present)
 		ads1110_init(&voltage_sensor);
 
+		// open IMU and initialize; sensord keeps running without it
+		if (imu_sensor.enabled)
+		{
+			if (mpu9150_open(&imu_sensor) != 0 || mpu9150_init(&imu_sensor) != 0)
+			{
+				fprintf(stderr, "IMU not available, continuing without it\n");
+				imu_sensor.present = false;
+			}
+			else
+			{
+				mpu9150_calibration_start(&imu_sensor);
+			}
+		}
+
 		// poll sensors for offset compensation
 		tep_sensor.D2f=static_sensor.D2f=0;
 		for (i=0;i<120;++i)
@@ -883,7 +1017,14 @@ int main (int argc, char **argv) {
 			sensor_wait_mark();
 			ms5611_read_temp(&static_sensor,0);
 			ms5611_read_temp(&tep_sensor,0);
+
+			// the first samples after the IMU reset are skipped
+			if (imu_sensor.present && mpu9150_read_fifo(&imu_sensor) > 0 && i >= 20)
+				mpu9150_calibration_add(&imu_sensor);
 		}
+
+		if (imu_sensor.present)
+			mpu9150_calibration_finish(&imu_sensor);
 
 		ms5611_start_pressure(&static_sensor);
 		ms5611_start_temp(&tep_sensor);
@@ -922,6 +1063,8 @@ int main (int argc, char **argv) {
 	vkf.var_x_accel_ = config.vario_x_accel;
 	for(i=0; i < 1000; i++)
 		KalmanFiler1d_update(&vkf, tep_sensor.p/100, 0.25, 25e-3);
+
+	open_raw_log();
 
 	if (g_inetd) {
 		handle_connection(STDIN_FILENO);
@@ -976,7 +1119,13 @@ void print_runtime_config(void)
 	fprintf(stderr, "  Offset: \t%f\n",dynamic_sensor.offset);
 	fprintf(stderr, "  Address: \t0x%x\n", static_sensor.address);
 	fprintf(stderr, "  Bus: \t\t%u\n", static_sensor.bus);
-
+	fprintf(stderr, "IMU:\n");
+	fprintf(stderr, "  Enabled: \t%s\n", imu_sensor.enabled ? "yes" : "no");
+	fprintf(stderr, "  Address: \t0x%x\n", imu_sensor.address);
+	fprintf(stderr, "  Bus: \t\t%u\n", imu_sensor.bus);
+	fprintf(stderr, "  Orientation: \t%s\n", imu_sensor.aligned ? "set" : "not set");
+	fprintf(stderr, "  Output A/G: \t%s\n", config.output_POV_A_G ? "yes" : "no");
+	fprintf(stderr, "Raw log dir: \t%s\n", config.raw_log_dir[0] ? config.raw_log_dir : "(off)");
 }
 
 

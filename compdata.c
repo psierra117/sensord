@@ -53,6 +53,7 @@ static t_ms5611 tep_sensor;
 static t_ams5915 dynamic_sensor;
 static t_ads1110 voltage_sensor;
 static t_ds2482 temp_sensor;
+static t_mpu9150 imu_sensor;
 
 static t_config config;
 static t_io_mode io_mode;
@@ -290,7 +291,7 @@ int main (int argc, char **argv) {
 
 	// get config file options
 	if (fp_config != NULL) {
-		cfgfile_parser(fp_config, &static_sensor, &tep_sensor, &dynamic_sensor, &voltage_sensor, &temp_sensor, &config);
+		cfgfile_parser(fp_config, &static_sensor, &tep_sensor, &dynamic_sensor, &voltage_sensor, &temp_sensor, &imu_sensor, &config);
 		fclose(fp_config);
 	}
 

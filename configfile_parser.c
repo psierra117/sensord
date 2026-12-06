@@ -29,7 +29,7 @@
 #include <math.h>
 #include <ctype.h>
 
-int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_ams5915 *dynamic_sensor, t_ads1110 *voltage_sensor, t_ds2482 *temp_sensor, t_config *config)
+int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_ams5915 *dynamic_sensor, t_ads1110 *voltage_sensor, t_ds2482 *temp_sensor, t_mpu9150 *imu_sensor, t_config *config)
 {
 	char line[70];
 	char tmp[20],tmp2[20];
@@ -85,6 +85,48 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 					{
 						config->output_POV_H = 1;
 						//fprintf(stderr, "OUTput POV_H enabled !! \n");
+					}
+
+					// check for output of POV_A and POV_G sentences (IMU)
+					if (strcmp(tmp,"output_POV_A_G") == 0)
+					{
+						config->output_POV_A_G = 1;
+					}
+
+					// check for IMU (MPU-9150 on the sensorboard)
+					// format: imu_sensor [i2c address] [i2c bus]
+					if (strcmp(tmp,"imu_sensor") == 0)
+					{
+						imu_sensor->enabled = true;
+						sscanf(line, "%19s %hhx %hhu", tmp, &imu_sensor->address, &imu_sensor->bus);
+					}
+
+					// check for IMU mounting orientation
+					// format: imu_orientation [sensor axis along body X] [.. body Y] [.. body Z]
+					if (strcmp(tmp,"imu_orientation") == 0)
+					{
+						char ax[8], ay[8], az[8];
+
+						if (sscanf(line, "%19s %7s %7s %7s", tmp, ax, ay, az) != 4 ||
+						    mpu9150_parse_orientation(imu_sensor, ax, ay, az) != 0)
+							fprintf(stderr, "Ignoring invalid line: %s", line);
+					}
+
+					// check for raw sensor data log (CSV, one line per 12.5 ms loop)
+					// format: raw_log [directory]
+					if (strcmp(tmp,"raw_log") == 0)
+					{
+						if (sscanf(line, "%19s %47s", tmp, config->raw_log_dir) != 2)
+							config->raw_log_dir[0] = '\0';
+					}
+
+					// check for fixed gyro bias (deg/s, sensor axes)
+					if (strcmp(tmp,"imu_gyro_bias") == 0)
+					{
+						if (sscanf(line, "%19s %f %f %f", tmp, &imu_sensor->gyro_bias[0], &imu_sensor->gyro_bias[1], &imu_sensor->gyro_bias[2]) == 4)
+							imu_sensor->gyro_bias_from_config = true;
+						else
+							fprintf(stderr, "Ignoring invalid line: %s", line);
 					}
 
 					// check for static_sensor

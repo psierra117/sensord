@@ -26,5 +26,7 @@ int Compose_Pressure_POV_fast(char *, float);
 int Compose_Voltage_POV(char *sentence, float voltage);
 int Compose_Temperature_POV(char *sentence, float temperature);
 int Compose_Humidity_POV(char *sentence, float temperature);
+int Compose_Acceleration_POV(char *sentence, char type, const float acc[3]);
+int Compose_Gyro_POV(char *sentence, char type, const float gyro[3]);
 
 #endif

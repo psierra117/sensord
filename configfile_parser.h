@@ -23,6 +23,7 @@
 #include "ams5915.h"
 #include "ads1110.h"
 #include "ds2482.h"
+#include "mpu9150.h"
 
 #include <stdio.h>
 
@@ -32,10 +33,12 @@ typedef struct {
 	char output_POV_V;
 	char output_POV_T;
 	char output_POV_H;
+	char output_POV_A_G;
+	char raw_log_dir[48];
 	float vario_x_accel;
 	double timing_log;
 	double timing_mult;
 	double timing_off;
 } t_config;
 
-int cfgfile_parser(FILE *, t_ms5611 *, t_ms5611 *, t_ams5915 *, t_ads1110 *, t_ds2482 *, t_config *);
+int cfgfile_parser(FILE *, t_ms5611 *, t_ms5611 *, t_ams5915 *, t_ads1110 *, t_ds2482 *, t_mpu9150 *, t_config *);

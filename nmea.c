@@ -280,6 +280,72 @@ int Compose_Humidity_POV(char *sentence, float humidity)
 
 
 /**
+* @brief Implements the $POV NMEA Sentence for acceleration data
+* @param sentence char pointer for created string
+* @param type 'A' (aligned with the aircraft axes) or 'a' (sensor axes)
+* @param acc acceleration X, Y, Z in m/s^2
+* @return result
+*
+*     $POV,A,x,y,z*CRC
+*
+*     A: body frame (X forward, Y right, Z down), see OpenVario_Protocol.md
+*/
+int Compose_Acceleration_POV(char *sentence, char type, const float acc[3])
+{
+	int length;
+	int success = 1;
+	int k;
+	float v[3];
+
+	for (k = 0; k < 3; k++) {
+		v[k] = acc[k];
+		// out of the +-8 g range of the sensor
+		if (!(v[k] > -100.0f && v[k] < 100.0f)) {
+			v[k] = 0.0f;
+			success = 10;
+		}
+	}
+
+	length = sprintf(sentence, "$POV,%c,%+.4f,%+.4f,%+.4f", type, v[0], v[1], v[2]);
+	sprintf(sentence + length, "*%02X\r\n", NMEA_checksum(sentence));
+
+	debug_print("NMEA sentence: %s\n", sentence);
+	return (success);
+}
+
+/**
+* @brief Implements the $POV NMEA Sentence for angular rate (gyro) data
+* @param sentence char pointer for created string
+* @param type 'G' (aligned with the aircraft axes) or 'g' (sensor axes)
+* @param gyro angular rate X, Y, Z in deg/s
+* @return result
+*
+*     $POV,G,x,y,z*CRC
+*/
+int Compose_Gyro_POV(char *sentence, char type, const float gyro[3])
+{
+	int length;
+	int success = 1;
+	int k;
+	float v[3];
+
+	for (k = 0; k < 3; k++) {
+		v[k] = gyro[k];
+		// out of the +-500 deg/s range of the sensor
+		if (!(v[k] > -600.0f && v[k] < 600.0f)) {
+			v[k] = 0.0f;
+			success = 10;
+		}
+	}
+
+	length = sprintf(sentence, "$POV,%c,%+.3f,%+.3f,%+.3f", type, v[0], v[1], v[2]);
+	sprintf(sentence + length, "*%02X\r\n", NMEA_checksum(sentence));
+
+	debug_print("NMEA sentence: %s\n", sentence);
+	return (success);
+}
+
+/**
 * @brief Implements the NMEA Checksum
 * @param char* NMEA string
 * @return int Calculated Checksum for string
