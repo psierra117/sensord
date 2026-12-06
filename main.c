@@ -26,6 +26,7 @@
 #include "ams5915.h"
 #include "ads1110.h"
 #include "mpu9150.h"
+#include "vario_fusion.h"
 #include "configfile_parser.h"
 #include "vario.h"
 #include "AirDensity.h"
@@ -59,6 +60,10 @@ static t_ams5915 dynamic_sensor;
 static t_ads1110 voltage_sensor;
 static t_ds2482 temp_sensor;
 static t_mpu9150 imu_sensor;
+
+// inertial vario fusion (config: vario_fusion)
+static t_vario_fusion fusion;
+static bool fusion_active = false;
 
 // raw sensor data log (config: raw_log)
 static FILE *fp_rawlog = NULL;
@@ -170,6 +175,10 @@ static int NMEA_message_handler(int sock)
 
 		if (config.output_POV_E == 1)
 		{
+			// fusion result only when it is running (IMU and pressure data)
+			if (config.te_from_fusion && fusion_active && fusion.kf_init)
+				vario = fusion.te_vario;
+
 			if (tep_sensor.valid != 1)
 			{
 				vario = 99;
@@ -242,6 +251,40 @@ static int NMEA_message_handler(int sock)
 }
 
 /**
+* @brief One step of the inertial vario fusion
+*
+* Called once per measurement loop after the IMU FIFO was read: IMU
+* prediction, then the pressure that was read in this loop (static on odd
+* loops, TEK on even loops) and the dynamic pressure.
+*/
+static void fusion_step(int static_updated, int reject)
+{
+	static struct timespec prev;
+	static bool have_prev = false;
+	struct timespec now;
+	float f[3], w[3];
+
+	if (mpu9150_last_body(&imu_sensor, f, w) > 0) {
+		float dt;
+
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		dt = have_prev ? timespec_delta_s(&now, &prev) : 0.0125f;
+		prev = now;
+		have_prev = true;
+		vf_predict(&fusion, f, w, dt);
+	}
+
+	if (!reject) {
+		if (static_updated)
+			vf_update_static(&fusion, static_sensor.p);
+		else
+			vf_update_tek(&fusion, tep_sensor.p);
+	}
+	// dynamic_sensor.p is in hPa
+	vf_update_dynamic(&fusion, dynamic_sensor.p * 100.0f);
+}
+
+/**
 * @brief Write one line of raw sensor data (config: raw_log)
 *
 * One line per measurement loop (12.5 ms). The two MS5611 are read
@@ -262,11 +305,17 @@ static void write_raw_log(int meas_counter, int reject)
 		tep_sensor.p, static_sensor.p, dynamic_sensor.p * 100.0f,
 		vkf.x_abs_, vkf.x_vel_);
 	if (imu->samples > 0)
-		fprintf(fp_rawlog, ",%d,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f\n",
+		fprintf(fp_rawlog, ",%d,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f",
 			imu->samples, imu->acc[0], imu->acc[1], imu->acc[2],
 			imu->gyro[0], imu->gyro[1], imu->gyro[2]);
 	else
-		fprintf(fp_rawlog, ",0,,,,,,\n");
+		fprintf(fp_rawlog, ",0,,,,,,");
+	if (fusion_active && fusion.kf_init)
+		fprintf(fp_rawlog, ",%.4f,%.4f,%.3f,%.2f,%.2f,%.3f\n",
+			fusion.te_vario, fusion.vz, fusion.airspeed_valid ? fusion.x[3] : 0.0,
+			fusion.roll * 57.29578f, fusion.pitch * 57.29578f, fusion.x[5] * 57.29578f);
+	else
+		fprintf(fp_rawlog, ",,,,,,\n");
 
 	// flush about once per second
 	if (++lines >= 80) {
@@ -308,7 +357,8 @@ static void open_raw_log(void)
 				'x' + imu_sensor.axis_index[k], k < 2 ? " " : "\n");
 	}
 	fprintf(fp_rawlog, "t_mono_s,static_updated,reject,p_tek_pa,p_static_pa,p_dyn_pa,kf_p_hpa,kf_dp_hpa_s,"
-		"imu_n,ax_ms2,ay_ms2,az_ms2,gx_dps,gy_dps,gz_dps\n");
+		"imu_n,ax_ms2,ay_ms2,az_ms2,gx_dps,gy_dps,gz_dps,"
+		"fus_te,fus_vz,fus_tas,fus_roll_deg,fus_pitch_deg,fus_aoa_offset_deg\n");
 	fprintf(stderr, "Writing raw sensor log to %s\n", filename);
 }
 
@@ -460,6 +510,9 @@ static void pressure_measurement_handler(void)
 		// so the extra bus traffic does not shift their timing)
 		if (imu_sensor.present)
 			mpu9150_read_fifo(&imu_sensor);
+
+		if (fusion_active)
+			fusion_step(meas_counter & 1, reject);
 	} else {
 
 		// read from sensor data from file if desired
@@ -660,6 +713,7 @@ int main (int argc, char **argv) {
 	config.timing_off        = 12;
 	config.output_POV_E      = config.output_POV_P_Q = config.output_POV_T = config.output_POV_H = 0;
 
+	vf_init(&fusion);
 	imu_sensor.fd = -1;
 	imu_sensor.address = MPU9150_DEFAULT_ADDRESS;
 	imu_sensor.bus = 1;
@@ -671,7 +725,7 @@ int main (int argc, char **argv) {
 
 	// get config file options
 	if (fp_config != NULL) {
-		cfgfile_parser(fp_config, &static_sensor, &tep_sensor, &dynamic_sensor, &voltage_sensor, &temp_sensor, &imu_sensor, &config);
+		cfgfile_parser(fp_config, &static_sensor, &tep_sensor, &dynamic_sensor, &voltage_sensor, &temp_sensor, &imu_sensor, &fusion, &config);
 		fclose(fp_config);
 	}
 
@@ -1026,6 +1080,16 @@ int main (int argc, char **argv) {
 		if (imu_sensor.present)
 			mpu9150_calibration_finish(&imu_sensor);
 
+		if (config.fusion_enabled) {
+			if (imu_sensor.present && imu_sensor.aligned) {
+				fusion_active = true;
+				fprintf(stderr, "Vario fusion running, $POV,E from %s\n",
+					config.te_from_fusion ? "fusion" : "Kalman filter (TEK)");
+			} else {
+				fprintf(stderr, "Vario fusion needs imu_sensor and imu_orientation, disabled\n");
+			}
+		}
+
 		ms5611_start_pressure(&static_sensor);
 		ms5611_start_temp(&tep_sensor);
 		sensor_wait(12500);
@@ -1126,6 +1190,10 @@ void print_runtime_config(void)
 	fprintf(stderr, "  Orientation: \t%s\n", imu_sensor.aligned ? "set" : "not set");
 	fprintf(stderr, "  Output A/G: \t%s\n", config.output_POV_A_G ? "yes" : "no");
 	fprintf(stderr, "Raw log dir: \t%s\n", config.raw_log_dir[0] ? config.raw_log_dir : "(off)");
+	fprintf(stderr, "Vario fusion: \t%s\n", !config.fusion_enabled ? "off" : config.te_from_fusion ? "te" : "on");
+	if (config.fusion_enabled)
+		fprintf(stderr, "  AoA coeff %.2f, TEK %s %.3f, output tau %.2f s\n", fusion.aoa_coeff,
+			fusion.use_tek ? "on" : "off", fusion.tek_factor, fusion.out_tau);
 }
 
 

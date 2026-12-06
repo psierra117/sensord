@@ -29,7 +29,7 @@
 #include <math.h>
 #include <ctype.h>
 
-int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_ams5915 *dynamic_sensor, t_ads1110 *voltage_sensor, t_ds2482 *temp_sensor, t_mpu9150 *imu_sensor, t_config *config)
+int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_ams5915 *dynamic_sensor, t_ads1110 *voltage_sensor, t_ds2482 *temp_sensor, t_mpu9150 *imu_sensor, t_vario_fusion *fusion, t_config *config)
 {
 	char line[70];
 	char tmp[20],tmp2[20];
@@ -119,6 +119,39 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 						if (sscanf(line, "%19s %47s", tmp, config->raw_log_dir) != 2)
 							config->raw_log_dir[0] = '\0';
 					}
+
+					// inertial vario fusion (needs imu_sensor and imu_orientation)
+					// format: vario_fusion [on|te]
+					//   on: compute it (raw log, comparison), $POV,E stays the Kalman vario
+					//   te: send the fusion result as $POV,E
+					if (strcmp(tmp,"vario_fusion") == 0)
+					{
+						char mode[8] = "on";
+
+						sscanf(line, "%19s %7s", tmp, mode);
+						config->fusion_enabled = 1;
+						config->te_from_fusion = (strcmp(mode, "te") == 0);
+					}
+
+					// format: fusion_aoa_coeff [mass / (wing area * dCL/dalpha), kg/m^2]
+					if (strcmp(tmp,"fusion_aoa_coeff") == 0)
+						sscanf(line, "%19s %f", tmp, &fusion->aoa_coeff);
+
+					// format: fusion_tek [k factor of the TEK probe | off]
+					if (strcmp(tmp,"fusion_tek") == 0)
+					{
+						char arg[8] = "";
+
+						sscanf(line, "%19s %7s", tmp, arg);
+						if (strcmp(arg, "off") == 0)
+							fusion->use_tek = false;
+						else
+							sscanf(arg, "%f", &fusion->tek_factor);
+					}
+
+					// format: fusion_output_tau [s]
+					if (strcmp(tmp,"fusion_output_tau") == 0)
+						sscanf(line, "%19s %f", tmp, &fusion->out_tau);
 
 					// check for fixed gyro bias (deg/s, sensor axes)
 					if (strcmp(tmp,"imu_gyro_bias") == 0)

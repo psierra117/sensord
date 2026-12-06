@@ -84,6 +84,11 @@ void mpu9150_calibration_start(t_mpu9150 *sensor);
 void mpu9150_calibration_add(t_mpu9150 *sensor);
 int mpu9150_calibration_finish(t_mpu9150 *sensor);
 
+// Mean of the samples of the last mpu9150_read_fifo() call in the body frame:
+// specific force in m/s^2, angular rate in rad/s with the gyro bias removed.
+// Returns the number of samples, 0 if none or no orientation is set.
+int mpu9150_last_body(const t_mpu9150 *sensor, float acc[3], float gyro_rad[3]);
+
 // Mean over the NMEA output period in the body frame, bias corrected.
 // Returns the number of samples (0 = nothing available) and resets the accumulators.
 int mpu9150_take_mean(t_mpu9150 *sensor, float acc[3], float gyro[3]);

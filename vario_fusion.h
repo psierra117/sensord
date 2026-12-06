@@ -1,0 +1,111 @@
+/*
+	sensord - Sensor Interface for XCSoar Glide Computer - http://www.openvario.org/
+    Copyright (C) 2014-2026  The openvario project
+    A detailed list of copyright holders can be found in the file "AUTHORS"
+
+    This program is free software; you can redistribute it and/or
+    modify it under the terms of the GNU General Public License
+    as published by the Free Software Foundation; either version 3
+    of the License, or (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program; if not, see <http://www.gnu.org/licenses/>.
+*/
+
+/*
+ * Inertial/pressure sensor fusion for a total energy vario.
+ *
+ * 1. Attitude (roll/pitch) from the gyro, corrected towards the gravity
+ *    direction measured by the accelerometer. The centripetal and
+ *    longitudinal accelerations are removed using the airspeed, so the
+ *    attitude stays correct while circling.
+ * 2. Kalman filter with the states
+ *      h   altitude (m)            vz  vertical speed (m/s, up)
+ *      bz  vertical accel bias     v   true airspeed (m/s)
+ *      bx  longitudinal accel bias
+ *      da  angle of attack offset (rad): zero lift angle of the wing and
+ *          pitch mounting angle of the sensorboard; observable whenever
+ *          the load factor changes (pull-up, entering a turn)
+ *    The vertical acceleration and the acceleration along the flight path
+ *    (body X turned by the angle of attack, estimated from load factor and
+ *    dynamic pressure) from the IMU drive the
+ *    prediction; the static pressure (altitude), the TEK pressure (energy
+ *    altitude h + k*v^2/2g, optional) and the dynamic pressure (airspeed)
+ *    correct it.
+ * 3. TE vario = vz + v * dv/dt / g, i.e. d/dt (h + v^2 / 2g).
+ *
+ * All inputs are in the aircraft body frame: X forward, Y right wing, Z down.
+ * The code has no I/O and no global state, so it runs in sensord and in the
+ * offline replay tool alike.
+ */
+
+#pragma once
+
+#include <stdbool.h>
+
+#define VF_NX 6
+
+typedef struct {
+	// --- configuration (vf_init sets defaults) ---
+	float ahrs_kp;          // attitude correction gain (1/s)
+	float ahrs_ki;          // gyro bias integration gain (1/s^2)
+	float sig_acc_up;       // process noise vertical acceleration (m/s^2)
+	float sig_bz;           // random walk vertical accel bias (m/s^2/sqrt(s))
+	float sig_acc_x;        // process noise longitudinal acceleration (m/s^2)
+	float sig_bx;           // random walk longitudinal accel bias (m/s^2/sqrt(s))
+	float sig_da;           // random walk angle of attack offset (rad/sqrt(s))
+	float aoa_offset;       // initial angle of attack offset (rad)
+	float sig_da0;          // initial uncertainty of the offset (rad)
+	float sig_h_static;     // static altitude measurement (m)
+	float sig_h_tek;        // TEK energy altitude measurement (m)
+	float sig_q;            // dynamic pressure measurement (Pa)
+	float sig_v_min;        // airspeed measurement floor (m/s)
+	float tek_factor;       // TEK probe compensation factor k
+	float aoa_coeff;        // angle of attack per (load * g / q): mass / (wing area * dCL/dalpha), kg/m^2
+	bool use_tek;           // use the TEK pressure as measurement
+	float out_tau;          // output low pass time constant (s), 0 = off
+
+	// --- attitude state ---
+	double quat[4];         // body to NED, w x y z
+	float gyro_bias[3];     // residual gyro bias (rad/s)
+	bool ahrs_init;
+
+	// --- Kalman filter ---
+	double x[VF_NX];
+	double P[VF_NX][VF_NX];
+	bool kf_init;
+	bool airspeed_valid;
+	int reject_count[3];    // consecutive gated measurements (static, tek, dynamic)
+
+	// --- last inputs ---
+	float acc_up;           // vertical acceleration (m/s^2, up)
+	float acc_x;            // acceleration along the flight path (m/s^2)
+	float alpha;            // estimated angle of attack (rad), without the offset da
+	float acc_n;            // d acc_x / d alpha: inertial acceleration normal to the path (m/s^2)
+	float rho;              // air density (kg/m^3)
+
+	// --- outputs ---
+	float te_vario;         // m/s (after output low pass)
+	float te_vario_raw;     // m/s
+	float vz;               // m/s, not compensated
+	float roll, pitch;      // rad
+} t_vario_fusion;
+
+void vf_init(t_vario_fusion *vf);
+
+// IMU step: specific force (m/s^2) and angular rate (rad/s, bias corrected
+// as far as known) in the body frame, dt in s since the last IMU step.
+void vf_predict(t_vario_fusion *vf, const float f_body[3], const float gyro_body[3], float dt);
+
+// pressure measurements in Pa
+void vf_update_static(t_vario_fusion *vf, float p_static);
+void vf_update_tek(t_vario_fusion *vf, float p_tek);
+void vf_update_dynamic(t_vario_fusion *vf, float q);
+
+// pressure altitude in the standard atmosphere (m)
+float vf_pressure_altitude(float p);

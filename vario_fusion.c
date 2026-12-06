@@ -1,0 +1,398 @@
+/*
+	sensord - Sensor Interface for XCSoar Glide Computer - http://www.openvario.org/
+    Copyright (C) 2014-2026  The openvario project
+    A detailed list of copyright holders can be found in the file "AUTHORS"
+
+    This program is free software; you can redistribute it and/or
+    modify it under the terms of the GNU General Public License
+    as published by the Free Software Foundation; either version 3
+    of the License, or (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program; if not, see <http://www.gnu.org/licenses/>.
+*/
+
+#include "vario_fusion.h"
+
+#include <math.h>
+#include <string.h>
+
+#define G 9.80665
+
+// below this dynamic pressure the aircraft is considered on the ground
+// (about 25 km/h) and the airspeed is not used
+#define Q_MIN_PA 30.0f
+
+// innovation gate (sigma) and how many rejected measurements in a row are
+// tolerated before the gate is ignored (to recover from a wrong state)
+#define GATE_SIGMA 6.0
+#define GATE_MAX_REJECT 40
+
+enum { XH = 0, XVZ, XBZ, XV, XBX, XDA };
+
+void vf_init(t_vario_fusion *vf)
+{
+	memset(vf, 0, sizeof(*vf));
+
+	vf->ahrs_kp = 0.15f;
+	vf->ahrs_ki = 0.01f;
+	vf->sig_acc_up = 0.3f;
+	vf->sig_bz = 0.02f;
+	vf->sig_acc_x = 0.3f;
+	vf->sig_bx = 0.01f;
+	vf->sig_da = 0.0005f;
+	vf->aoa_offset = 0.0f;
+	vf->sig_da0 = 0.15f;
+	vf->sig_h_static = 0.15f;
+	vf->sig_h_tek = 1.0f;
+	vf->sig_q = 0.5f;
+	vf->sig_v_min = 0.05f;
+	vf->tek_factor = 1.0f;
+	vf->aoa_coeff = 6.0f;
+	vf->use_tek = true;
+	vf->out_tau = 0.5f;
+
+	vf->quat[0] = 1.0;
+	vf->rho = 1.225f;
+}
+
+float vf_pressure_altitude(float p)
+{
+	return 44330.77f * (1.0f - powf(p / 101325.0f, 0.190263f));
+}
+
+// rotation matrix body -> NED from the quaternion
+static void quat_to_dcm(const double q[4], double R[3][3])
+{
+	double w = q[0], x = q[1], y = q[2], z = q[3];
+
+	R[0][0] = 1 - 2 * (y * y + z * z);
+	R[0][1] = 2 * (x * y - w * z);
+	R[0][2] = 2 * (x * z + w * y);
+	R[1][0] = 2 * (x * y + w * z);
+	R[1][1] = 1 - 2 * (x * x + z * z);
+	R[1][2] = 2 * (y * z - w * x);
+	R[2][0] = 2 * (x * z - w * y);
+	R[2][1] = 2 * (y * z + w * x);
+	R[2][2] = 1 - 2 * (x * x + y * y);
+}
+
+static void ahrs_init_from_acc(t_vario_fusion *vf, const float f[3])
+{
+	// at rest the accelerometer measures -gravity
+	double gx = -f[0], gy = -f[1], gz = -f[2];
+	double n = sqrt(gx * gx + gy * gy + gz * gz);
+	double roll, pitch, cr, sr, cp, sp;
+
+	if (n < 1e-3)
+		return;
+	pitch = asin(fmax(-1.0, fmin(1.0, -gx / n)));
+	roll = atan2(gy, gz);
+
+	cr = cos(roll / 2); sr = sin(roll / 2);
+	cp = cos(pitch / 2); sp = sin(pitch / 2);
+	// yaw = 0
+	vf->quat[0] = cr * cp;
+	vf->quat[1] = sr * cp;
+	vf->quat[2] = cr * sp;
+	vf->quat[3] = -sr * sp;
+	vf->ahrs_init = true;
+}
+
+static void ahrs_update(t_vario_fusion *vf, const float f[3], const float gyro[3], float dt)
+{
+	double R[3][3];
+	double w[3], e[3] = {0, 0, 0};
+	double gm[3], n, *q = vf->quat;
+	int k;
+
+	quat_to_dcm(q, R);
+
+	// measured gravity in the body frame: g = a - f, with the inertial
+	// acceleration of a coordinated flight (no sideslip)
+	gm[0] = -f[0];
+	gm[1] = -f[1];
+	gm[2] = -f[2];
+	if (vf->airspeed_valid) {
+		// velocity along (cos a, 0, sin a) in the body frame:
+		// a = dv/dt * e_v + w x (v * e_v)
+		double v = vf->x[XV];
+		double vdot = vf->acc_x - vf->x[XBX] + vf->x[XDA] * vf->acc_n;
+		double ca = cos(vf->alpha + vf->x[XDA]), sa = sin(vf->alpha + vf->x[XDA]);
+
+		gm[0] += vdot * ca + v * gyro[1] * sa;
+		gm[1] += v * (gyro[2] * ca - gyro[0] * sa);
+		gm[2] += vdot * sa - v * gyro[1] * ca;
+	}
+	n = sqrt(gm[0] * gm[0] + gm[1] * gm[1] + gm[2] * gm[2]);
+
+	// only trust it if it looks like gravity
+	if (fabs(n - G) < 0.2 * G) {
+		double d[3] = { gm[0] / n, gm[1] / n, gm[2] / n };
+		// estimated down direction in the body frame
+		double de[3] = { R[2][0], R[2][1], R[2][2] };
+
+		e[0] = d[1] * de[2] - d[2] * de[1];
+		e[1] = d[2] * de[0] - d[0] * de[2];
+		e[2] = d[0] * de[1] - d[1] * de[0];
+	}
+
+	for (k = 0; k < 3; k++) {
+		vf->gyro_bias[k] -= vf->ahrs_ki * e[k] * dt;
+		w[k] = gyro[k] - vf->gyro_bias[k] + vf->ahrs_kp * e[k];
+	}
+
+	// q += 0.5 * q x (0, w) * dt
+	{
+		double dq0 = -q[1] * w[0] - q[2] * w[1] - q[3] * w[2];
+		double dq1 =  q[0] * w[0] + q[2] * w[2] - q[3] * w[1];
+		double dq2 =  q[0] * w[1] - q[1] * w[2] + q[3] * w[0];
+		double dq3 =  q[0] * w[2] + q[1] * w[1] - q[2] * w[0];
+
+		q[0] += 0.5 * dq0 * dt;
+		q[1] += 0.5 * dq1 * dt;
+		q[2] += 0.5 * dq2 * dt;
+		q[3] += 0.5 * dq3 * dt;
+		n = sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+		for (k = 0; k < 4; k++)
+			q[k] /= n;
+	}
+}
+
+static void kf_predict(t_vario_fusion *vf, float dt)
+{
+	double *x = vf->x;
+	double (*P)[VF_NX] = vf->P;
+	double F[VF_NX][VF_NX] = {{0}};
+	double FP[VF_NX][VF_NX];
+	double au = vf->acc_up - x[XBZ];
+	double ax = vf->acc_x - x[XBX] + x[XDA] * vf->acc_n;
+	double dt2 = dt * dt;
+	double sa2 = vf->sig_acc_up * vf->sig_acc_up;
+	int i, j, k;
+
+	x[XH] += x[XVZ] * dt + 0.5 * au * dt2;
+	x[XVZ] += au * dt;
+	if (vf->airspeed_valid)
+		x[XV] += ax * dt;
+
+	for (i = 0; i < VF_NX; i++)
+		F[i][i] = 1.0;
+	F[XH][XVZ] = dt;
+	F[XH][XBZ] = -0.5 * dt2;
+	F[XVZ][XBZ] = -dt;
+	if (vf->airspeed_valid) {
+		F[XV][XBX] = -dt;
+		F[XV][XDA] = vf->acc_n * dt;
+	}
+
+	for (i = 0; i < VF_NX; i++)
+		for (j = 0; j < VF_NX; j++) {
+			double s = 0;
+			for (k = 0; k < VF_NX; k++)
+				s += F[i][k] * P[k][j];
+			FP[i][j] = s;
+		}
+	for (i = 0; i < VF_NX; i++)
+		for (j = 0; j < VF_NX; j++) {
+			double s = 0;
+			for (k = 0; k < VF_NX; k++)
+				s += FP[i][k] * F[j][k];
+			P[i][j] = s;
+		}
+
+	P[XH][XH] += sa2 * dt2 * dt2 / 4;
+	P[XH][XVZ] += sa2 * dt2 * dt / 2;
+	P[XVZ][XH] += sa2 * dt2 * dt / 2;
+	P[XVZ][XVZ] += sa2 * dt2;
+	P[XBZ][XBZ] += vf->sig_bz * vf->sig_bz * dt;
+	P[XV][XV] += vf->sig_acc_x * vf->sig_acc_x * dt2;
+	P[XBX][XBX] += vf->sig_bx * vf->sig_bx * dt;
+	P[XDA][XDA] += vf->sig_da * vf->sig_da * dt;
+}
+
+// scalar measurement update; returns 0 if applied, 1 if rejected
+static int kf_update(t_vario_fusion *vf, const double H[VF_NX], double y, double r, int gate)
+{
+	double (*P)[VF_NX] = vf->P;
+	double PH[VF_NX], K[VF_NX], S = r;
+	double Pn[VF_NX][VF_NX];
+	int i, j;
+
+	for (i = 0; i < VF_NX; i++) {
+		PH[i] = 0;
+		for (j = 0; j < VF_NX; j++)
+			PH[i] += P[i][j] * H[j];
+		S += H[i] * PH[i];
+	}
+
+	if (y * y > GATE_SIGMA * GATE_SIGMA * S) {
+		if (++vf->reject_count[gate] < GATE_MAX_REJECT)
+			return 1;
+	}
+	vf->reject_count[gate] = 0;
+
+	for (i = 0; i < VF_NX; i++) {
+		K[i] = PH[i] / S;
+		vf->x[i] += K[i] * y;
+	}
+	// P = P - K (H P), symmetrised
+	for (i = 0; i < VF_NX; i++)
+		for (j = 0; j < VF_NX; j++)
+			Pn[i][j] = P[i][j] - K[i] * PH[j];
+	for (i = 0; i < VF_NX; i++)
+		for (j = 0; j < VF_NX; j++)
+			P[i][j] = 0.5 * (Pn[i][j] + Pn[j][i]);
+	return 0;
+}
+
+static void compute_output(t_vario_fusion *vf, float dt)
+{
+	float te = vf->x[XVZ];
+
+	if (vf->airspeed_valid)
+		te += vf->x[XV] * (vf->acc_x - vf->x[XBX] + vf->x[XDA] * vf->acc_n) / G;
+
+	vf->te_vario_raw = te;
+	vf->vz = vf->x[XVZ];
+	if (vf->out_tau > 0.0f)
+		vf->te_vario += (te - vf->te_vario) * dt / (vf->out_tau + dt);
+	else
+		vf->te_vario = te;
+}
+
+void vf_predict(t_vario_fusion *vf, const float f_body[3], const float gyro_body[3], float dt)
+{
+	double R[3][3];
+
+	if (dt <= 0.0f || dt > 0.5f)
+		dt = 0.0125f;
+
+	if (!vf->ahrs_init) {
+		ahrs_init_from_acc(vf, f_body);
+		return;
+	}
+
+	ahrs_update(vf, f_body, gyro_body, dt);
+	quat_to_dcm(vf->quat, R);
+
+	// angle of attack from lift coefficient: alpha = m * n * g / (q S CLa)
+	// (constant offsets end up in the bias bx)
+	vf->alpha = 0.0f;
+	if (vf->airspeed_valid) {
+		double q = 0.5 * vf->rho * vf->x[XV] * vf->x[XV];
+		vf->alpha = fmax(-0.3, fmin(0.3, vf->aoa_coeff * -f_body[2] / q));
+	}
+
+	// vertical acceleration (up) and acceleration along the flight path
+	// (a = f + g projected on the velocity direction (cos a, 0, sin a))
+	vf->acc_up = -(R[2][0] * f_body[0] + R[2][1] * f_body[1] + R[2][2] * f_body[2] + G);
+	{
+		double ax = f_body[0] + R[2][0] * G;   // inertial acceleration, body X
+		double az = f_body[2] + R[2][2] * G;   // inertial acceleration, body Z
+		double a = vf->alpha + (vf->kf_init ? vf->x[XDA] : 0.0);
+
+		// the offset da is applied linearly in the filter:
+		// acc_path(alpha + da) ~ acc_x + da * acc_n
+		vf->acc_x = ax * cos(a) + az * sin(a) - vf->x[XDA] * (az * cos(a) - ax * sin(a));
+		vf->acc_n = az * cos(a) - ax * sin(a);
+	}
+
+	vf->roll = atan2(R[2][1], R[2][2]);
+	vf->pitch = asin(fmax(-1.0, fmin(1.0, -R[2][0])));
+
+	if (vf->kf_init) {
+		kf_predict(vf, dt);
+		compute_output(vf, dt);
+	}
+}
+
+void vf_update_static(t_vario_fusion *vf, float p_static)
+{
+	double h = vf_pressure_altitude(p_static);
+	double H[VF_NX] = { 1, 0, 0, 0, 0 };
+	double t;
+	int i, j;
+
+	if (p_static < 10000.0f || p_static > 120000.0f)
+		return;
+
+	// density from the static pressure, standard temperature lapse
+	t = 288.15 - 0.0065 * h;
+	vf->rho = p_static / (287.05 * t);
+
+	if (!vf->kf_init) {
+		memset(vf->x, 0, sizeof(vf->x));
+		for (i = 0; i < VF_NX; i++)
+			for (j = 0; j < VF_NX; j++)
+				vf->P[i][j] = 0;
+		vf->x[XH] = h;
+		vf->P[XH][XH] = 1.0;
+		vf->P[XVZ][XVZ] = 1.0;
+		vf->P[XBZ][XBZ] = 0.25;
+		vf->P[XV][XV] = 100.0;
+		vf->P[XBX][XBX] = 1.0;
+		vf->x[XDA] = vf->aoa_offset;
+		vf->P[XDA][XDA] = vf->sig_da0 * vf->sig_da0;
+		vf->kf_init = true;
+		return;
+	}
+
+	kf_update(vf, H, h - vf->x[XH], vf->sig_h_static * vf->sig_h_static, 0);
+}
+
+void vf_update_tek(t_vario_fusion *vf, float p_tek)
+{
+	double k = vf->tek_factor;
+	double v, H[VF_NX] = { 1, 0, 0, 0, 0 };
+	double pred;
+
+	if (!vf->kf_init || !vf->use_tek)
+		return;
+	if (p_tek < 10000.0f || p_tek > 120000.0f)
+		return;
+
+	// TEK pressure = p_static - k * q -> energy altitude h + k * v^2 / 2g
+	v = vf->airspeed_valid ? vf->x[XV] : 0.0;
+	pred = vf->x[XH] + k * v * v / (2 * G);
+	H[XV] = k * v / G;
+
+	kf_update(vf, H, vf_pressure_altitude(p_tek) - pred, vf->sig_h_tek * vf->sig_h_tek, 1);
+}
+
+void vf_update_dynamic(t_vario_fusion *vf, float q)
+{
+	double H[VF_NX] = { 0, 0, 0, 1, 0 };
+	double v, sv;
+
+	if (!vf->kf_init)
+		return;
+
+	if (q < Q_MIN_PA) {
+		// on the ground (or sensor problem): no airspeed, TE = vz
+		vf->airspeed_valid = false;
+		return;
+	}
+
+	v = sqrt(2.0 * q / vf->rho);
+
+	if (!vf->airspeed_valid) {
+		int i;
+		for (i = 0; i < VF_NX; i++)
+			vf->P[XV][i] = vf->P[i][XV] = vf->P[XBX][i] = vf->P[i][XBX] = 0;
+		vf->x[XV] = v;
+		vf->x[XBX] = 0;
+		vf->P[XV][XV] = 1.0;
+		vf->P[XBX][XBX] = 1.0;
+		vf->airspeed_valid = true;
+		return;
+	}
+
+	sv = vf->sig_q / (vf->rho * v);
+	kf_update(vf, H, v - vf->x[XV], sv * sv + vf->sig_v_min * vf->sig_v_min, 2);
+}

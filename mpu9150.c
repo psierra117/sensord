@@ -402,3 +402,20 @@ int mpu9150_take_mean(t_mpu9150 *sensor, float acc[3], float gyro[3])
 	sensor->sum_n = 0;
 	return n;
 }
+
+int mpu9150_last_body(const t_mpu9150 *sensor, float acc[3], float gyro_rad[3])
+{
+	int k;
+
+	if (sensor->samples == 0 || !sensor->aligned)
+		return 0;
+
+	for (k = 0; k < 3; k++) {
+		int i = sensor->axis_index[k];
+		float s = sensor->axis_sign[k];
+
+		acc[k] = s * sensor->acc[i];
+		gyro_rad[k] = s * (sensor->gyro[i] - sensor->gyro_bias[i]) * (float)(M_PI / 180.0);
+	}
+	return sensor->samples;
+}
