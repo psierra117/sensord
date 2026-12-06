@@ -101,14 +101,37 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 						sscanf(line, "%19s %hhx %hhu", tmp, &imu_sensor->address, &imu_sensor->bus);
 					}
 
-					// check for IMU mounting orientation
+					// sensorboard assembly orientation, only if the device is
+					// assembled differently from the standard OpenVario
 					// format: imu_orientation [sensor axis along body X] [.. body Y] [.. body Z]
+					// (display in landscape, rotation 0)
 					if (strcmp(tmp,"imu_orientation") == 0)
 					{
 						char ax[8], ay[8], az[8];
 
 						if (sscanf(line, "%19s %7s %7s %7s", tmp, ax, ay, az) != 4 ||
 						    mpu9150_parse_orientation(imu_sensor, ax, ay, az) != 0)
+							fprintf(stderr, "Ignoring invalid line: %s", line);
+						else
+							imu_sensor->base_from_config = true;
+					}
+
+					// rotation of the device in the panel
+					// format: imu_rotation [auto|0|1|2|3|off]
+					// auto (default): from the OpenVario display rotation
+					// off: imu_orientation as is, no gravity check
+					if (strcmp(tmp,"imu_rotation") == 0)
+					{
+						char arg[8] = "";
+
+						sscanf(line, "%19s %7s", tmp, arg);
+						if (strcmp(arg, "auto") == 0)
+							imu_sensor->rotation_setting = IMU_ROTATION_AUTO;
+						else if (strcmp(arg, "off") == 0)
+							imu_sensor->rotation_setting = IMU_ROTATION_OFF;
+						else if (arg[0] >= '0' && arg[0] <= '3' && arg[1] == '\0')
+							imu_sensor->rotation_setting = arg[0] - '0';
+						else
 							fprintf(stderr, "Ignoring invalid line: %s", line);
 					}
 

@@ -34,6 +34,17 @@
 #define MPU9150_DEFAULT_ADDRESS 0x68
 #define MPU9150_SAMPLE_RATE_HZ  100
 
+#define IMU_ROTATION_AUTO  -1
+#define IMU_ROTATION_OFF   -2
+
+// assembly orientation of the standard OpenVario with the SteFly sensorboard
+// (board upside down in the housing), display in landscape (rotation 0)
+#define MPU9150_DEFAULT_ORIENTATION "+z", "+x", "+y"
+
+// where OpenVario keeps the display rotation (0..3, fbcon=rotate values)
+#define OV_BOOT_CONFIG "/boot/config.uEnv"
+#define OV_FBCON_ROTATE "/sys/class/graphics/fbcon/rotate"
+
 typedef struct {
 	int fd;
 	unsigned char address;
@@ -44,11 +55,25 @@ typedef struct {
 	// chip answered and was initialised
 	bool present;
 
-	// mounting orientation: body axis i (X forward, Y right, Z down)
-	// = axis_sign[i] * sensor axis axis_index[i]
+	// Effective mounting orientation: body axis i (X forward, Y right, Z down)
+	// = axis_sign[i] * sensor axis axis_index[i]. It is composed of the
+	// assembly orientation (base_*, sensorboard in the housing with the
+	// display in the default landscape orientation) and the rotation of the
+	// whole device in the panel (display_rotation, 90 deg steps about the
+	// display normal = body X).
 	bool aligned;
 	int axis_index[3];
 	int axis_sign[3];
+
+	int base_index[3];
+	int base_sign[3];
+	bool base_from_config;     // imu_orientation given (device assembled differently)
+
+	// -1 = automatic (from the OpenVario display rotation), 0..3 = fixed,
+	// IMU_ROTATION_OFF = imu_orientation is used as is, no gravity check
+	int rotation_setting;
+	int display_rotation;      // rotation in use, 0..3
+	char rotation_source[24];  // where display_rotation came from
 
 	// gyro bias in the sensor frame, deg/s
 	float gyro_bias[3];
@@ -58,6 +83,7 @@ typedef struct {
 	double cal_sum[3];
 	float cal_min[3];
 	float cal_max[3];
+	double cal_acc_sum[3];
 	int cal_n;
 
 	// mean of the samples read by the last mpu9150_read_fifo() call,
@@ -78,7 +104,25 @@ typedef struct {
 int mpu9150_open(t_mpu9150 *sensor);
 int mpu9150_init(t_mpu9150 *sensor);
 int mpu9150_read_fifo(t_mpu9150 *sensor);
+// Defaults before the config file: standard assembly, automatic rotation
+void mpu9150_defaults(t_mpu9150 *sensor);
+
+// Assembly orientation (display in landscape): sensor axis (with sign) along
+// body X, Y and Z, e.g. "+z" "+x" "+y". Returns 0 if valid.
 int mpu9150_parse_orientation(t_mpu9150 *sensor, const char *x, const char *y, const char *z);
+
+// Display rotation of OpenVario: "rotation=" in boot_config, else the fbcon
+// rotation. Returns 0..3, or -1 if unknown.
+int mpu9150_read_display_rotation(const char *boot_config, const char *fbcon_rotate);
+
+// Compose the effective orientation from the assembly and the rotation 0..3
+void mpu9150_set_rotation(t_mpu9150 *sensor, int rotation, const char *source);
+
+// After the startup calibration: check the rotation against gravity, the
+// device must be at rest. Switches to the rotation gravity clearly points to.
+// Returns 0 = consistent, 1 = corrected, 2 = no fit (assembly differs or not
+// level), -1 = not checked (moving, too few samples, check disabled).
+int mpu9150_check_rotation(t_mpu9150 *sensor);
 
 void mpu9150_calibration_start(t_mpu9150 *sensor);
 void mpu9150_calibration_add(t_mpu9150 *sensor);

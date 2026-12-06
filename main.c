@@ -257,6 +257,31 @@ static int NMEA_message_handler(int sock)
 * prediction, then the pressure that was read in this loop (static on odd
 * loops, TEK on even loops) and the dynamic pressure.
 */
+/*
+ * Sensorboard orientation: assembly orientation (standard OpenVario or
+ * imu_orientation) turned with the display rotation of OpenVario.
+ */
+static void setup_imu_rotation(void)
+{
+	int r;
+
+	switch (imu_sensor.rotation_setting) {
+	case IMU_ROTATION_OFF:
+		mpu9150_set_rotation(&imu_sensor, 0, "off");
+		break;
+	case IMU_ROTATION_AUTO:
+		r = mpu9150_read_display_rotation(OV_BOOT_CONFIG, OV_FBCON_ROTATE);
+		if (r < 0)
+			mpu9150_set_rotation(&imu_sensor, 0, "display unknown");
+		else
+			mpu9150_set_rotation(&imu_sensor, r, "display");
+		break;
+	default:
+		mpu9150_set_rotation(&imu_sensor, imu_sensor.rotation_setting, "config");
+		break;
+	}
+}
+
 static void fusion_step(int static_updated, int reject)
 {
 	float f[3], w[3];
@@ -345,8 +370,14 @@ static void open_raw_log(void)
 	if (imu_sensor.aligned) {
 		int k;
 		for (k = 0; k < 3; k++)
-			fprintf(fp_rawlog, "%c%c%s", imu_sensor.axis_sign[k] > 0 ? '+' : '-',
-				'x' + imu_sensor.axis_index[k], k < 2 ? " " : "\n");
+			fprintf(fp_rawlog, "%c%c ", imu_sensor.axis_sign[k] > 0 ? '+' : '-',
+				'x' + imu_sensor.axis_index[k]);
+		fprintf(fp_rawlog, "(assembly %s %c%c %c%c %c%c, rotation %d from %s)\n",
+			imu_sensor.base_from_config ? "config" : "standard",
+			imu_sensor.base_sign[0] > 0 ? '+' : '-', 'x' + imu_sensor.base_index[0],
+			imu_sensor.base_sign[1] > 0 ? '+' : '-', 'x' + imu_sensor.base_index[1],
+			imu_sensor.base_sign[2] > 0 ? '+' : '-', 'x' + imu_sensor.base_index[2],
+			imu_sensor.display_rotation, imu_sensor.rotation_source);
 	}
 	fprintf(fp_rawlog, "t_mono_s,static_updated,reject,p_tek_pa,p_static_pa,p_dyn_pa,kf_p_hpa,kf_dp_hpa_s,"
 		"imu_n,ax_ms2,ay_ms2,az_ms2,gx_dps,gy_dps,gz_dps,"
@@ -716,10 +747,12 @@ int main (int argc, char **argv) {
 	cmdline_parser(argc, argv, &io_mode);
 
 	// get config file options
+	mpu9150_defaults(&imu_sensor);
 	if (fp_config != NULL) {
 		cfgfile_parser(fp_config, &static_sensor, &tep_sensor, &dynamic_sensor, &voltage_sensor, &temp_sensor, &imu_sensor, &fusion, &config);
 		fclose(fp_config);
 	}
+	setup_imu_rotation();
 
 	// check if we are a daemon or stay in foreground
 	if (g_foreground)
@@ -1069,8 +1102,10 @@ int main (int argc, char **argv) {
 				mpu9150_calibration_add(&imu_sensor);
 		}
 
-		if (imu_sensor.present)
+		if (imu_sensor.present) {
 			mpu9150_calibration_finish(&imu_sensor);
+			mpu9150_check_rotation(&imu_sensor);
+		}
 
 		if (config.fusion_enabled) {
 			if (imu_sensor.present && imu_sensor.aligned) {
@@ -1078,7 +1113,7 @@ int main (int argc, char **argv) {
 				fprintf(stderr, "Vario fusion running, $POV,E from %s\n",
 					config.te_from_fusion ? "fusion" : "Kalman filter (TEK)");
 			} else {
-				fprintf(stderr, "Vario fusion needs imu_sensor and imu_orientation, disabled\n");
+				fprintf(stderr, "Vario fusion needs imu_sensor, disabled\n");
 			}
 		}
 
@@ -1179,7 +1214,11 @@ void print_runtime_config(void)
 	fprintf(stderr, "  Enabled: \t%s\n", imu_sensor.enabled ? "yes" : "no");
 	fprintf(stderr, "  Address: \t0x%x\n", imu_sensor.address);
 	fprintf(stderr, "  Bus: \t\t%u\n", imu_sensor.bus);
-	fprintf(stderr, "  Orientation: \t%s\n", imu_sensor.aligned ? "set" : "not set");
+	fprintf(stderr, "  Assembly: \t%s %c%c %c%c %c%c\n", imu_sensor.base_from_config ? "config" : "standard",
+		imu_sensor.base_sign[0] > 0 ? '+' : '-', 'x' + imu_sensor.base_index[0],
+		imu_sensor.base_sign[1] > 0 ? '+' : '-', 'x' + imu_sensor.base_index[1],
+		imu_sensor.base_sign[2] > 0 ? '+' : '-', 'x' + imu_sensor.base_index[2]);
+	fprintf(stderr, "  Rotation: \t%d (%s)\n", imu_sensor.display_rotation, imu_sensor.rotation_source);
 	fprintf(stderr, "  Output A/G: \t%s\n", config.output_POV_A_G ? "yes" : "no");
 	fprintf(stderr, "Raw log dir: \t%s\n", config.raw_log_dir[0] ? config.raw_log_dir : "(off)");
 	fprintf(stderr, "Vario fusion: \t%s\n", !config.fusion_enabled ? "off" : config.te_from_fusion ? "te" : "on");

@@ -291,6 +291,7 @@ int main (int argc, char **argv) {
 	cmdline_parser(argc, argv, &io_mode);
 
 	// get config file options
+	mpu9150_defaults(&imu_sensor);
 	if (fp_config != NULL) {
 		cfgfile_parser(fp_config, &static_sensor, &tep_sensor, &dynamic_sensor, &voltage_sensor, &temp_sensor, &imu_sensor, &fusion, &config);
 		fclose(fp_config);
