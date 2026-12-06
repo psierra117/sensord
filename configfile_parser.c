@@ -145,7 +145,7 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 					// format: larus_output [port]
 					if (strcmp(tmp,"larus_output") == 0)
 					{
-						config->larus_port = 4354;
+						config->larus_port = 8880;
 						sscanf(line, "%19s %d", tmp, &config->larus_port);
 					}
 
@@ -154,7 +154,7 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 					// format: gnss_input [port]
 					if (strcmp(tmp,"gnss_input") == 0)
 					{
-						config->gnss_port = 4355;
+						config->gnss_port = 8881;
 						sscanf(line, "%19s %d", tmp, &config->gnss_port);
 					}
 

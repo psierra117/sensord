@@ -44,13 +44,13 @@ läuft immer nur einer von beiden; welcher, wählt man in XCSoar.
   │ MPU-9150 (Gyro, Accel, Mag)  │  │
   └──────────────────────────────┘  │
                                     ▼
-                         ┌─────────────────────┐   Port 4356  $POV (Vario, Drücke)
+                         ┌─────────────────────┐   Port 4353  $POV (Vario, Drücke)
                          │   sensord_fusion    │──────────────▶ XCSoar Gerät A (OpenVario)
                          │                     │◀────────────── MC, Ballast, Mücken ($POV,C)
-                         │  - Vario-Fusion     │   Port 4354  $PLARA Lage/Kurs, $PLARW Wind
+                         │  - Vario-Fusion     │   Port 8880  $PLARA Lage/Kurs, $PLARW Wind
                          │  - Lage (AHRS)      │──────────────▶ XCSoar Gerät B (Larus)
-                         │  - Kurs/Wind (EKF)  │   Port 4355  GPS-Sätze (RMC) des FLARM
-                         └─────────────────────┘◀────────────── XCSoar Gerät C (NMEA output)
+                         │  - Kurs/Wind (EKF)  │   Port 8881  GPS-Sätze (RMC) des FLARM
+                         └─────────────────────┘◀────────────── XCSoar Gerät D (NMEA output)
 ```
 
 XCSoar lauscht auf den Ports, sensord_fusion verbindet sich als Client. Fehlt
@@ -82,7 +82,7 @@ stören.
 | Ballast aus XCSoar | – | ja, verbessert die Anstellwinkel-Schätzung |
 | Einbaulage | – | automatisch aus der Schwerkraft beim Start |
 | Rohdaten-Log | – | optional (`raw_log`) |
-| XCSoar-Port | 4353 | 4356 (+ 4354, 4355) |
+| XCSoar-Port | 4353 | 4353 (+ 8880, 8881) |
 
 Ergebnisse im Simulator (Mittel über mehrere Flüge):
 - **Vario-Verzögerung:** im Bart etwa 0,5 s statt 1,5 s.
@@ -114,19 +114,21 @@ einem Neustart gilt.
 
 ### 5.1 Geräte
 
-Unter *Konfiguration → Geräte* werden vier Geräte angelegt, jeweils mit
-Port-Typ **„TCP port“**. Alle können dauerhaft eingetragen bleiben; es
-verbindet sich nur der laufende Dienst.
+Unter *Konfiguration → Geräte* stehen diese Geräte, jeweils mit Port-Typ
+**„TCP port“**. Im OpenVario-Standardprofil sind sie schon eingetragen; wer
+ein eigenes Profil hat, legt B und D von Hand an. Alle können dauerhaft
+eingetragen bleiben; es verbindet sich nur der laufende Dienst.
 
 | Gerät | Port | Treiber | Zweck |
 |---|---|---|---|
-| A1 | 4353 | OpenVario | sensord (Original), wie bisher |
-| A2 | 4356 | OpenVario | sensord_fusion: Vario, Drücke, Rückkanal MC/Ballast/Mücken |
-| B | 4354 | Larus | sensord_fusion: Lage, Kurs, Wind |
-| C | 4355 | NMEA output | leitet die FLARM-Daten (GPS) an sensord_fusion weiter |
+| A | 4353 | OpenVario | Vario, Drücke, Rückkanal MC/Ballast/Mücken; für sensord und sensord_fusion |
+| B | 8880 | Larus | sensord_fusion: Lage, Kurs, Wind |
+| C | – | FLARM | das FLARM, wie bisher (serielle Schnittstelle) |
+| D | 8881 | NMEA output | leitet die FLARM-Daten (GPS) an sensord_fusion weiter |
 
-Das FLARM selbst bleibt wie gewohnt auf seinem eigenen Gerät. Gerät C kommt
-nur zusätzlich dazu.
+XCSoar bietet für „TCP port“ nur feste Portnummern an (4353, 4352, 10110,
+2000, 4000, 23, 8880, 8881, 8882). Deshalb nutzen beide Dienste 4353; es läuft
+ohnehin immer nur einer. 4352 bleibt frei, den braucht variod unter OpenSoar.
 
 ### 5.2 Wind
 
@@ -328,9 +330,9 @@ Für den Normalfall muss nichts geändert werden. Die wichtigsten Schlüssel:
 |---|---|---|
 | `imu_sensor 0x68 1` | an | IMU einschalten (Adresse, I2C-Bus) |
 | `vario_fusion on\|te` | `on` | `on` = Vario Classic, `te` = Vario Enhanced; das Menü setzt diesen Wert |
-| `xcsoar_port` | 4356 | Hauptverbindung zu XCSoar |
-| `larus_output [port]` | 4354 | Lage, Kurs und Wind im Larus-Format |
-| `gnss_input [port]` | 4355 | GPS-Daten von XCSoar |
+| `xcsoar_port` | 4353 | Hauptverbindung zu XCSoar |
+| `larus_output [port]` | 8880 | Lage, Kurs und Wind im Larus-Format |
+| `gnss_input [port]` | 8881 | GPS-Daten von XCSoar |
 | `imu_mag on\|off` | on | Magnetometer verwenden |
 | `imu_autocal on\|off` | on | Selbstkalibrierung ohne Befehl (sechs Seiten, Einbaulage im Flug); die Befehle aus 7.1/7.2 gehen immer |
 | `imu_require_cal on\|off` | on | Lage und Wind erst nach der Kalibrierung des Beschleunigungssensors senden |
