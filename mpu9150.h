@@ -38,11 +38,13 @@
 #define IMU_ROTATION_OFF   -2
 
 // Assembly orientation of the standard OpenVario with the sensorboard,
-// display in landscape (rotation 0): board flat, component side up, the edge
-// with the pressure ports and connectors (low X in the layout) pointing in
-// flight direction. U1 is placed rotated by 180 deg (pick and place), so chip
-// +X = layout -X = forward, chip +Y = layout -Y = left, chip +Z = up.
-#define MPU9150_DEFAULT_ORIENTATION "+x", "-y", "-z"
+// display in landscape (rotation 0): board flat at the top of the housing,
+// component side facing down, the edge with the pressure ports and
+// connectors (low X in the layout) pointing in flight direction. U1 is
+// placed rotated by 180 deg (pick and place): chip +X = layout -X = forward;
+// turned upside down, chip +Z (out of the component side) = down and
+// chip +Y = right.
+#define MPU9150_DEFAULT_ORIENTATION "+x", "+y", "+z"
 
 // where OpenVario keeps the display rotation (0..3, fbcon=rotate values)
 #define OV_BOOT_CONFIG "/boot/config.uEnv"
