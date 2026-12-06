@@ -207,6 +207,10 @@ Windfehler damit 3- bis 6-mal so groß. Deshalb gilt:
   keinen Fortschritt.
 - Auf der Shell geht dasselbe mit
   `sensord-fusion-imucal status|watch|start|mount|reset`.
+- **Mit dem SteFly-Knüppel** (Tastaturmodus; Fn schaltet zwischen Maus und
+  Tastatur um): Joystick hoch/runter wählt, Joystick drücken = Enter,
+  X kurz = zurück. Den Joystick nicht länger als 1 s drücken, das setzt den
+  Knüppel zurück. Die Statusanzeige schließt mit Enter oder X.
 
 **Ablauf** (Verfahren aus der Larus-Firmware):
 
