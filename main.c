@@ -83,6 +83,9 @@ static char back_rx[1024];
 static int back_len = 0;
 static void xcsoar_setting(const char *line, void *ctx);
 
+// SIGHUP: re-read the vario source (vario_fusion on|te) from the config file
+static volatile sig_atomic_t reload_requested = 0;
+
 
 // configuration object
 static t_config config;
@@ -106,6 +109,44 @@ static t_io_mode io_mode;
 * @date 17.04.2014 born
 *
 */
+static void sighupHandler(int sig_num)
+{
+	(void)sig_num;
+	reload_requested = 1;
+}
+
+/*
+ * Switch the vario sent to XCSoar without a restart (no new calibration,
+ * no gap in flight): only "vario_fusion on|te" is taken from the file.
+ * Called from the measurement loop, not from the signal handler.
+ */
+static void reload_vario_source(void)
+{
+	FILE *fp;
+	char line[70], key[20], mode[8];
+	bool te = false;
+
+	reload_requested = 0;
+	fp = fopen(config_filename, "r");
+	if (fp == NULL) {
+		fprintf(stderr, "Reload: cannot open %s\n", config_filename);
+		return;
+	}
+	while (fgets(line, sizeof(line), fp) != NULL) {
+		if (sscanf(line, "%19s %7s", key, mode) == 2 && strcmp(key, "vario_fusion") == 0)
+			te = strcmp(mode, "te") == 0;
+	}
+	fclose(fp);
+
+	if (te && !fusion_active) {
+		fprintf(stderr, "Reload: vario fusion is not running (needs restart), vario stays Kalman\n");
+		te = false;
+	}
+	if (te != (bool)config.te_from_fusion)
+		fprintf(stderr, "Reload: vario source now %s\n", te ? "fusion" : "Kalman filter (TEK)");
+	config.te_from_fusion = te;
+}
+
 static void sigintHandler(int sig_num)
 {
 	(void)sig_num;
@@ -801,6 +842,8 @@ static void handle_connection(int sock)
 		pressure_measurement_handler();
 		temperature_measurement_handler();
 		sock_err = NMEA_message_handler(sock);
+		if (reload_requested)
+			reload_vario_source();
 		//debug_print("Sock_err: %d\n",sock_err);
 
 	}
@@ -877,6 +920,12 @@ int main (int argc, char **argv) {
 	link_init(&larus_link, "LARUS output", config.larus_port);
 	link_init(&gnss_link, "GNSS input", config.gnss_port);
 	aoa_coeff_config = fusion.aoa_coeff;
+
+	// SIGHUP switches the vario source (sensord-vario-mode, XCSoar menu)
+	sigact.sa_handler = sighupHandler;
+	sigemptyset(&sigact.sa_mask);
+	sigact.sa_flags = SA_RESTART;
+	sigaction(SIGHUP, &sigact, NULL);
 
 	// check if we are a daemon or stay in foreground
 	if (g_foreground)
