@@ -259,22 +259,18 @@ static int NMEA_message_handler(int sock)
 */
 /*
  * Sensorboard orientation: assembly orientation (standard OpenVario or
- * imu_orientation) turned with the display rotation of OpenVario.
+ * imu_orientation) turned by the rotation of the device in the panel, which
+ * is detected from gravity after the startup calibration.
  */
 static void setup_imu_rotation(void)
 {
-	int r;
-
 	switch (imu_sensor.rotation_setting) {
 	case IMU_ROTATION_OFF:
 		mpu9150_set_rotation(&imu_sensor, 0, "off");
 		break;
 	case IMU_ROTATION_AUTO:
-		r = mpu9150_read_display_rotation(OV_BOOT_CONFIG, OV_FBCON_ROTATE);
-		if (r < 0)
-			mpu9150_set_rotation(&imu_sensor, 0, "display unknown");
-		else
-			mpu9150_set_rotation(&imu_sensor, r, "display");
+		mpu9150_set_rotation(&imu_sensor, 0, "pending");
+		imu_sensor.aligned = false;
 		break;
 	default:
 		mpu9150_set_rotation(&imu_sensor, imu_sensor.rotation_setting, "config");
@@ -377,7 +373,7 @@ static void open_raw_log(void)
 			imu_sensor.base_sign[0] > 0 ? '+' : '-', 'x' + imu_sensor.base_index[0],
 			imu_sensor.base_sign[1] > 0 ? '+' : '-', 'x' + imu_sensor.base_index[1],
 			imu_sensor.base_sign[2] > 0 ? '+' : '-', 'x' + imu_sensor.base_index[2],
-			imu_sensor.display_rotation, imu_sensor.rotation_source);
+			imu_sensor.rotation, imu_sensor.rotation_source);
 	}
 	fprintf(fp_rawlog, "t_mono_s,static_updated,reject,p_tek_pa,p_static_pa,p_dyn_pa,kf_p_hpa,kf_dp_hpa_s,"
 		"imu_n,ax_ms2,ay_ms2,az_ms2,gx_dps,gy_dps,gz_dps,"
@@ -1104,7 +1100,8 @@ int main (int argc, char **argv) {
 
 		if (imu_sensor.present) {
 			mpu9150_calibration_finish(&imu_sensor);
-			mpu9150_check_rotation(&imu_sensor);
+			if (imu_sensor.rotation_setting == IMU_ROTATION_AUTO)
+				mpu9150_detect_rotation(&imu_sensor);
 		}
 
 		if (config.fusion_enabled) {
@@ -1113,7 +1110,7 @@ int main (int argc, char **argv) {
 				fprintf(stderr, "Vario fusion running, $POV,E from %s\n",
 					config.te_from_fusion ? "fusion" : "Kalman filter (TEK)");
 			} else {
-				fprintf(stderr, "Vario fusion needs imu_sensor, disabled\n");
+				fprintf(stderr, "Vario fusion needs imu_sensor and a known mounting orientation, disabled\n");
 			}
 		}
 
@@ -1218,7 +1215,7 @@ void print_runtime_config(void)
 		imu_sensor.base_sign[0] > 0 ? '+' : '-', 'x' + imu_sensor.base_index[0],
 		imu_sensor.base_sign[1] > 0 ? '+' : '-', 'x' + imu_sensor.base_index[1],
 		imu_sensor.base_sign[2] > 0 ? '+' : '-', 'x' + imu_sensor.base_index[2]);
-	fprintf(stderr, "  Rotation: \t%d (%s)\n", imu_sensor.display_rotation, imu_sensor.rotation_source);
+	fprintf(stderr, "  Rotation: \t%d (%s)\n", imu_sensor.rotation, imu_sensor.rotation_source);
 	fprintf(stderr, "  Output A/G: \t%s\n", config.output_POV_A_G ? "yes" : "no");
 	fprintf(stderr, "Raw log dir: \t%s\n", config.raw_log_dir[0] ? config.raw_log_dir : "(off)");
 	fprintf(stderr, "Vario fusion: \t%s\n", !config.fusion_enabled ? "off" : config.te_from_fusion ? "te" : "on");

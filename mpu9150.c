@@ -317,45 +317,10 @@ void mpu9150_defaults(t_mpu9150 *sensor)
 	sensor->aligned = false;
 }
 
-int mpu9150_read_display_rotation(const char *boot_config, const char *fbcon_rotate)
-{
-	char line[128];
-	FILE *fp;
-	int r = -1;
-
-	fp = boot_config ? fopen(boot_config, "r") : NULL;
-	if (fp) {
-		while (fgets(line, sizeof(line), fp)) {
-			char *p = line;
-			while (*p == ' ' || *p == '\t')
-				p++;
-			if (strncmp(p, "rotation=", 9) == 0) {
-				p += 9;
-				if (*p == '"')
-					p++;
-				if (*p >= '0' && *p <= '3')
-					r = *p - '0';
-			}
-		}
-		fclose(fp);
-		if (r >= 0)
-			return r;
-	}
-
-	fp = fbcon_rotate ? fopen(fbcon_rotate, "r") : NULL;
-	if (fp) {
-		if (fscanf(fp, "%d", &r) != 1 || r < 0 || r > 3)
-			r = -1;
-		fclose(fp);
-	}
-	return r;
-}
-
 /*
- * The device turns in the panel about the display normal (body X). fbcon
- * rotation r turns the picture by r * 90 deg clockwise, so the device itself
- * is turned by r * 90 deg counter-clockwise as the pilot sees it, i.e. by
- * -r * 90 deg about body X: body = Rx(-r * 90) * device.
+ * The device turns in the panel about the display normal (body X). Rotation
+ * r = device turned by r * 90 deg counter-clockwise as the pilot sees it,
+ * i.e. by -r * 90 deg about body X: body = Rx(-r * 90) * device.
  */
 void mpu9150_set_rotation(t_mpu9150 *sensor, int rotation, const char *source)
 {
@@ -373,62 +338,55 @@ void mpu9150_set_rotation(t_mpu9150 *sensor, int rotation, const char *source)
 		sensor->axis_index[1] = bi[2]; sensor->axis_sign[1] = -s[r] * bs[2];
 		sensor->axis_index[2] = bi[1]; sensor->axis_sign[2] = s[r] * bs[1];
 	}
-	sensor->display_rotation = r;
+	sensor->rotation = r;
 	snprintf(sensor->rotation_source, sizeof(sensor->rotation_source), "%s", source);
 	sensor->aligned = true;
 }
 
-int mpu9150_check_rotation(t_mpu9150 *sensor)
+int mpu9150_detect_rotation(t_mpu9150 *sensor)
 {
-	const float cos30 = 0.866f, cos45 = 0.707f;
-	float f[3], n, best_cos = -2.0f, cur_cos = -2.0f;
-	int k, r, best = -1, current = sensor->display_rotation;
+	const float cos40 = 0.766f;
+	float f[3], n, best_cos = -2.0f;
+	int k, r, best = 0;
 
-	if (!sensor->aligned || sensor->rotation_setting == IMU_ROTATION_OFF)
+	sensor->aligned = false;
+	if (sensor->cal_n < CAL_MIN_SAMPLES) {
+		fprintf(stderr, "MPU9150: WARNING no data to detect the mounting rotation, IMU axes not used\n");
 		return -1;
-	if (sensor->cal_n < CAL_MIN_SAMPLES)
-		return -1;
-	for (k = 0; k < 3; k++)
-		if (sensor->cal_max[k] - sensor->cal_min[k] > CAL_MAX_SPREAD_DPS)
-			return -1;
+	}
 
 	for (k = 0; k < 3; k++)
 		f[k] = sensor->cal_acc_sum[k] / sensor->cal_n;
 	n = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
-	if (fabsf(n - STANDARD_GRAVITY) > 0.1f * STANDARD_GRAVITY)
+	fprintf(stderr, "MPU9150: mean specific force in sensor axes %+.2f %+.2f %+.2f m/s^2\n", f[0], f[1], f[2]);
+	// on the ground 1 g; a restart in flight sees the load factor
+	if (n < 0.7f * STANDARD_GRAVITY || n > 2.5f * STANDARD_GRAVITY) {
+		fprintf(stderr, "MPU9150: WARNING implausible acceleration %.2f m/s^2, IMU axes not used\n", n);
 		return -1;
+	}
 
-	// at rest the specific force points up: body (0, 0, -g)
+	// the specific force points up: body (0, 0, -|f|)
 	for (r = 0; r < 4; r++) {
 		float c;
-		mpu9150_set_rotation(sensor, r, sensor->rotation_source);
+		mpu9150_set_rotation(sensor, r, "gravity");
 		c = -sensor->axis_sign[2] * f[sensor->axis_index[2]] / n;
-		if (r == current)
-			cur_cos = c;
 		if (c > best_cos) {
 			best_cos = c;
 			best = r;
 		}
 	}
-	mpu9150_set_rotation(sensor, current, sensor->rotation_source);
+	mpu9150_set_rotation(sensor, best, "gravity");
 
-	fprintf(stderr, "MPU9150: at rest, specific force in sensor axes %+.2f %+.2f %+.2f m/s^2\n", f[0], f[1], f[2]);
-
-	if (best_cos < cos30) {
+	if (best_cos < cos40) {
+		sensor->aligned = false;
 		fprintf(stderr, "MPU9150: WARNING gravity does not fit any rotation of the %s assembly "
-			"(best %.0f deg off). Device not upright or sensorboard assembled differently: "
-			"set imu_orientation\n", sensor->base_from_config ? "configured" : "standard",
+			"(best %.0f deg off), IMU axes not used. Device lying flat, or sensorboard "
+			"assembled differently: set imu_orientation\n", sensor->base_from_config ? "configured" : "standard",
 			acosf(best_cos) * 180.0f / (float)M_PI);
 		return 2;
 	}
-	if (best != current && cur_cos < cos45) {
-		fprintf(stderr, "MPU9150: WARNING rotation %d (%s) does not fit gravity, using rotation %d\n",
-			current, sensor->rotation_source, best);
-		mpu9150_set_rotation(sensor, best, "gravity");
-		return 1;
-	}
-	fprintf(stderr, "MPU9150: rotation %d (%s) fits gravity (%.0f deg)\n",
-		current, sensor->rotation_source, acosf(fminf(cur_cos, 1.0f)) * 180.0f / (float)M_PI);
+	fprintf(stderr, "MPU9150: mounting rotation %d detected from gravity (%.0f deg tilt)\n",
+		best, acosf(fminf(best_cos, 1.0f)) * 180.0f / (float)M_PI);
 	return 0;
 }
 

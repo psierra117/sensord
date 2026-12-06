@@ -118,8 +118,8 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 
 					// rotation of the device in the panel
 					// format: imu_rotation [auto|0|1|2|3|off]
-					// auto (default): from the OpenVario display rotation
-					// off: imu_orientation as is, no gravity check
+					// auto (default): detected from gravity at startup
+					// off: imu_orientation as is
 					if (strcmp(tmp,"imu_rotation") == 0)
 					{
 						char arg[8] = "";
