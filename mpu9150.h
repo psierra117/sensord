@@ -37,9 +37,12 @@
 #define IMU_ROTATION_AUTO  -1
 #define IMU_ROTATION_OFF   -2
 
-// assembly orientation of the standard OpenVario with the SteFly sensorboard
-// (board upside down in the housing), display in landscape (rotation 0)
-#define MPU9150_DEFAULT_ORIENTATION "+z", "+x", "+y"
+// Assembly orientation of the standard OpenVario with the sensorboard,
+// display in landscape (rotation 0): board flat, component side up, the edge
+// with the pressure ports and connectors (low X in the layout) pointing in
+// flight direction. U1 is placed rotated by 180 deg (pick and place), so chip
+// +X = layout -X = forward, chip +Y = layout -Y = left, chip +Z = up.
+#define MPU9150_DEFAULT_ORIENTATION "+x", "-y", "-z"
 
 // where OpenVario keeps the display rotation (0..3, fbcon=rotate values)
 #define OV_BOOT_CONFIG "/boot/config.uEnv"
