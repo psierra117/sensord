@@ -568,6 +568,9 @@ static void imu_cal_use_now(void)
 		fusion_restart_quiet = true;
 	}
 	fprintf(stderr, "IMU calibration: in use now\n");
+	// store at once: the device may be switched off right after
+	if (imu_cal_name[0] != '\0' && imu_cal_save(&imu_cal, imu_cal_name) == 0)
+		fprintf(stderr, "IMU calibration: saved to %s\n", imu_cal_name);
 }
 
 static void imu_cal_acc_step(void)

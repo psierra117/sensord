@@ -174,6 +174,8 @@ Neu flashen ist dafür nicht nötig.
 2. Ein paar Sekunden **stillhalten**: sensord_fusion kalibriert den Gyro und
    erkennt die Einbaulage. Eine Fläche am Boden oder ein tiefes Heck stören
    nicht.
+   Lage, Kurs und Wind gehen erst an XCSoar, wenn der Beschleunigungssensor
+   kalibriert ist. Beim ersten Mal also zuerst Abschnitt 7.1 durchführen.
 3. **Nase anheben:** Der Längsneigungswinkel muss positiv werden. Prüfen lässt
    sich das im XCSoar-Gerätemonitor von Gerät B in `$PLARA,<roll>,<pitch>,…`.
 4. **Rechte Fläche absenken:** Der Querneigungswinkel muss positiv werden.

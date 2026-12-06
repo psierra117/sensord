@@ -180,10 +180,14 @@ void imu_cal_set_rotation(t_imu_cal *cal, int rotation)
 
 int imu_cal_save(t_imu_cal *cal, const char *path)
 {
-	FILE *fp = fopen(path, "w");
+	char tmp[160];
+	FILE *fp;
 
+	// new file, then rename: a power loss never leaves a half written file
+	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	fp = fopen(tmp, "w");
 	if (!fp) {
-		perror(path);
+		perror(tmp);
 		return -1;
 	}
 	fprintf(fp, "# sensord IMU self calibration, written automatically, applied at start.\n"
@@ -209,7 +213,10 @@ int imu_cal_save(t_imu_cal *cal, const char *path)
 			fprintf(fp, "mount %d %.2f %.2f%s\n", cal->mount_rotation,
 				cal->mount_roll / DEG, cal->mount_pitch / DEG, cal->mount_ground ? " ground" : "");
 	}
-	fclose(fp);
+	if (fclose(fp) != 0 || rename(tmp, path) != 0) {
+		perror(path);
+		return -1;
+	}
 	cal->dirty = false;
 	return 0;
 }
