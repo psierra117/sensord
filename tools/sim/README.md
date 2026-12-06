@@ -133,7 +133,8 @@ Panel flex that grows with the load factor is not observable and hurts pull-ups.
 
 `heading_wind.c` is an EKF with 12 states: heading, heading-rate bias,
 wind N/E, earth field N/E/D, magnetometer bias X/Y/Z, magnetometer heading
-offset, GNSS latency. It is the LARUS substitute: the heading is driven by
+offset, GNSS latency. Its output is Larus-compatible ($PLARA/$PLARW for the
+XCSoar Larus driver); the algorithm is our own. The heading is driven by
 the gyro (from the fusion attitude) and corrected by the GNSS ground velocity
 = heading-rotated air velocity (TAS, AoA, attitude) + wind. In straight flight
 heading and wind are not separable from one GNSS fix, only over changes of
