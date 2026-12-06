@@ -32,6 +32,7 @@
 #include "imu_cal.h"
 
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -58,6 +59,27 @@
 #define MOUNT_MIN_CHANGE (0.3 * DEG)
 #define MOUNT_MAX (30.0 * DEG)
 
+// ground measurement of the mounting (sensord)
+#define GM_STILL_DPS 1.0               // deg/s
+#define GM_G_TOL 0.03                  // |f| within 3 % of 1 g (calibrated)
+#define GM_MEASURE 10.0                // s at rest
+#define GM_TIMEOUT 60.0                // s
+
+/* message to the log and the status file */
+static void cal_msg(t_imu_cal *cal, const char *fmt, ...)
+{
+	va_list ap;
+	size_t n;
+
+	va_start(ap, fmt);
+	vsnprintf(cal->msg, sizeof(cal->msg), fmt, ap);
+	va_end(ap);
+	n = strlen(cal->msg);
+	if (n > 0 && cal->msg[n - 1] == '\n')
+		cal->msg[n - 1] = '\0';
+	fprintf(stderr, "IMU calibration: %s\n", cal->msg);
+}
+
 static void mount_matrix(t_imu_cal *cal)
 {
 	double cr = cos(cal->mount_roll), sr = sin(cal->mount_roll);
@@ -75,7 +97,7 @@ void imu_cal_init(t_imu_cal *cal)
 
 	memset(cal, 0, sizeof(*cal));
 	cal->learn = true;
-	cal->acc_position = -1;
+	cal->acc_position = cal->acc_seen = -1;
 	for (i = 0; i < 3; i++)
 		cal->acc_gain[i] = cal->next_acc_gain[i] = 1.0f;
 	mount_matrix(cal);
@@ -106,7 +128,7 @@ int imu_cal_load(t_imu_cal *cal, const char *path, int rotation)
 					cal->acc_gain[k] = v[3 + k];
 				}
 				cal->acc_valid = true;
-				fprintf(stderr, "IMU calibration: accelerometer offset %+.3f %+.3f %+.3f m/s^2, "
+				cal_msg(cal, "accelerometer offset %+.3f %+.3f %+.3f m/s^2, "
 					"gain %.4f %.4f %.4f\n", v[0], v[1], v[2], v[3], v[4], v[5]);
 				found++;
 			}
@@ -120,6 +142,7 @@ int imu_cal_load(t_imu_cal *cal, const char *path, int rotation)
 		} else if (sscanf(line, "mount %d %f %f", &r, &v[0], &v[1]) == 3) {
 			if (fabsf(v[0]) * DEG < MOUNT_MAX && fabsf(v[1]) * DEG < MOUNT_MAX) {
 				cal->mount_loaded = true;
+				cal->mount_ground = strstr(line, "ground") != NULL;
 				cal->mount_rotation = r;
 				cal->mount_roll = (float)(v[0] * DEG);
 				cal->mount_pitch = (float)(v[1] * DEG);
@@ -139,16 +162,19 @@ void imu_cal_set_rotation(t_imu_cal *cal, int rotation)
 	cal->mount_valid = false;
 	if (cal->mount_loaded) {
 		if (cal->mount_rotation != rotation) {
-			fprintf(stderr, "IMU calibration: mounting trim belongs to panel rotation %d, now %d: "
+			cal_msg(cal, "mounting trim belongs to panel rotation %d, now %d: "
 				"not used, learned again\n", cal->mount_rotation, rotation);
 		} else {
 			cal->mount_valid = true;
-			fprintf(stderr, "IMU calibration: mounting trim roll %+.1f pitch %+.1f deg\n",
-				cal->mount_roll / DEG, cal->mount_pitch / DEG);
+			cal_msg(cal, "mounting trim roll %+.1f pitch %+.1f deg (%s)\n",
+				cal->mount_roll / DEG, cal->mount_pitch / DEG,
+				cal->mount_ground ? "ground measurement" : "learned in flight");
 		}
 	}
-	if (!cal->mount_valid)
+	if (!cal->mount_valid) {
 		cal->mount_roll = cal->mount_pitch = 0;
+		cal->mount_ground = false;
+	}
 	mount_matrix(cal);
 }
 
@@ -174,13 +200,14 @@ int imu_cal_save(t_imu_cal *cal, const char *path)
 			cal->new_gref ? cal->next_gref : cal->gref);
 	}
 	if (cal->new_mount || cal->mount_valid) {
-		fprintf(fp, "# mounting trim: panel rotation, roll and pitch (deg)\n");
+		fprintf(fp, "# mounting trim: panel rotation, roll and pitch (deg), ground = measured on the ground\n");
 		if (cal->new_mount)
-			fprintf(fp, "mount %d %.2f %.2f\n", cal->next_mount_rotation,
-				cal->next_mount_roll / DEG, cal->next_mount_pitch / DEG);
+			fprintf(fp, "mount %d %.2f %.2f%s\n", cal->next_mount_rotation,
+				cal->next_mount_roll / DEG, cal->next_mount_pitch / DEG,
+				cal->next_mount_ground ? " ground" : "");
 		else
-			fprintf(fp, "mount %d %.2f %.2f\n", cal->mount_rotation,
-				cal->mount_roll / DEG, cal->mount_pitch / DEG);
+			fprintf(fp, "mount %d %.2f %.2f%s\n", cal->mount_rotation,
+				cal->mount_roll / DEG, cal->mount_pitch / DEG, cal->mount_ground ? " ground" : "");
 	}
 	fclose(fp);
 	cal->dirty = false;
@@ -227,16 +254,18 @@ int imu_cal_learn_acc(t_imu_cal *cal, const float a[3], const float gyro_dps[3],
 	int pos = -1, k, p;
 	float off[3], gain[3];
 
-	if (!cal->learn || !on_ground || cal->new_acc)
+	cal->acc_seen = -1;
+	if (!(cal->learn || cal->acc_armed) || !on_ground || cal->acc_complete)
 		goto none;
-	for (k = 0; k < 3; k++)
-		if (fabsf(gyro_dps[k]) > ACC_STILL_DPS)
-			goto none;
 	for (k = 0; k < 3; k++) {
 		int o1 = (k + 1) % 3, o2 = (k + 2) % 3;
 		if (fabsf(a[o1]) < ACC_DETECT && fabsf(a[o2]) < ACC_DETECT && fabsf(a[k]) > 1.0 * G - 2 * ACC_DETECT)
 			pos = 2 * k + (a[k] > 0 ? 0 : 1);
 	}
+	cal->acc_seen = pos;
+	for (k = 0; k < 3; k++)
+		if (fabsf(gyro_dps[k]) > ACC_STILL_DPS)
+			goto none;
 	if (pos < 0 || (cal->acc_done & (1u << pos)))
 		goto none;
 
@@ -258,7 +287,7 @@ int imu_cal_learn_acc(t_imu_cal *cal, const float a[3], const float gyro_dps[3],
 		cal->acc_mean[pos][k] = (float)(cal->acc_sum[k] / cal->acc_sum_n);
 	cal->acc_done |= 1u << pos;
 	cal->acc_position = -1;
-	fprintf(stderr, "IMU calibration: accelerometer position %c%c up measured (%.3f m/s^2), %d of 6\n",
+	cal_msg(cal, "accelerometer position %c%c up measured (%.3f m/s^2), %d of 6\n",
 		pos & 1 ? '-' : '+', 'X' + pos / 2, cal->acc_mean[pos][pos / 2], __builtin_popcount(cal->acc_done));
 	if (cal->acc_done != 0x3f)
 		return 0;
@@ -286,7 +315,7 @@ int imu_cal_learn_acc(t_imu_cal *cal, const float a[3], const float gyro_dps[3],
 					h2 += h * h;
 				}
 			if (h2 > ACC_MAX_TILT * ACC_MAX_TILT) {
-				fprintf(stderr, "IMU calibration: accelerometer position %c%c up was tilted by %.0f deg, "
+				cal_msg(cal, "accelerometer position %c%c up was tilted by %.0f deg, "
 					"please repeat it\n", p & 1 ? '-' : '+', 'X' + kv, asin(fmin(1.0, sqrt(h2) / G)) / DEG);
 				cal->acc_done &= ~(1u << p);
 			}
@@ -304,7 +333,7 @@ int imu_cal_learn_acc(t_imu_cal *cal, const float a[3], const float gyro_dps[3],
 	for (k = 0; k < 3; k++)
 		if (!(fabsf(off[k]) < MAX_ACCELERATION_BIAS * G && gain[k] > MIN_ACCELERATION_SENSITIVITY &&
 		      gain[k] < MAX_ACCELERATION_SENSITIVITY)) {
-			fprintf(stderr, "IMU calibration: accelerometer result implausible (axis %c offset "
+			cal_msg(cal, "accelerometer result implausible (axis %c offset "
 				"%.2f m/s^2, gain %.3f), discarded\n", 'X' + k, off[k], gain[k]);
 			return 0;
 		}
@@ -313,11 +342,12 @@ int imu_cal_learn_acc(t_imu_cal *cal, const float a[3], const float gyro_dps[3],
 		cal->next_acc_gain[k] = gain[k];
 	}
 	cal->new_acc = true;
+	cal->acc_complete = true;
+	cal->acc_armed = false;
 	cal->dirty = true;
 	// the 1 g reference of the uncalibrated sensor is not needed any more
 	cal->new_gref = cal->gref_valid = cal->gref_loaded = false;
-	fprintf(stderr, "IMU calibration: accelerometer offset %+.3f %+.3f %+.3f m/s^2, gain %.4f %.4f %.4f "
-		"(used from the next start)\n", off[0], off[1], off[2], gain[0], gain[1], gain[2]);
+	cal_msg(cal, "accelerometer offset %+.3f %+.3f %+.3f m/s^2, gain %.4f %.4f %.4f\n", off[0], off[1], off[2], gain[0], gain[1], gain[2]);
 	return 1;
 
 none:
@@ -357,6 +387,9 @@ int imu_cal_learn_mount(t_imu_cal *cal, int rotation, bool flying, bool straight
 	// would take the offsets and make the attitude worse while circling
 	if (!cal->learn || !(cal->acc_valid || cal->new_acc))
 		return 0;
+	// measured on the ground: that is the reference
+	if ((cal->mount_valid && cal->mount_ground) || (cal->new_mount && cal->next_mount_ground))
+		return 0;
 	// smoothed: gusts move the instant values all the time
 	for (k = 0; k < 3; k++) {
 		cal->mount_f_lp[k] += (float)((f[k] - cal->mount_f_lp[k]) * c);
@@ -389,22 +422,207 @@ int imu_cal_learn_mount(t_imu_cal *cal, int rotation, bool flying, bool straight
 		double r = r0 + dr, p = p0 + dp;
 
 		if (fabs(r) > MOUNT_MAX || fabs(p) > MOUNT_MAX) {
-			fprintf(stderr, "IMU calibration: mounting trim roll %.1f pitch %.1f deg out of range, ignored\n",
+			cal_msg(cal, "mounting trim roll %.1f pitch %.1f deg out of range, ignored\n",
 				r / DEG, p / DEG);
 			return 0;
 		}
 		if (cal->mount_valid && fabs(dr) < MOUNT_MIN_CHANGE && fabs(dp) < MOUNT_MIN_CHANGE) {
-			fprintf(stderr, "IMU calibration: mounting trim confirmed (residual roll %.2f pitch %.2f deg, "
+			cal_msg(cal, "mounting trim confirmed (residual roll %.2f pitch %.2f deg, "
 				"%.0f s straight flight)\n", dr / DEG, dp / DEG, cal->mount_time);
 			return 0;
 		}
 		cal->next_mount_rotation = rotation;
 		cal->next_mount_roll = (float)r;
 		cal->next_mount_pitch = (float)p;
+		cal->next_mount_ground = false;
 		cal->new_mount = true;
 		cal->dirty = true;
-		fprintf(stderr, "IMU calibration: mounting trim roll %+.1f pitch %+.1f deg from %.0f s straight flight "
+		cal_msg(cal, "mounting trim roll %+.1f pitch %+.1f deg from %.0f s straight flight "
 			"(used from the next start)\n", r / DEG, p / DEG, cal->mount_time);
 	}
 	return 1;
+}
+
+/* ------------------------------------------------- ground measurement -- */
+
+void imu_cal_start_acc(t_imu_cal *cal)
+{
+	cal->acc_armed = true;
+	cal->acc_complete = false;
+	cal->acc_done = 0;
+	cal->acc_position = -1;
+	cal_msg(cal, "six position calibration started: lay the device on each side for 5 s");
+}
+
+void imu_cal_start_mount_ground(t_imu_cal *cal)
+{
+	cal->gm_state = IMU_GM_MEASURING;
+	cal->gm_still = cal->gm_total = 0;
+	cal->gm_sum[0] = cal->gm_sum[1] = cal->gm_sum[2] = cal->gm_n = 0;
+	cal_msg(cal, "mounting: ground measurement started, keep the aircraft at rest for 10 s");
+}
+
+static void gm_fail(t_imu_cal *cal, const char *why)
+{
+	cal->gm_state = IMU_GM_FAILED;
+	cal_msg(cal, "mounting: ground measurement failed: %s", why);
+}
+
+int imu_cal_learn_mount_ground(t_imu_cal *cal, int rotation, const float f[3], const float gyro_dps[3],
+			       float dt, bool on_ground)
+{
+	double fn, roll, pitch, m[3];
+	int k;
+
+	if (cal->gm_state != IMU_GM_MEASURING)
+		return 0;
+	if (!cal->acc_valid) {
+		gm_fail(cal, "accelerometer not calibrated (six sides first)");
+		return 0;
+	}
+	if (!on_ground) {
+		gm_fail(cal, "not on the ground (airspeed)");
+		return 0;
+	}
+	cal->gm_total += dt;
+	fn = sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+	for (k = 0; k < 3; k++)
+		if (fabsf(gyro_dps[k]) > GM_STILL_DPS)
+			fn = 0;
+	if (fabs(fn / G - 1.0) > GM_G_TOL) {
+		// moved: start again
+		cal->gm_still = 0;
+		cal->gm_sum[0] = cal->gm_sum[1] = cal->gm_sum[2] = cal->gm_n = 0;
+		if (cal->gm_total > GM_TIMEOUT)
+			gm_fail(cal, "not at rest for 10 s within 60 s");
+		return 0;
+	}
+	cal->gm_still += dt;
+	for (k = 0; k < 3; k++)
+		cal->gm_sum[k] += f[k] * dt;
+	cal->gm_n += dt;
+	if (cal->gm_still < GM_MEASURE)
+		return 0;
+
+	for (k = 0; k < 3; k++)
+		m[k] = cal->gm_sum[k] / cal->gm_n;
+	fn = sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+	// attitude of the panel; the trim Ry(pitch) Rx(roll) makes it level
+	roll = atan2(-m[1], -m[2]);
+	pitch = asin(fmax(-1.0, fmin(1.0, m[0] / fn)));
+	if (fabs(roll) > MOUNT_MAX || fabs(pitch) > MOUNT_MAX) {
+		gm_fail(cal, "panel tilted more than 30 deg (aircraft in flight attitude? device rotation?)");
+		return 0;
+	}
+	cal->next_mount_rotation = rotation;
+	cal->next_mount_roll = (float)roll;
+	cal->next_mount_pitch = (float)pitch;
+	cal->next_mount_ground = true;
+	cal->new_mount = true;
+	cal->dirty = true;
+	cal->gm_state = IMU_GM_DONE;
+	cal_msg(cal, "mounting trim roll %+.1f pitch %+.1f deg from the ground measurement", roll / DEG, pitch / DEG);
+	return 1;
+}
+
+/* -------------------------------------------------------------- apply -- */
+
+bool imu_cal_apply(t_imu_cal *cal)
+{
+	bool changed = false;
+	int k;
+
+	if (cal->new_acc && (!cal->acc_valid || memcmp(cal->acc_off, cal->next_acc_off, sizeof(cal->acc_off)) ||
+			     memcmp(cal->acc_gain, cal->next_acc_gain, sizeof(cal->acc_gain)))) {
+		for (k = 0; k < 3; k++) {
+			cal->acc_off[k] = cal->next_acc_off[k];
+			cal->acc_gain[k] = cal->next_acc_gain[k];
+		}
+		cal->acc_valid = true;
+		changed = true;
+	}
+	if (cal->new_mount && (!cal->mount_valid || cal->mount_roll != cal->next_mount_roll ||
+			       cal->mount_pitch != cal->next_mount_pitch || cal->mount_ground != cal->next_mount_ground)) {
+		cal->mount_rotation = cal->next_mount_rotation;
+		cal->mount_roll = cal->next_mount_roll;
+		cal->mount_pitch = cal->next_mount_pitch;
+		cal->mount_ground = cal->next_mount_ground;
+		cal->mount_valid = cal->mount_loaded = true;
+		mount_matrix(cal);
+		// the flight learner starts from the new trim
+		cal->mount_sum_roll = cal->mount_sum_pitch = cal->mount_time = cal->mount_saved_at = 0;
+		changed = true;
+	}
+	return changed;
+}
+
+/* ------------------------------------------------------------- status -- */
+
+int imu_cal_write_status(const t_imu_cal *cal, const char *path, const char *const side[6],
+			 bool on_ground, bool running)
+{
+	char tmp[128];
+	FILE *fp;
+	int p, n = __builtin_popcount(cal->acc_done);
+
+	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	fp = fopen(tmp, "w");
+	if (!fp)
+		return -1;
+	if (cal->acc_valid)
+		fprintf(fp, "Accelerometer: CALIBRATED%s\n  offset %+.3f %+.3f %+.3f m/s2, gain %.4f %.4f %.4f\n",
+			cal->acc_complete ? " (just now)" : "", cal->acc_off[0], cal->acc_off[1], cal->acc_off[2],
+			cal->acc_gain[0], cal->acc_gain[1], cal->acc_gain[2]);
+	else
+		fprintf(fp, "Accelerometer: NOT CALIBRATED - no attitude and wind to XCSoar\n");
+
+	if (cal->acc_complete) {
+		fprintf(fp, "Six sides: complete, calibration in use\n");
+	} else if (!(cal->learn || cal->acc_armed)) {
+		fprintf(fp, "Six sides: off (imu_autocal off), start it from the menu\n");
+	} else {
+		fprintf(fp, "Six sides: %d of 6 measured%s\n", n, n ? "" : " - lay the device on any side");
+		for (p = 0; p < 6; p++)
+			fprintf(fp, "  [%s] %s\n", cal->acc_done & (1u << p) ? "OK" : "  ", side[p]);
+		if (!on_ground)
+			fprintf(fp, "  now: airspeed shown - only on the ground\n");
+		else if (cal->acc_seen < 0)
+			fprintf(fp, "  now: not lying on a side (more than 14 deg tilted) or moving\n");
+		else if (cal->acc_done & (1u << cal->acc_seen))
+			fprintf(fp, "  now: %s - done, turn to a missing side\n", side[cal->acc_seen]);
+		else if (cal->acc_position == cal->acc_seen)
+			fprintf(fp, "  now: %s - measuring, hold still (%.0f of 3 s)\n", side[cal->acc_seen],
+				cal->acc_still);
+		else
+			fprintf(fp, "  now: %s - hold still\n", side[cal->acc_seen]);
+	}
+
+	if (cal->mount_valid)
+		fprintf(fp, "Mounting: roll %+.1f pitch %+.1f deg (%s)\n", cal->mount_roll / DEG, cal->mount_pitch / DEG,
+			cal->mount_ground ? "ground measurement" : "learned in flight");
+	else if (cal->mount_loaded)
+		fprintf(fp, "Mounting: stored for another panel rotation, not used\n");
+	else
+		fprintf(fp, "Mounting: not set\n");
+	if (cal->new_mount && !cal->mount_valid)
+		fprintf(fp, "  new: roll %+.1f pitch %+.1f deg, used from the next start\n",
+			cal->next_mount_roll / DEG, cal->next_mount_pitch / DEG);
+	if (!(cal->mount_valid && cal->mount_ground) && (cal->acc_valid || cal->new_acc) && cal->learn)
+		fprintf(fp, "  learning in calm straight flight: %.0f s (first result after %.0f s)\n",
+			cal->mount_time, MOUNT_FIRST);
+	switch (cal->gm_state) {
+	case IMU_GM_MEASURING:
+		fprintf(fp, "  ground measurement: hold still, %.0f of %.0f s\n", cal->gm_still, GM_MEASURE);
+		break;
+	case IMU_GM_DONE:
+		fprintf(fp, "  ground measurement: done\n");
+		break;
+	case IMU_GM_FAILED:
+		fprintf(fp, "  ground measurement: FAILED, see last message\n");
+		break;
+	}
+	fprintf(fp, "Last message: %s\n", cal->msg[0] ? cal->msg : "-");
+	fprintf(fp, "%s\n", running ? "" : "(sensord_fusion not measuring)");
+	fclose(fp);
+	return rename(tmp, path);
 }

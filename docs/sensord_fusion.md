@@ -196,41 +196,110 @@ Windfehler damit 3- bis 6-mal so groß. Deshalb gilt:
 
 - **Ohne Kalibrierung** sendet sensord_fusion **keine Lage und keinen Wind**
   an XCSoar (`imu_require_cal`). Das Vario funktioniert trotzdem.
-- Die Kalibrierung braucht man **einmal pro Gerät**, nicht pro Flugzeug.
+- Die Kalibrierung braucht man **einmal pro Gerät**, nicht pro Flugzeug. Sie
+  gilt sofort, ein Neustart ist nicht nötig.
 
-So geht es (Verfahren aus der Larus-Firmware):
+**Bedienung:** Es gibt zwei Wege.
 
-1. Das Gerät mit laufendem **Sensord Fusion** auf einen Tisch legen. Ist es
-   eingebaut, vorher ausbauen; die Kabel können dranbleiben.
-2. Nacheinander auf **alle sechs Seiten** legen (oben, unten, links, rechts,
-   vorne, hinten; Reihenfolge egal), jeweils **5 s still** liegen lassen.
-   Bis 10° schief ist in Ordnung, das wird herausgerechnet.
-3. Im Log steht für jede Seite „position … measured, n of 6“, am Ende
-   „accelerometer offset … (used from the next start)“. Eine zu schiefe Seite
-   wird mit „please repeat it“ gemeldet: noch einmal hinlegen.
-4. **sensord_fusion neu starten** (oder das Gerät). Ab dann ist die
-   Kalibrierung aktiv, und Lage und Wind gehen an XCSoar.
+- Im **OpenVario-Menü**: XCSoar beenden, dann **IMU calibration** wählen.
+  Dort gibt es Status (live), Sides (Start), Mount (Einbaulage) und Reset.
+- In **XCSoar**: Vario > SENSORD > **IMU cal 6 sides**. Dieser Weg zeigt
+  keinen Fortschritt.
+- Auf der Shell geht dasselbe mit
+  `sensord-fusion-imucal status|watch|start|mount|reset`.
 
-Ohne Shell-Zugang: Jede Seite 5 s, dann neu starten. Ob es geklappt hat, sieht
-man im XCSoar-Gerätemonitor von Gerät B: Dort erscheinen dann `$PLARA`-Sätze.
+**Ablauf** (Verfahren aus der Larus-Firmware):
 
-Die Ergebnisse stehen in `/opt/conf/sensord_fusion.cal`. Wer neu anfangen
-will, löscht die Datei.
+1. **Sensord Fusion** muss laufen. Das Gerät ausbauen, die Kabel können
+   dranbleiben. Ein Tisch genügt, er muss nicht exakt waagerecht sein.
+2. Im OpenVario-Menü **IMU calibration > Sides** wählen. Die Statusanzeige
+   bleibt offen.
+3. Das Gerät nacheinander auf **alle sechs Seiten** legen und jeweils **5 s
+   still** liegen lassen. Die Reihenfolge ist egal, bis 10° schief ist in
+   Ordnung. Die Anzeige zeigt, was erledigt ist, wie das Gerät gerade liegt
+   und welche Seite noch fehlt:
+   ```
+   Six sides: 4 of 6 measured
+     [OK] on the display (face down, use a soft cloth)
+     [OK] on its back (display up)
+     [OK] on its left edge
+     [  ] on its right edge
+     [  ] on its top edge (upside down)
+     [OK] on its bottom edge (upright)
+     now: on its right edge - measuring, hold still (2 of 3 s)
+   ```
+   „now: … done, turn to a missing side“ heißt: Diese Seite ist fertig, die
+   nächste nehmen. Wenn das Gerät auf dem Display liegt, ist der Bildschirm
+   nicht zu sehen. Dann einfach 5 s zählen.
+4. Nach der sechsten Seite wird gerechnet. **Gut war es**, wenn dasteht:
+   ```
+   Accelerometer: CALIBRATED (just now)
+     offset +0.312 -0.540 +0.871 m/s2, gain 0.9981 1.0023 0.9968
+   Six sides: complete, calibration in use
+   ```
+   Plausibel sind Offsets unter 2 m/s² und Verstärkungen zwischen 0,95 und
+   1,05. Werte außerhalb von 0,2 g bzw. 0,9–1,1 lehnt sensord_fusion selbst ab
+   („implausible, discarded“). War eine Seite zu schief, steht unter
+   „Last message“ „… was tilted by … deg, please repeat it“, und diese Seite
+   ist wieder ohne Haken.
 
-### 7.2 Automatisch: Einbaulage
+   Im Simulator lag die Genauigkeit bei 3 mm/s².
+5. Die Werte stehen in `/opt/conf/sensord_fusion.cal` (Zeile `acc`).
+
+**Zurücksetzen:** **IMU calibration > Reset**, oder
+`sensord-fusion-imucal reset`. Das löscht die `.cal`-Datei mit
+Beschleunigungssensor und Einbaulage und startet sensord_fusion neu.
+**Sides** dagegen beginnt nur die sechs Seiten von vorn; die alte
+Kalibrierung bleibt aktiv, bis die neue fertig ist.
+
+Die Kalibrierung läuft auch ohne Start-Befehl, sobald das Gerät am Boden
+ruhig auf einer Seite liegt (`imu_autocal`). Der Befehl setzt nur die bisher
+gesammelten Seiten zurück.
+
+### 7.2 Einbaulage
 
 Ist das Instrumentenbrett geneigt, zeigt die IMU die Lage des Bretts statt
 der des Flugzeugs. Bei 10° Neigung stünde der Horizont in XCSoar dauerhaft
 10° nase-hoch, und der Kurs wäre im Kreis um mehrere Grad falsch. Wind und
-Vario stört das nicht.
+Vario stört das kaum. Beide Wege setzen den kalibrierten
+Beschleunigungssensor voraus (7.1).
 
-sensord_fusion lernt diese Neigung im **ruhigen Geradeausflug** wie das
-Larus-Menü „straight flight“, nur ohne Knopfdruck. Nach 2 min Geradeausflug
-wird sie gespeichert und **ab dem nächsten Start** verwendet. Danach wird
-weiter nachgelernt. Bezug ist wie bei Larus: Im Geradeausflug gelten
-Längs- und Querneigung des Flugzeugs als 0°. Das Lernen läuft nur mit
-kalibriertem Beschleunigungssensor, denn ein Nullpunktfehler sieht im
-Geradeausflug genauso aus wie eine Neigung.
+**a) Am Boden messen (empfohlen, auch für Windenstart-Flugplätze):**
+
+1. Gerät eingebaut, Sensord Fusion läuft.
+2. **Flächen waagerecht** stellen. Am einfachsten auf ebenem Boden beide
+   Flächenspitzen auf gleiche Höhe bringen. Bei 15 m Spannweite entspricht
+   1 cm Höhenunterschied 0,08°; 5 cm ergeben also 0,4°.
+3. **Heck anheben**, bis das Flugzeug in Fluglage steht: Die Bezugslinie aus
+   dem Wägebericht bzw. Flughandbuch soll waagerecht sein (z. B. Keil auf dem
+   Rumpfrücken). Das ist die Lage, in der der Horizont später 0° zeigen soll.
+4. **IMU calibration > Mount** wählen (oder in XCSoar SENSORD > Mount ground).
+   Danach 10 s niemand anfassen und nicht im Cockpit bewegen. Bewegung
+   startet die 10 s neu; nach 60 s ohne Ruhe bricht die Messung ab.
+5. Ergebnis: `Mounting: roll +0.4 pitch +11.2 deg (ground measurement)`. Es
+   gilt sofort und wird gespeichert. Ist der Wert über 30°, wird die Messung
+   abgelehnt.
+
+Eine Bodenmessung hat Vorrang: Im Flug wird danach nichts mehr nachgelernt.
+Wer neu messen will, wählt einfach noch einmal Mount.
+
+**b) Automatisch im Flug** (wenn nicht am Boden gemessen wurde): sensord_fusion
+lernt die Neigung im **ruhigen Geradeausflug**, wie das Larus-Menü
+„straight flight“, nur ohne Knopfdruck. Bezug ist wie bei Larus: Im
+Geradeausflug gelten Längs- und Querneigung als 0°.
+
+- Gezählt wird ruhiger Geradeausflug: unter 2°/s Drehrate und ±10 % Last.
+  Jedes Stück zählt erst nach 5 s Ruhe.
+- Die Zeit wird über den Flug **aufsummiert**. Nach insgesamt **120 s** wird
+  das Ergebnis gespeichert und gilt ab dem nächsten Start. Danach wird alle
+  300 s nachgelernt.
+- Die Summe gilt **nur für einen Flug** und wird bei einem Neustart nicht
+  gespeichert. Eine einzelne Platzrunde nach dem Windenstart reicht oft
+  nicht; dafür ist die Bodenmessung (a) gedacht.
+- Eine Geschwindigkeit ist nicht vorgeschrieben. Die Längsneigung des Rumpfs
+  hängt aber von der Fahrt ab, zwischen 80 und 120 km/h um mehrere Grad. Der
+  gelernte Wert ist der Mittelwert über die geflogenen Geschwindigkeiten.
+  Deshalb am besten mit der üblichen Reisefahrt in ruhiger Luft fliegen.
 
 ## 8. Verhalten in besonderen Situationen
 
@@ -257,7 +326,7 @@ Für den Normalfall muss nichts geändert werden. Die wichtigsten Schlüssel:
 | `larus_output [port]` | 4354 | Lage, Kurs und Wind im Larus-Format |
 | `gnss_input [port]` | 4355 | GPS-Daten von XCSoar |
 | `imu_mag on\|off` | on | Magnetometer verwenden |
-| `imu_autocal on\|off` | on | Selbstkalibrierung (Beschleunigungssensor, Einbaulage) |
+| `imu_autocal on\|off` | on | Selbstkalibrierung ohne Befehl (sechs Seiten, Einbaulage im Flug); die Befehle aus 7.1/7.2 gehen immer |
 | `imu_require_cal on\|off` | on | Lage und Wind erst nach der Kalibrierung des Beschleunigungssensors senden |
 | `fusion_aoa_coeff` | 6.0 | Flugzeugmasse / (Flügelfläche · 5,5) in kg/m²; ±25 % Fehler sind tolerierbar |
 | `fusion_tek 1.0\|off` | 1.0 | TEK-Düsen-Kompensationsfaktor, `off` = ohne TEK-Druck |

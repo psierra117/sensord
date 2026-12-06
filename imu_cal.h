@@ -36,6 +36,11 @@
  *    accelerometer: in straight flight an offset looks like a tilt. The
  *    trim belongs to one panel rotation.
  *
+ * 2b. sensord: the trim can also be measured on the ground, with the
+ *    aircraft in flight attitude (wings level, tail raised until the
+ *    reference line of the weighing report is level). Then it is not
+ *    learned in flight.
+ *
  * Not taken over: the 3D magnetometer calibration (compass_calibrator_3D).
  * It fits against the heading and attitude while circling; with the 1 Hz
  * GNSS of a FLARM this reference is not good enough, the calibrated field
@@ -51,6 +56,9 @@
 
 #define IMU_CAL_GROUND_PA 50.0f   // dynamic pressure below: on the ground (about 30 km/h)
 
+// ground measurement of the mounting (aircraft in flight attitude on the ground)
+enum { IMU_GM_IDLE, IMU_GM_MEASURING, IMU_GM_DONE, IMU_GM_FAILED };
+
 typedef struct {
 	// --- calibration in use (loaded at start) ---
 	bool acc_valid;
@@ -58,6 +66,7 @@ typedef struct {
 	float acc_gain[3];      // sensitivity, a_cal = (a - off) / gain
 	bool mount_valid;
 	bool mount_loaded;      // in the file, rotation not checked yet
+	bool mount_ground;      // trim from the ground measurement: not learned in flight
 	int mount_rotation;     // panel rotation the trim belongs to
 	float mount_roll;       // rad, body = Ry(pitch) Rx(roll) * mapped
 	float mount_pitch;      // rad
@@ -69,7 +78,11 @@ typedef struct {
 
 	// --- learners ---
 	bool learn;             // automatic calibration enabled
+	char msg[160];          // last message (status)
 	// accelerometer, six positions
+	bool acc_armed;         // started by command (also without learn)
+	bool acc_complete;      // six positions done in this session
+	int acc_seen;           // position the device lies in now, -1 none
 	int acc_position;       // position in progress, -1 none
 	float acc_still;        // s resting in this position
 	double acc_sum[3];
@@ -81,11 +94,16 @@ typedef struct {
 	float mount_steady;     // s calm straight flight in a row
 	double mount_sum_roll, mount_sum_pitch, mount_time;
 	double mount_saved_at;  // mount_time of the last result
+	// ground measurement of the mounting
+	int gm_state;
+	float gm_still, gm_total;
+	double gm_sum[3], gm_n;
 	// results of this session to be saved (applied at the next start)
 	bool new_acc, new_mount, new_gref;
 	float next_acc_off[3], next_acc_gain[3];
 	int next_mount_rotation;
 	float next_mount_roll, next_mount_pitch;
+	bool next_mount_ground;
 	float next_gref;
 	int next_gref_rotation;
 	bool dirty;             // something to save
@@ -99,6 +117,20 @@ int imu_cal_load(t_imu_cal *cal, const char *path, int rotation);
 void imu_cal_set_rotation(t_imu_cal *cal, int rotation);
 // write calibration in use plus the new results; clears dirty
 int imu_cal_save(t_imu_cal *cal, const char *path);
+
+// apply the results of this session now (on the ground): acc / mount.
+// Returns true if something changed (the fusion must align again).
+bool imu_cal_apply(t_imu_cal *cal);
+// human readable state; side[6] = names of the positions +X up .. -Z up
+int imu_cal_write_status(const t_imu_cal *cal, const char *path, const char *const side[6],
+			 bool on_ground, bool running);
+
+// --- commands ---
+// start the six position calibration again (forget measured positions)
+void imu_cal_start_acc(t_imu_cal *cal);
+// measure the mounting on the ground: aircraft wings level, tail raised to
+// flight attitude, at rest for 10 s
+void imu_cal_start_mount_ground(t_imu_cal *cal);
 
 // --- application ---
 void imu_cal_acc(const t_imu_cal *cal, float a_sensor[3]);
@@ -118,5 +150,9 @@ void imu_cal_learn_gref(t_imu_cal *cal, int rotation, float g_ref);
 // circling state is straight flight; flying: airspeed valid and aligned;
 // g_ref: 1 g as the accelerometer shows it (vario_fusion g_ref).
 // Returns 1 when a new trim is available.
+// ground measurement: f_body = calibrated specific force in the body frame
+// without trim (m/s^2), gyro (deg/s, bias corrected). Returns 1 when done.
+int imu_cal_learn_mount_ground(t_imu_cal *cal, int rotation, const float f_body[3], const float gyro_dps[3],
+			       float dt, bool on_ground);
 int imu_cal_learn_mount(t_imu_cal *cal, int rotation, bool flying, bool straight, float g_ref,
 			float roll, float pitch, const float f_body[3], const float w_body[3], float dt);

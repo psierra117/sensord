@@ -86,6 +86,11 @@ static void xcsoar_setting(const char *line, void *ctx);
 
 // SIGHUP: re-read the vario source (vario_fusion on|te) from the config file
 static volatile sig_atomic_t reload_requested = 0;
+// SIGUSR1: start the six position accelerometer calibration,
+// SIGUSR2: measure the mounting on the ground (sensord-fusion-imucal)
+static volatile sig_atomic_t acc_cal_requested = 0, mount_ground_requested = 0;
+#define IMU_CAL_STATUS "/run/sensord-fusion-imucal"
+static bool fusion_restart_quiet;
 
 
 // configuration object
@@ -212,6 +217,14 @@ static void sighupHandler(int sig_num)
 {
 	(void)sig_num;
 	reload_requested = 1;
+}
+
+static void sigusrHandler(int sig_num)
+{
+	if (sig_num == SIGUSR1)
+		acc_cal_requested = 1;
+	else
+		mount_ground_requested = 1;
 }
 
 /*
@@ -520,16 +533,84 @@ static void heading_wind_step(void)
  * Accelerometer calibration (six positions on the ground): independent of
  * the fusion, which does not run with the device lying on its side
  */
-static void imu_cal_acc_step(void)
+/* names of the six positions (+X up .. -Z up of the sensor) as the
+ * housing lies, for the status: from the assembly orientation (landscape) */
+static void imu_side_names(const char *side[6])
 {
-	float gs[3];
-	int k;
+	static const char *const body_up[6] = {
+		"on the display (face down, use a soft cloth)", "on its back (display up)",
+		"on its left edge", "on its right edge",
+		"on its top edge (upside down)", "on its bottom edge (upright)",
+	};
+	int k, i;
 
 	for (k = 0; k < 3; k++)
+		for (i = 0; i < 3; i++)
+			if (imu_sensor.base_index[i] == k) {
+				int up = 2 * i + (imu_sensor.base_sign[i] > 0 ? 0 : 1);
+				side[2 * k] = body_up[up];
+				side[2 * k + 1] = body_up[up ^ 1];
+			}
+}
+
+/* results of the calibration on the ground: use them now, align again */
+static void imu_cal_use_now(void)
+{
+	if (!imu_cal_apply(&imu_cal))
+		return;
+	if (imu_cal.acc_valid) {
+		fusion.g_ref = 9.80665f;
+		imu_sensor.g_ref = 9.80665f;
+	}
+	imu_trusted_warned = false;
+	if (fusion_active) {
+		vf_restart(&fusion);
+		fusion_restart_quiet = true;
+	}
+	fprintf(stderr, "IMU calibration: in use now\n");
+}
+
+static void imu_cal_acc_step(void)
+{
+	static int status_timer = 0;
+	bool ground = dynamic_sensor.p * 100.0f < IMU_CAL_GROUND_PA;
+	float gs[3], dt = (float)imu_sensor.samples / MPU9150_SAMPLE_RATE_HZ;
+	int k;
+
+	if (acc_cal_requested) {
+		acc_cal_requested = 0;
+		imu_cal_start_acc(&imu_cal);
+	}
+	if (mount_ground_requested) {
+		mount_ground_requested = 0;
+		imu_cal_start_mount_ground(&imu_cal);
+	}
+	for (k = 0; k < 3; k++)
 		gs[k] = imu_sensor.gyro[k] - imu_sensor.gyro_bias[k];
-	if (imu_cal_learn_acc(&imu_cal, imu_sensor.acc_raw, gs, (float)imu_sensor.samples / MPU9150_SAMPLE_RATE_HZ,
-			      dynamic_sensor.p * 100.0f < IMU_CAL_GROUND_PA))
-		imu_trusted_warned = false;
+	if (imu_cal_learn_acc(&imu_cal, imu_sensor.acc_raw, gs, dt, ground))
+		imu_cal_use_now();
+
+	if (imu_cal.gm_state == IMU_GM_MEASURING) {
+		// calibrated specific force in the body frame, without the trim
+		float a[3], f[3];
+		for (k = 0; k < 3; k++)
+			a[k] = imu_sensor.acc_raw[k];
+		imu_cal_acc(&imu_cal, a);
+		for (k = 0; k < 3; k++)
+			f[k] = imu_sensor.axis_sign[k] * a[imu_sensor.axis_index[k]];
+		if (!imu_sensor.aligned)
+			imu_cal.gm_state = IMU_GM_FAILED;
+		else if (imu_cal_learn_mount_ground(&imu_cal, imu_sensor.rotation, f, gs, dt, ground))
+			imu_cal_use_now();
+	}
+
+	// status for sensord-fusion-imucal, twice a second
+	if (++status_timer >= 40) {
+		const char *side[6];
+		status_timer = 0;
+		imu_side_names(side);
+		imu_cal_write_status(&imu_cal, IMU_CAL_STATUS, side, ground, true);
+	}
 }
 
 static void fusion_step(int static_updated, int reject)
@@ -539,7 +620,11 @@ static void fusion_step(int static_updated, int reject)
 
 	if (fusion.restarts != restarts) {
 		restarts = fusion.restarts;
-		fprintf(stderr, "Vario fusion: implausible values, restarted (Kalman vario until aligned)\n");
+		if (fusion_restart_quiet)
+			fprintf(stderr, "Vario fusion: aligning with the new IMU calibration\n");
+		else
+			fprintf(stderr, "Vario fusion: implausible values, restarted (Kalman vario until aligned)\n");
+		fusion_restart_quiet = false;
 	}
 	if (fusion.kf_init != was_init) {
 		was_init = fusion.kf_init;
@@ -1083,6 +1168,9 @@ int main (int argc, char **argv) {
 	sigemptyset(&sigact.sa_mask);
 	sigact.sa_flags = SA_RESTART;
 	sigaction(SIGHUP, &sigact, NULL);
+	sigact.sa_handler = sigusrHandler;
+	sigaction(SIGUSR1, &sigact, NULL);
+	sigaction(SIGUSR2, &sigact, NULL);
 
 	// check if we are a daemon or stay in foreground
 	if (g_foreground)
