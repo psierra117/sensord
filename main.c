@@ -259,20 +259,12 @@ static int NMEA_message_handler(int sock)
 */
 static void fusion_step(int static_updated, int reject)
 {
-	static struct timespec prev;
-	static bool have_prev = false;
-	struct timespec now;
 	float f[3], w[3];
+	int n = mpu9150_last_body(&imu_sensor, f, w);
 
-	if (mpu9150_last_body(&imu_sensor, f, w) > 0) {
-		float dt;
-
-		clock_gettime(CLOCK_MONOTONIC, &now);
-		dt = have_prev ? timespec_delta_s(&now, &prev) : 0.0125f;
-		prev = now;
-		have_prev = true;
-		vf_predict(&fusion, f, w, dt);
-	}
+	// dt = time covered by the FIFO samples, not the loop time
+	if (n > 0)
+		vf_predict(&fusion, f, w, (float)n / MPU9150_SAMPLE_RATE_HZ);
 
 	if (!reject) {
 		if (static_updated)

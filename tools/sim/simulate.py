@@ -167,7 +167,8 @@ def mount_matrix(spec):
     return sensor_from_body
 
 
-def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_noise=SIG_ACC, cla=CL_ALPHA):
+def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_noise=SIG_ACC, cla=CL_ALPHA,
+        vib_freq=0.0, vib_acc=0.0, vib_rot=0.0, flex=0.0):
     rng = random.Random(seed)
     duration, air_cfg, pilot = scenario(name)
     air = Air(rng, **air_cfg)
@@ -291,8 +292,28 @@ def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_no
 
         if t >= next_imu:
             next_imu += IMU_DT
-            a_s = sensor_from_body(tilt_pitch(lp_acc, tilt))
-            g_s = sensor_from_body(tilt_pitch(lp_gyr, tilt))
+            # panel not rigid: rocking +-vib_rot deg about the body Y axis and
+            # +-vib_rot/2 about the X axis (different frequency), translational
+            # vibration, and static flex (panel pitches down by flex deg per g
+            # of extra load). Gyro and accelerometer see the same rotation.
+            om = 2 * math.pi * vib_freq
+            rp = math.radians(vib_rot) * math.sin(om * t)
+            rr = 0.5 * math.radians(vib_rot) * math.sin(1.31 * om * t + 1.0)
+            rp_rate = math.radians(vib_rot) * om * math.cos(om * t)
+            rr_rate = 0.5 * math.radians(vib_rot) * 1.31 * om * math.cos(1.31 * om * t + 1.0)
+            tilt_now = tilt + math.degrees(rp) - flex * (n_load - 1.0)
+            a_v = list(lp_acc)
+            g_v = list(lp_gyr)
+            a_v[2] += vib_acc * math.sin(om * t + 0.7)
+            a_v[0] += 0.5 * vib_acc * math.sin(1.37 * om * t)
+            g_v[1] += math.degrees(rp_rate)
+            g_v[0] += math.degrees(rr_rate)
+            # roll rocking: rotate about X by rr
+            c, s_ = math.cos(rr), math.sin(rr)
+            a_v = [a_v[0], c * a_v[1] + s_ * a_v[2], -s_ * a_v[1] + c * a_v[2]]
+            g_v = [g_v[0], c * g_v[1] + s_ * g_v[2], -s_ * g_v[1] + c * g_v[2]]
+            a_s = sensor_from_body(tilt_pitch(a_v, tilt_now))
+            g_s = sensor_from_body(tilt_pitch(g_v, tilt_now))
             for i in range(3):
                 imu_acc_sum[i] += a_s[i] + acc_bias[i] + rng.gauss(0, acc_noise)
                 imu_gyr_sum[i] += g_s[i] + gyro_bias[i] + rng.gauss(0, SIG_GYRO)
@@ -344,8 +365,13 @@ def main():
     ap.add_argument("--tek-factor", type=float, default=TEK_FACTOR)
     ap.add_argument("--acc-noise", type=float, default=SIG_ACC, help="accelerometer noise incl. vibration (m/s^2)")
     ap.add_argument("--cla", type=float, default=CL_ALPHA, help="lift slope dCL/dalpha (1/rad)")
+    ap.add_argument("--vib-freq", type=float, default=0.0, help="panel vibration frequency (Hz)")
+    ap.add_argument("--vib-acc", type=float, default=0.0, help="panel vibration acceleration amplitude (m/s^2)")
+    ap.add_argument("--vib-rot", type=float, default=0.0, help="panel rocking amplitude (deg)")
+    ap.add_argument("--flex", type=float, default=0.0, help="panel pitch deflection per g extra load (deg)")
     a = ap.parse_args()
-    run(a.scenario, a.prefix, a.seed, a.tilt, math.radians(a.aoa0), a.tek_factor, a.acc_noise, a.cla)
+    run(a.scenario, a.prefix, a.seed, a.tilt, math.radians(a.aoa0), a.tek_factor, a.acc_noise, a.cla,
+        a.vib_freq, a.vib_acc, a.vib_rot, a.flex)
 
 
 if __name__ == "__main__":

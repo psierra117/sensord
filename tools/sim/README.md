@@ -95,3 +95,35 @@ Known limits:
   (needs a few load changes).
 - Simulation only. Real logs are needed to confirm the noise levels and
   tune the parameters.
+
+## Instrument panel vibration (2026-12-06)
+
+`simulate.py` options: `--vib-freq` (Hz), `--vib-rot` (rocking amplitude, deg,
+about the pitch axis plus half of it about roll), `--vib-acc` (translational
+vibration, m/s²), `--flex` (panel pitch deflection, deg per g of extra load).
+
+Fusion changes for a non-rigid panel:
+- the attitude correction (centripetal term v·ω) uses IMU signals low-passed at
+  `att_fc` = 3 Hz, the angle of attack uses `aoa_fc` = 10 Hz
+- the Kalman inputs are computed at full rate in the earth/path frame (where
+  vibration is zero mean) and filtered at `input_fc` = 30 Hz
+- the initial attitude is averaged over 0.5 s, followed by a 5 s alignment phase
+  with a higher gain; the AoA offset is limited to ±15°
+- the output low-pass has two stages (same delay, stronger damping)
+- the IMU dt is the time covered by the FIFO samples, not the loop time
+
+Mean over seeds 2–4, new air1s/maxerr (old air1s):
+
+| case | pullup | thermal | mixed |
+|---|---|---|---|
+| rigid (seeds 2–6) | 0.15/0.79 (0.19) | 0.17/0.92 (0.32) | 0.52/3.67 (0.73) |
+| 3 Hz ±2°, 0.3 g | 0.17/0.93 (0.19) | 0.32/1.23 (0.31) | 0.78/4.36 (0.76) |
+| 6 Hz ±1°, 0.5 g | 0.19/0.90 (0.19) | 0.42/1.29 (0.31) | 0.77/4.55 (0.76) |
+| 12 Hz ±0.5°, 1 g | 0.22/1.05 (0.19) | 0.17/0.95 (0.31) | 0.54/3.88 (0.76) |
+| 25 Hz ±0.2°, 1.5 g | 0.29/1.02 (0.19) | 0.18/1.02 (0.31) | 0.58/4.01 (0.76) |
+| flex 2°/g | 0.41/3.00 (0.19) | 0.18/0.94 (0.31) | 0.61/4.03 (0.76) |
+
+Before these changes 3–6 Hz rocking made the fusion diverge (errors of 5–20 m/s).
+Slow rocking (≤ 6 Hz) is in the frequency range of real aircraft motion and
+cannot be filtered out; there the fusion is only as good as the old vario.
+Panel flex that grows with the load factor is not observable and hurts pull-ups.

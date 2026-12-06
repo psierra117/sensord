@@ -81,7 +81,7 @@ static int set_param(t_vario_fusion *vf, const char *arg)
 		return -1;
 #define P(field) if (!strcmp(name, #field)) { vf->field = value; return 0; }
 	P(ahrs_kp) P(ahrs_ki) P(sig_acc_up) P(sig_bz) P(sig_acc_x) P(sig_bx) P(sig_da) P(aoa_offset) P(sig_da0)
-	P(sig_h_static) P(sig_h_tek) P(sig_q) P(sig_v_min) P(tek_factor) P(out_tau) P(aoa_coeff)
+	P(sig_h_static) P(sig_h_tek) P(sig_q) P(sig_v_min) P(tek_factor) P(out_tau) P(aoa_coeff) P(att_fc) P(aoa_fc) P(input_fc)
 #undef P
 	return -1;
 }
@@ -95,7 +95,7 @@ int main(int argc, char **argv)
 	FILE *fp;
 	int c, i;
 	int rows = 0, kf_ready = 0;
-	double t_last_tek = 0, t_last_imu = -1;
+	double t_last_tek = 0;
 	float vario_old = 0;
 
 	vf_init(&vf);
@@ -181,7 +181,8 @@ int main(int argc, char **argv)
 		// --- new fusion
 		if (imu_n > 0 && have_orientation) {
 			float f_body[3], w_body[3];
-			float dt = t_last_imu < 0 ? 0.0125f : (float)(t - t_last_imu);
+			// time covered by the samples (100 Hz), see vf_predict()
+			float dt = imu_n * 0.01f;
 			int k;
 
 			for (k = 0; k < 3; k++) {
@@ -190,7 +191,6 @@ int main(int argc, char **argv)
 				w_body[k] = axis_sign[k] * (g[s] - gyro_bias[s]) * (float)(M_PI / 180.0);
 			}
 			vf_predict(&vf, f_body, w_body, dt);
-			t_last_imu = t;
 		}
 		if (!reject) {
 			if (static_updated)

@@ -68,12 +68,21 @@ typedef struct {
 	float tek_factor;       // TEK probe compensation factor k
 	float aoa_coeff;        // angle of attack per (load * g / q): mass / (wing area * dCL/dalpha), kg/m^2
 	bool use_tek;           // use the TEK pressure as measurement
-	float out_tau;          // output low pass time constant (s), 0 = off
+	float out_tau;          // output low pass (2 stages of out_tau/2), delay about out_tau (s), 0 = off
+	float att_fc;           // 2nd order low pass (Hz) against vibration of the instrument
+	                        // panel, for the nonlinear paths: attitude correction
+	                        // (centripetal term v * omega) and angle of attack
+	float aoa_fc;           // 2nd order low pass (Hz) of the load factor for the angle of attack
+	float input_fc;         // 2nd order low pass (Hz) of the Kalman inputs in the earth/path
+	                        // frame; vibration is zero mean there and is integrated away
 
 	// --- attitude state ---
 	double quat[4];         // body to NED, w x y z
 	float gyro_bias[3];     // residual gyro bias (rad/s)
 	bool ahrs_init;
+	double init_f[3];       // accumulated specific force for the initial attitude
+	float init_t;           // time accumulated (s)
+	float run_t;            // time since the attitude was initialised (s)
 
 	// --- Kalman filter ---
 	double x[VF_NX];
@@ -81,6 +90,13 @@ typedef struct {
 	bool kf_init;
 	bool airspeed_valid;
 	int reject_count[3];    // consecutive gated measurements (static, tek, dynamic)
+
+	// --- filtered IMU signals ---
+	float f_lp1[3], f_slow[3];  // specific force, low pass stage 1 and 2 (m/s^2)
+	float w_lp1[3], w_slow[3];  // angular rate, low pass stage 1 and 2 (rad/s)
+	float fz_aoa[2];            // f_z for the angle of attack, two stages
+	float in_lp[2][3];       // two stage low pass of acc_up, acc_x, acc_n
+	bool lp_init;
 
 	// --- last inputs ---
 	float acc_up;           // vertical acceleration (m/s^2, up)
@@ -91,6 +107,7 @@ typedef struct {
 
 	// --- outputs ---
 	float te_vario;         // m/s (after output low pass)
+	float te_lp1;           // output low pass, first stage
 	float te_vario_raw;     // m/s
 	float vz;               // m/s, not compensated
 	float roll, pitch;      // rad
@@ -98,8 +115,10 @@ typedef struct {
 
 void vf_init(t_vario_fusion *vf);
 
-// IMU step: specific force (m/s^2) and angular rate (rad/s, bias corrected
-// as far as known) in the body frame, dt in s since the last IMU step.
+// IMU step: mean specific force (m/s^2) and angular rate (rad/s, bias
+// corrected as far as known) in the body frame over dt seconds. dt must be the
+// time covered by the samples (number of samples / sample rate), not the
+// time between calls, or the attitude drifts when the panel vibrates.
 void vf_predict(t_vario_fusion *vf, const float f_body[3], const float gyro_body[3], float dt);
 
 // pressure measurements in Pa

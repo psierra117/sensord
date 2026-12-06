@@ -33,6 +33,15 @@
 #define GATE_SIGMA 6.0
 #define GATE_MAX_REJECT 40
 
+// initial attitude from the mean specific force over this time (s), then a
+// fast alignment phase with a higher correction gain
+#define INIT_TIME 0.5f
+#define ALIGN_TIME 5.0f
+#define ALIGN_KP 1.0f
+
+// limit of the angle of attack offset (rad)
+#define DA_MAX 0.26
+
 enum { XH = 0, XVZ, XBZ, XV, XBX, XDA };
 
 void vf_init(t_vario_fusion *vf)
@@ -56,6 +65,9 @@ void vf_init(t_vario_fusion *vf)
 	vf->aoa_coeff = 6.0f;
 	vf->use_tek = true;
 	vf->out_tau = 0.5f;
+	vf->att_fc = 3.0f;
+	vf->aoa_fc = 10.0f;
+	vf->input_fc = 30.0f;
 
 	vf->quat[0] = 1.0;
 	vf->rho = 1.225f;
@@ -104,11 +116,20 @@ static void ahrs_init_from_acc(t_vario_fusion *vf, const float f[3])
 	vf->ahrs_init = true;
 }
 
-static void ahrs_update(t_vario_fusion *vf, const float f[3], const float gyro[3], float dt)
+/*
+ * f, gyro: full rate (the gyro integration must follow every motion of the
+ * sensor, including panel vibration, so the specific force is rotated into
+ * the earth frame correctly).
+ * fs, ws: slow aircraft motion for the gravity reference; a vibrating panel
+ * would otherwise produce huge centripetal terms (v * omega).
+ */
+static void ahrs_update(t_vario_fusion *vf, const float fs[3], const float ws[3], const float gyro[3], float dt)
 {
+	const float *f = fs;
 	double R[3][3];
 	double w[3], e[3] = {0, 0, 0};
 	double gm[3], n, *q = vf->quat;
+	double kp;
 	int k;
 
 	quat_to_dcm(q, R);
@@ -125,9 +146,9 @@ static void ahrs_update(t_vario_fusion *vf, const float f[3], const float gyro[3
 		double vdot = vf->acc_x - vf->x[XBX] + vf->x[XDA] * vf->acc_n;
 		double ca = cos(vf->alpha + vf->x[XDA]), sa = sin(vf->alpha + vf->x[XDA]);
 
-		gm[0] += vdot * ca + v * gyro[1] * sa;
-		gm[1] += v * (gyro[2] * ca - gyro[0] * sa);
-		gm[2] += vdot * sa - v * gyro[1] * ca;
+		gm[0] += vdot * ca + v * ws[1] * sa;
+		gm[1] += v * (ws[2] * ca - ws[0] * sa);
+		gm[2] += vdot * sa - v * ws[1] * ca;
 	}
 	n = sqrt(gm[0] * gm[0] + gm[1] * gm[1] + gm[2] * gm[2]);
 
@@ -142,9 +163,11 @@ static void ahrs_update(t_vario_fusion *vf, const float f[3], const float gyro[3
 		e[2] = d[0] * de[1] - d[1] * de[0];
 	}
 
+	kp = vf->run_t < ALIGN_TIME ? ALIGN_KP : vf->ahrs_kp;
 	for (k = 0; k < 3; k++) {
-		vf->gyro_bias[k] -= vf->ahrs_ki * e[k] * dt;
-		w[k] = gyro[k] - vf->gyro_bias[k] + vf->ahrs_kp * e[k];
+		if (vf->run_t >= ALIGN_TIME)
+			vf->gyro_bias[k] -= vf->ahrs_ki * e[k] * dt;
+		w[k] = gyro[k] - vf->gyro_bias[k] + kp * e[k];
 	}
 
 	// q += 0.5 * q x (0, w) * dt
@@ -241,6 +264,8 @@ static int kf_update(t_vario_fusion *vf, const double H[VF_NX], double y, double
 		K[i] = PH[i] / S;
 		vf->x[i] += K[i] * y;
 	}
+	if (vf->x[XDA] > DA_MAX) vf->x[XDA] = DA_MAX;
+	if (vf->x[XDA] < -DA_MAX) vf->x[XDA] = -DA_MAX;
 	// P = P - K (H P), symmetrised
 	for (i = 0; i < VF_NX; i++)
 		for (j = 0; j < VF_NX; j++)
@@ -260,10 +285,16 @@ static void compute_output(t_vario_fusion *vf, float dt)
 
 	vf->te_vario_raw = te;
 	vf->vz = vf->x[XVZ];
-	if (vf->out_tau > 0.0f)
-		vf->te_vario += (te - vf->te_vario) * dt / (vf->out_tau + dt);
-	else
+	if (vf->out_tau > 0.0f) {
+		// two first order stages: same delay as one stage of out_tau, but
+		// much stronger damping of panel vibration
+		float c = dt / (0.5f * vf->out_tau + dt);
+
+		vf->te_lp1 += (te - vf->te_lp1) * c;
+		vf->te_vario += (vf->te_lp1 - vf->te_vario) * c;
+	} else {
 		vf->te_vario = te;
+	}
 }
 
 void vf_predict(t_vario_fusion *vf, const float f_body[3], const float gyro_body[3], float dt)
@@ -274,33 +305,95 @@ void vf_predict(t_vario_fusion *vf, const float f_body[3], const float gyro_body
 		dt = 0.0125f;
 
 	if (!vf->ahrs_init) {
-		ahrs_init_from_acc(vf, f_body);
+		// average first: a vibrating panel makes single samples useless
+		int k;
+		for (k = 0; k < 3; k++)
+			vf->init_f[k] += f_body[k] * dt;
+		vf->init_t += dt;
+		if (vf->init_t >= INIT_TIME) {
+			float fm[3];
+			for (k = 0; k < 3; k++)
+				fm[k] = vf->init_f[k] / vf->init_t;
+			ahrs_init_from_acc(vf, fm);
+			vf->run_t = 0;
+		}
 		return;
 	}
+	vf->run_t += dt;
 
-	ahrs_update(vf, f_body, gyro_body, dt);
+	// aircraft motion without panel vibration: two stage low pass at att_fc
+	{
+		float c = dt / (1.0f / (2 * (float)M_PI * vf->att_fc) + dt);
+		int k;
+
+		for (k = 0; k < 3; k++) {
+			if (!vf->lp_init) {
+				vf->f_lp1[k] = vf->f_slow[k] = f_body[k];
+				vf->w_lp1[k] = vf->w_slow[k] = gyro_body[k];
+			}
+			vf->f_lp1[k] += c * (f_body[k] - vf->f_lp1[k]);
+			vf->f_slow[k] += c * (vf->f_lp1[k] - vf->f_slow[k]);
+			vf->w_lp1[k] += c * (gyro_body[k] - vf->w_lp1[k]);
+			vf->w_slow[k] += c * (vf->w_lp1[k] - vf->w_slow[k]);
+		}
+	}
+
+	ahrs_update(vf, vf->f_slow, vf->w_slow, gyro_body, dt);
 	quat_to_dcm(vf->quat, R);
 
 	// angle of attack from lift coefficient: alpha = m * n * g / (q S CLa)
-	// (constant offsets end up in the bias bx)
+	// (constant offsets are learned in the state da); load factor from f_z
+	// low passed at aoa_fc: it has to follow a pull-up within a few 10 ms
+	{
+		double c = dt / (1.0 / (2 * M_PI * vf->aoa_fc) + dt);
+
+		if (!vf->lp_init)
+			vf->fz_aoa[0] = vf->fz_aoa[1] = f_body[2];
+		vf->fz_aoa[0] += c * (f_body[2] - vf->fz_aoa[0]);
+		vf->fz_aoa[1] += c * (vf->fz_aoa[0] - vf->fz_aoa[1]);
+	}
 	vf->alpha = 0.0f;
 	if (vf->airspeed_valid) {
 		double q = 0.5 * vf->rho * vf->x[XV] * vf->x[XV];
-		vf->alpha = fmax(-0.3, fmin(0.3, vf->aoa_coeff * -f_body[2] / q));
+		vf->alpha = fmax(-0.3, fmin(0.3, vf->aoa_coeff * -vf->fz_aoa[1] / q));
 	}
 
 	// vertical acceleration (up) and acceleration along the flight path
-	// (a = f + g projected on the velocity direction (cos a, 0, sin a))
-	vf->acc_up = -(R[2][0] * f_body[0] + R[2][1] * f_body[1] + R[2][2] * f_body[2] + G);
+	// (a = f + g projected on the velocity direction (cos a, 0, sin a)),
+	// computed at full rate with the current attitude, then low pass
+	// filtered in the earth/path frame where panel vibration is a pure
+	// alternating signal
 	{
 		double ax = f_body[0] + R[2][0] * G;   // inertial acceleration, body X
 		double az = f_body[2] + R[2][2] * G;   // inertial acceleration, body Z
 		double a = vf->alpha + (vf->kf_init ? vf->x[XDA] : 0.0);
+		double raw[3], c;
+		int k;
 
+		raw[0] = -(R[2][0] * f_body[0] + R[2][1] * f_body[1] + R[2][2] * f_body[2] + G);
 		// the offset da is applied linearly in the filter:
 		// acc_path(alpha + da) ~ acc_x + da * acc_n
-		vf->acc_x = ax * cos(a) + az * sin(a) - vf->x[XDA] * (az * cos(a) - ax * sin(a));
-		vf->acc_n = az * cos(a) - ax * sin(a);
+		raw[2] = az * cos(a) - ax * sin(a);
+		raw[1] = ax * cos(a) + az * sin(a) - vf->x[XDA] * raw[2];
+
+		c = dt / (1.0 / (2 * M_PI * vf->input_fc) + dt);
+		for (k = 0; k < 3; k++) {
+			if (!vf->lp_init)
+				vf->in_lp[0][k] = vf->in_lp[1][k] = raw[k];
+			vf->in_lp[0][k] += c * (raw[k] - vf->in_lp[0][k]);
+			vf->in_lp[1][k] += c * (vf->in_lp[0][k] - vf->in_lp[1][k]);
+		}
+		vf->lp_init = true;
+		vf->acc_up = vf->in_lp[1][0];
+		vf->acc_x = vf->in_lp[1][1];
+		// acc_n multiplies the offset da: from the vibration free signals,
+		// otherwise the filter mistakes vibration for information on da
+		{
+			double sx = vf->f_slow[0] + R[2][0] * G;
+			double sz = vf->f_slow[2] + R[2][2] * G;
+			vf->acc_n = sz * cos(a) - sx * sin(a);
+		}
+		vf->acc_x += vf->x[XDA] * (raw[2] - vf->acc_n);
 	}
 
 	vf->roll = atan2(R[2][1], R[2][2]);
