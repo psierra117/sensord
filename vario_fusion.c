@@ -39,6 +39,18 @@
 #define ALIGN_TIME 5.0f
 #define ALIGN_KP 1.0f
 
+// initial alignment only without acceleration (|f| = g) and rotation
+#define ALIGN_G_TOL 0.04
+
+// a vertical speed beyond this means the filter diverged
+#define DIVERGED_MS 25.0
+#define ALIGN_RATE_MAX (3.0 * M_PI / 180.0)
+// started in flight (airspeed above): steady for this long, speed change
+// below ALIGN_DV_MAX (0.03 g -> < 2 deg pitch error)
+#define ALIGN_FLYING_MS 15.0
+#define ALIGN_FLIGHT_TIME 3.0f
+#define ALIGN_DV_MAX 0.3
+
 // largest angular rate (rad/s) at which the gyro bias is learned
 #define BIAS_RATE_MAX (3.0 * M_PI / 180.0)
 
@@ -50,6 +62,7 @@ enum { XH = 0, XVZ, XBZ, XV, XBX, XDA };
 void vf_init(t_vario_fusion *vf)
 {
 	memset(vf, 0, sizeof(*vf));
+	vf->align_v0 = -1.0;
 
 	vf->ahrs_kp = 0.15f;
 	vf->ahrs_ki = 0.01f;
@@ -171,8 +184,10 @@ static void ahrs_update(t_vario_fusion *vf, const float fs[3], const float ws[3]
 	// gyro bias only in calm straight flight: in turns the gravity reference
 	// has small systematic errors that the integrator would collect as bias
 	// (several degrees of attitude error after circling)
-	learn_bias = vf->run_t >= ALIGN_TIME &&
-		sqrt(ws[0] * ws[0] + ws[1] * ws[1] + ws[2] * ws[2]) < BIAS_RATE_MAX;
+	{
+		double r0 = ws[0] - vf->gyro_bias[0], r1 = ws[1] - vf->gyro_bias[1], r2 = ws[2] - vf->gyro_bias[2];
+		learn_bias = vf->run_t >= ALIGN_TIME && sqrt(r0 * r0 + r1 * r1 + r2 * r2) < BIAS_RATE_MAX;
+	}
 	for (k = 0; k < 3; k++) {
 		if (learn_bias)
 			vf->gyro_bias[k] -= vf->ahrs_ki * e[k] * dt;
@@ -306,6 +321,25 @@ static void compute_output(t_vario_fusion *vf, float dt)
 	}
 }
 
+void vf_restart(t_vario_fusion *vf)
+{
+	int k;
+
+	vf->ahrs_init = false;
+	vf->kf_init = false;
+	vf->lp_init = false;
+	vf->init_t = 0;
+	vf->run_t = 0;
+	vf->align_v0 = -1.0;
+	for (k = 0; k < 3; k++) {
+		vf->init_f[k] = vf->init_w[k] = 0.0;
+		if (!isfinite(vf->gyro_bias[k]) || fabs(vf->gyro_bias[k]) > 0.2)
+			vf->gyro_bias[k] = 0.0f;
+	}
+	vf->te_vario = vf->te_lp1 = vf->te_vario_raw = 0.0f;
+	vf->restarts++;
+}
+
 void vf_predict(t_vario_fusion *vf, const float f_body[3], const float gyro_body[3], float dt)
 {
 	double R[3][3];
@@ -316,15 +350,42 @@ void vf_predict(t_vario_fusion *vf, const float f_body[3], const float gyro_body
 	if (!vf->ahrs_init) {
 		// average first: a vibrating panel makes single samples useless
 		int k;
-		for (k = 0; k < 3; k++)
+		for (k = 0; k < 3; k++) {
 			vf->init_f[k] += f_body[k] * dt;
+			vf->init_w[k] += (gyro_body[k] - vf->gyro_bias[k]) * dt;
+		}
 		vf->init_t += dt;
 		if (vf->init_t >= INIT_TIME) {
 			float fm[3];
+			double n, w;
 			for (k = 0; k < 3; k++)
 				fm[k] = vf->init_f[k] / vf->init_t;
-			ahrs_init_from_acc(vf, fm);
-			vf->run_t = 0;
+			n = sqrt((double)fm[0] * fm[0] + (double)fm[1] * fm[1] + (double)fm[2] * fm[2]);
+			w = sqrt(vf->init_w[0] * vf->init_w[0] + vf->init_w[1] * vf->init_w[1] +
+				 vf->init_w[2] * vf->init_w[2]) / vf->init_t;
+			/*
+			 * The attitude from the accelerometer is only right without
+			 * acceleration: on the ground or in straight flight. Started in
+			 * a turn (sensord restarted in flight) wait for straight flight.
+			 */
+			bool flying = vf->align_v > ALIGN_FLYING_MS;
+			double dv = fabs(vf->align_v - vf->align_v0) / vf->init_t;
+
+			// in flight: longer window, also no speed change (a pull-up
+			// or push-over looks like a pitch angle to the accelerometer)
+			if (flying && vf->init_t < ALIGN_FLIGHT_TIME)
+				return;
+			if (fabs(n - G) < ALIGN_G_TOL * G && w < ALIGN_RATE_MAX &&
+			    (!flying || dv < ALIGN_DV_MAX)) {
+				ahrs_init_from_acc(vf, fm);
+				vf->run_t = 0;
+			} else {
+				vf->align_waits++;
+				vf->init_t = 0;
+				vf->align_v0 = -1.0;
+				for (k = 0; k < 3; k++)
+					vf->init_f[k] = vf->init_w[k] = 0.0;
+			}
 		}
 		return;
 	}
@@ -411,6 +472,13 @@ void vf_predict(t_vario_fusion *vf, const float f_body[3], const float gyro_body
 	if (vf->kf_init) {
 		kf_predict(vf, dt);
 		compute_output(vf, dt);
+
+		// safety net: never send nonsense, start again (the Kalman vario
+		// is used meanwhile)
+		if (!isfinite(vf->te_vario) || !isfinite(vf->x[XVZ]) ||
+		    fabs(vf->te_vario) > DIVERGED_MS || fabs(vf->x[XVZ]) > DIVERGED_MS ||
+		    !isfinite(vf->roll) || !isfinite(vf->pitch))
+			vf_restart(vf);
 	}
 }
 
@@ -429,6 +497,9 @@ void vf_update_static(t_vario_fusion *vf, float p_static)
 	vf->rho = p_static / (287.05 * t);
 
 	if (!vf->kf_init) {
+		// the vertical channel needs the attitude
+		if (!vf->ahrs_init)
+			return;
 		memset(vf->x, 0, sizeof(vf->x));
 		for (i = 0; i < VF_NX; i++)
 			for (j = 0; j < VF_NX; j++)
@@ -472,6 +543,14 @@ void vf_update_dynamic(t_vario_fusion *vf, float q)
 	double H[VF_NX] = { 0, 0, 0, 1, 0 };
 	double v, sv;
 
+	if (!vf->ahrs_init) {
+		// before the alignment: airspeed to detect a start in flight
+		double v = q > Q_MIN_PA ? sqrt(2.0 * q / 1.225) : 0.0;
+		if (vf->init_t == 0.0f || vf->align_v0 < 0.0)
+			vf->align_v0 = v;
+		vf->align_v = v;
+		return;
+	}
 	if (!vf->kf_init)
 		return;
 

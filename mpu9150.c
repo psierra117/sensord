@@ -69,6 +69,8 @@
 // gyro bias calibration: largest allowed spread (max - min) of the
 // averaged readings while the aircraft is assumed to stand still
 #define CAL_MAX_SPREAD_DPS 3.0f
+// ... and largest deviation of the mean specific force from 1 g
+#define CAL_MAX_G_DEV 0.02
 
 // AK8975 magnetometer
 #define AK8975_ADDRESS     0x0C
@@ -488,6 +490,11 @@ int mpu9150_calibration_finish(t_mpu9150 *sensor)
 		return 1;
 	}
 
+	sensor->cal_spread = 0.0f;
+	for (k = 0; k < 3; k++)
+		if (sensor->cal_max[k] - sensor->cal_min[k] > sensor->cal_spread)
+			sensor->cal_spread = sensor->cal_max[k] - sensor->cal_min[k];
+
 	for (k = 0; k < 3; k++) {
 		if (sensor->cal_max[k] - sensor->cal_min[k] > CAL_MAX_SPREAD_DPS) {
 			fprintf(stderr, "MPU9150: aircraft moving during startup (gyro %c spread %.2f deg/s), bias not set\n",
@@ -496,17 +503,44 @@ int mpu9150_calibration_finish(t_mpu9150 *sensor)
 		}
 	}
 
+	// a steady turn has a constant rotation rate too: only accept it
+	// without acceleration (|a| = 1 g: standing or straight flight)
+	{
+		double a = 0.0;
+		for (k = 0; k < 3; k++) {
+			double m = sensor->cal_acc_sum[k] / sensor->cal_n;
+			a += m * m;
+		}
+		a = sqrt(a) / STANDARD_GRAVITY;
+		if (fabs(a - 1.0) > CAL_MAX_G_DEV) {
+			fprintf(stderr, "MPU9150: aircraft accelerating or turning during startup (%.2f g), bias not set\n", a);
+			return 1;
+		}
+	}
+
+	{
+		float b[3];
+		for (k = 0; k < 3; k++)
+			b[k] = (float)(sensor->cal_sum[k] / sensor->cal_n);
+		mpu9150_set_gyro_bias(sensor, b);
+	}
+
+	fprintf(stderr, "MPU9150: gyro bias %.3f %.3f %.3f deg/s from %d samples\n",
+		sensor->gyro_bias[0], sensor->gyro_bias[1], sensor->gyro_bias[2], sensor->cal_n);
+	return 0;
+}
+
+void mpu9150_set_gyro_bias(t_mpu9150 *sensor, const float bias[3])
+{
+	int k;
+
 	for (k = 0; k < 3; k++)
-		sensor->gyro_bias[k] = sensor->cal_sum[k] / sensor->cal_n;
+		sensor->gyro_bias[k] = bias[k];
 
 	// samples accumulated so far were not bias corrected
 	sensor->acc_sum[0] = sensor->acc_sum[1] = sensor->acc_sum[2] = 0.0;
 	sensor->gyro_sum[0] = sensor->gyro_sum[1] = sensor->gyro_sum[2] = 0.0;
 	sensor->sum_n = 0;
-
-	fprintf(stderr, "MPU9150: gyro bias %.3f %.3f %.3f deg/s from %d samples\n",
-		sensor->gyro_bias[0], sensor->gyro_bias[1], sensor->gyro_bias[2], sensor->cal_n);
-	return 0;
 }
 
 int mpu9150_take_mean(t_mpu9150 *sensor, float acc[3], float gyro[3])

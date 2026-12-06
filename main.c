@@ -109,6 +109,70 @@ static t_io_mode io_mode;
 * @date 17.04.2014 born
 *
 */
+/*
+ * Last good gyro bias, next to the config file (<config>.gyro): sensord
+ * restarted in flight cannot calibrate in a turn, and a calibration in
+ * a slight steady turn must not replace a good value from the ground.
+ */
+#define BIAS_FILE_MAX_DIFF 2.0f     // deg/s, larger: calibration not trusted
+#define BIAS_STILL_SPREAD 0.5f      // deg/s, below: standing still for sure
+
+static void gyro_bias_file(int cal_ok)
+{
+	char name[64];
+	char *dot;
+	float stored[3];
+	int have = 0, k;
+	float diff = 0.0f;
+	FILE *fp;
+
+	if (config_filename[0] == '\0')
+		return;
+	snprintf(name, sizeof(name), "%s", config_filename);
+	dot = strrchr(name, '.');
+	if (dot != NULL && strcmp(dot, ".conf") == 0)
+		*dot = '\0';
+	strncat(name, ".gyro", sizeof(name) - strlen(name) - 1);
+
+	fp = fopen(name, "r");
+	if (fp != NULL) {
+		have = fscanf(fp, "%f %f %f", &stored[0], &stored[1], &stored[2]) == 3;
+		fclose(fp);
+		for (k = 0; have && k < 3; k++)
+			if (!isfinite(stored[k]) || fabsf(stored[k]) > 30.0f)
+				have = 0;
+	}
+
+	if (!cal_ok) {
+		if (have) {
+			mpu9150_set_gyro_bias(&imu_sensor, stored);
+			fprintf(stderr, "MPU9150: using the last good gyro bias %.3f %.3f %.3f deg/s from %s\n",
+				stored[0], stored[1], stored[2], name);
+		}
+		return;
+	}
+
+	for (k = 0; have && k < 3; k++)
+		diff = fmaxf(diff, fabsf(imu_sensor.gyro_bias[k] - stored[k]));
+
+	if (have && diff > BIAS_FILE_MAX_DIFF && imu_sensor.cal_spread > BIAS_STILL_SPREAD) {
+		// probably a slow steady turn: keep the stored value
+		mpu9150_set_gyro_bias(&imu_sensor, stored);
+		fprintf(stderr, "MPU9150: calibration differs %.1f deg/s from the last good gyro bias, using %s\n",
+			diff, name);
+		return;
+	}
+
+	if (!have || diff > 0.1f) {
+		fp = fopen(name, "w");
+		if (fp != NULL) {
+			fprintf(fp, "%.4f %.4f %.4f\n", imu_sensor.gyro_bias[0], imu_sensor.gyro_bias[1],
+				imu_sensor.gyro_bias[2]);
+			fclose(fp);
+		}
+	}
+}
+
 static void sighupHandler(int sig_num)
 {
 	(void)sig_num;
@@ -413,6 +477,19 @@ static void heading_wind_step(void)
 
 static void fusion_step(int static_updated, int reject)
 {
+	static bool was_init = false;
+	static unsigned long restarts = 0;
+
+	if (fusion.restarts != restarts) {
+		restarts = fusion.restarts;
+		fprintf(stderr, "Vario fusion: implausible values, restarted (Kalman vario until aligned)\n");
+	}
+	if (fusion.kf_init != was_init) {
+		was_init = fusion.kf_init;
+		if (was_init)
+			fprintf(stderr, "Vario fusion: aligned (waited %lu times for steady flight)\n", fusion.align_waits);
+	}
+
 	float f[3], w[3];
 	int n = mpu9150_last_body(&imu_sensor, f, w);
 
@@ -1278,7 +1355,9 @@ int main (int argc, char **argv) {
 		}
 
 		if (imu_sensor.present) {
-			mpu9150_calibration_finish(&imu_sensor);
+			int cal_ok = mpu9150_calibration_finish(&imu_sensor) == 0;
+			if (!imu_sensor.gyro_bias_from_config)
+				gyro_bias_file(cal_ok);
 			if (imu_sensor.rotation_setting == IMU_ROTATION_AUTO)
 				mpu9150_detect_rotation(&imu_sensor);
 		}

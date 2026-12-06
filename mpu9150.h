@@ -86,6 +86,7 @@ typedef struct {
 	float cal_max[3];
 	double cal_acc_sum[3];
 	int cal_n;
+	float cal_spread;       // largest gyro spread during the calibration (deg/s)
 
 	// mean of the samples read by the last mpu9150_read_fifo() call,
 	// sensor frame, without bias correction
@@ -137,6 +138,7 @@ int mpu9150_detect_rotation(t_mpu9150 *sensor);
 
 void mpu9150_calibration_start(t_mpu9150 *sensor);
 void mpu9150_calibration_add(t_mpu9150 *sensor);
+void mpu9150_set_gyro_bias(t_mpu9150 *sensor, const float bias[3]);
 int mpu9150_calibration_finish(t_mpu9150 *sensor);
 
 // Mean of the samples of the last mpu9150_read_fifo() call in the body frame:

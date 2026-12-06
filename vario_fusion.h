@@ -82,6 +82,10 @@ typedef struct {
 	bool ahrs_init;
 	double init_f[3];       // accumulated specific force for the initial attitude
 	float init_t;           // time accumulated (s)
+	double init_w[3];       // accumulated rotation rate (alignment check)
+	double align_v0, align_v; // airspeed at the start / end of the alignment window
+	unsigned long align_waits;  // alignment postponed (accelerating / turning)
+	unsigned long restarts;     // restarts after divergence
 	float run_t;            // time since the attitude was initialised (s)
 
 	// --- Kalman filter ---
@@ -119,6 +123,9 @@ void vf_init(t_vario_fusion *vf);
 // corrected as far as known) in the body frame over dt seconds. dt must be the
 // time covered by the samples (number of samples / sample rate), not the
 // time between calls, or the attitude drifts when the panel vibrates.
+// start again: new alignment, new vertical filter (keeps parameters)
+void vf_restart(t_vario_fusion *vf);
+
 void vf_predict(t_vario_fusion *vf, const float f_body[3], const float gyro_body[3], float dt);
 
 // pressure measurements in Pa
