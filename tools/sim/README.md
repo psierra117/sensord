@@ -199,6 +199,12 @@ Findings that changed the procedures:
 - **Alignment:** the 1 g check of the alignment (4 %) never passed with a
   0.18 g offset; the fusion now learns |f| at rest on the ground (`g_ref`,
   also stored for a start in flight).
+- **Mounting (changed 2026-12-08):** only the ground measurement sets
+  roll and pitch; in flight only a roll offset of at most 2 deg is learned
+  on top of it (120 s straight flight, used from the next start). The
+  table above ("trim learned in flight 1") shows the old in-flight roll
+  and pitch trim; the ground measurement gives 1.3–1.7 deg heading rms in
+  the same flights.
 - **Pitch convention:** as in Larus the aircraft is level in straight
   flight. Against the simulated fuselage (about 2 deg nose up at cruise)
   this costs about 0.2 deg heading rms in circles; the horizon in XCSoar
@@ -258,7 +264,7 @@ a fault signal (0.17 with 8 Hz panel vibration, 0.20 with the gyro fault)
 and the rms of the vario difference (4 during a winch launch, 6 to 8 with
 the gyro fault, not earlier than the slow supervision).
 
-## Larus navigator in the 10 Hz mode (2026-12-07)
+## Larus navigator with Single- or Dual-GNSS (2026-12-07)
 
 With an own receiver (u-blox on USB, 10 Hz) sensord_fusion runs the
 navigator of the Larus flight sensor (`larus/`, unchanged sources of
@@ -371,3 +377,66 @@ released only after 27 s), plugged in at 2 s: Larus waits, starts at 21 s
 in straight flight, in use from 34 s. Unplugged while circling (`-u 250`):
 our values take over. The 1 Hz path is unchanged (replay output
 identical).
+
+## Magnetometer ground calibration (2026-12-08)
+
+`fusion/mag_ground.c`: the aircraft is pushed around once on the ground
+(380 deg). Turning about the vertical puts the field on a circle in the
+horizontal plane; a conic least squares fit gives its centre (cockpit
+field, horizontal part) and radius R. With the inclination of the Larus
+earth field model at the GNSS position the vertical part is
+`mean vertical - R tan(incl)` and the earth field `R / cos(incl)`.
+Rejected: ratio of the axes above 1.25, rms above 2 uT, R below 5 uT,
+more than 400 s, aircraft not on the ground.
+
+Scenario `swing`: 160 s on the ground, two turns pushed irregularly, tail
+7 deg down, wing 4 deg down, then a winch launch.
+
+```
+python3 tools/sim/simulate.py swing /tmp/m/sw --seed 1 --device 7 --acc-bias 1.0 --tilt 10
+./fusion_replay -m -P 50,8.5 -c /tmp/m/cal -C /tmp/m/cal /tmp/m/sw.csv > /dev/null
+```
+
+Result: cockpit field 5.7 / -8.6 / 14.3 uT (simulated 6 / -9 / 14),
+earth field 48.6 uT (49).
+
+Our heading filter starts from it (earth field from the model, magnetic
+deviation 0 with 4 deg sigma, magnetometer on at once; the 15 deg GNSS
+check stays the safety net). FLARM-GNSS, device 7, panel 10 deg, ground
+mounting, several flights:
+
+| | magnetometer on | heading 10–40 s | heading 40–160 s | whole flight |
+|---|---|---|---|---|
+| without | after about 160 s | 13–20 deg | 7–8 deg | 0.68–0.92 deg |
+| with ground calibration | at 1 s | 3.4–4.3 deg | 1.9–2.1 deg | 0.81–1.01 deg |
+
+The gain is the first minutes; over the whole flight it is neutral (the
+in-flight learning reaches the same state after the first circle).
+
+## Larus with one antenna: heading check (2026-12-08)
+
+Larus computes its GNSS/INS vario with its own wind; with one antenna its
+heading comes from the magnetometer. In first flights (no stored 3D
+calibration) the Larus heading was 4–5 deg off and its vario worse than
+ours (air1s 0.74 against 0.37 m/s, released by the vario and attitude
+checks alone). `larus_guard.c` now uses Larus with one antenna only while
+its heading agrees with ours (3 s mean below 3 deg for 5 s; above 6 deg
+it is held back at once). Two antennas: no change.
+
+Single-GNSS after the check (several scenarios and seeds):
+
+| | Larus in use | vario air1s sent | heading | wind |
+|---|---|---|---|---|
+| Larus (when sent) | 12–100 % | 0.34–0.40 | 1.3–3.1 deg | 0.7–1.65 m/s |
+| ours with FLARM-GNSS | – | – | 0.7–1.2 deg | 0.37–0.73 m/s |
+
+`evaluate_larus.py` row "sent": what XCSoar gets (Larus where it is in
+use, ours elsewhere).
+
+**Stage order not confirmed everywhere.** Dual-GNSS, vario air1s Larus /
+ours: xc 0.354 / 0.423, turbulence 0.336 / 0.719, but winch 0.354 / 0.254
+and mixed seed 2 0.638 / 0.399. Stage 1 before stage 2 is an assumption
+until real flights are evaluated.
+
+Regression (unchanged, bit for bit): mixed air1s 0.708 / 0.594 (`-L`);
+xc1 heading 1.04 deg wind 0.51 m/s; xc2 1.41 deg 0.64 m/s.
