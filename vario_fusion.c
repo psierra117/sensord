@@ -51,8 +51,19 @@
 #define G_REF_MAX_DEV 0.25
 #define G_REF_TAU 1.0
 
-// a vertical speed beyond this means the filter diverged
-#define DIVERGED_MS 25.0
+// a vertical speed beyond this means the filter diverged (a winch launch
+// reaches 20 to 25 m/s)
+#define DIVERGED_MS 40.0
+
+// identical IMU values in a row: the sensor is stuck (noise never repeats)
+#define STUCK_N 20
+
+// supervision against the classic vario
+#define SUP_FAST_TAU 3.0f      // s
+#define SUP_AGREE_MS 1.0f      // m/s: fast difference below = agreement
+#define SUP_AGREE_TIME 5.0f    // s of agreement before the release
+#define SUP_SLOW_TAU 30.0f     // s
+#define SUP_LIMIT_MS 3.0f      // m/s: slow difference above = fault (normal: below 1)
 #define ALIGN_RATE_MAX (3.0 * M_PI / 180.0)
 // started in flight (airspeed above): steady for this long, speed change
 // below ALIGN_DV_MAX (0.03 g -> < 2 deg pitch error)
@@ -370,7 +381,39 @@ void vf_restart(t_vario_fusion *vf)
 			vf->gyro_bias[k] = 0.0f;
 	}
 	vf->te_vario = vf->te_lp1 = vf->te_vario_raw = 0.0f;
+	vf->released = false;
+	vf->sup_fast = vf->sup_slow = vf->sup_agree = 0.0f;
 	vf->restarts++;
+}
+
+int vf_supervise(t_vario_fusion *vf, float te_classic, float dt)
+{
+	float d;
+
+	if (!vf->kf_init || !isfinite(te_classic)) {
+		vf->released = false;
+		vf->sup_fast = vf->sup_slow = vf->sup_agree = 0.0f;
+		return 0;
+	}
+	d = vf->te_vario - te_classic;
+	vf->sup_fast += (d - vf->sup_fast) * dt / (SUP_FAST_TAU + dt);
+	vf->sup_slow += (d - vf->sup_slow) * dt / (SUP_SLOW_TAU + dt);
+
+	if (!vf->released) {
+		vf->sup_agree = fabsf(vf->sup_fast) < SUP_AGREE_MS ? vf->sup_agree + dt : 0.0f;
+		if (vf->sup_agree >= SUP_AGREE_TIME && !vf->sup_off) {
+			vf->released = true;
+			vf->sup_slow = vf->sup_fast;
+		}
+		return 0;
+	}
+	if (fabsf(vf->sup_slow) > SUP_LIMIT_MS) {
+		vf_restart(vf);
+		if (++vf->sup_trips >= VF_SUP_MAX_TRIPS)
+			vf->sup_off = true;
+		return 1;
+	}
+	return 0;
 }
 
 void vf_predict(t_vario_fusion *vf, const float f_body[3], const float gyro_body[3], float dt)
@@ -379,6 +422,20 @@ void vf_predict(t_vario_fusion *vf, const float f_body[3], const float gyro_body
 
 	if (dt <= 0.0f || dt > 0.5f)
 		dt = 0.0125f;
+
+	// a stuck sensor repeats its values exactly; a working one never does
+	vf->same_f = memcmp(f_body, vf->last_f, sizeof(vf->last_f)) == 0 ? vf->same_f + 1 : 0;
+	vf->same_w = memcmp(gyro_body, vf->last_w, sizeof(vf->last_w)) == 0 ? vf->same_w + 1 : 0;
+	memcpy(vf->last_f, f_body, sizeof(vf->last_f));
+	memcpy(vf->last_w, gyro_body, sizeof(vf->last_w));
+	if (vf->same_f >= STUCK_N || vf->same_w >= STUCK_N) {
+		if (!vf->imu_stuck) {
+			vf->imu_stuck = true;
+			vf_restart(vf);
+		}
+		return;
+	}
+	vf->imu_stuck = false;
 
 	// what the accelerometer shows as 1 g: on the ground at rest. An
 	// uncalibrated MPU-9150 may be off by 15 % (offsets up to 150 mg),

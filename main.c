@@ -90,7 +90,8 @@ static volatile sig_atomic_t reload_requested = 0;
 // SIGUSR2: measure the mounting on the ground (sensord-fusion-imucal)
 static volatile sig_atomic_t acc_cal_requested = 0, mount_ground_requested = 0;
 #define IMU_CAL_STATUS "/run/sensord-fusion-imucal"
-static bool fusion_restart_quiet;
+// why the fusion was restarted from here (NULL: by its own safety net)
+static const char *fusion_restart_why;
 
 
 // configuration object
@@ -328,7 +329,9 @@ static int NMEA_message_handler(int sock)
 		fprintf(stderr, "LARUS output: accelerometer not calibrated, attitude and wind not sent "
 			"(lay the device on each of its six sides, or imu_require_cal off)\n");
 	}
-	if (larus_link.connected && fusion_active && fusion.kf_init && imu_trusted()) {
+	// attitude and wind also wait for the release: after an alignment in
+	// flight the attitude may be off by several degrees at first
+	if (larus_link.connected && fusion_active && fusion.kf_init && fusion.released && imu_trusted()) {
 		if (nmea_counter % 8 == 0) {
 			Compose_PLARA(s, fusion.roll * 57.29578f, fusion.pitch * 57.29578f,
 				      heading_wind.heading_valid, heading_wind.heading * 57.29578f);
@@ -346,6 +349,10 @@ static int NMEA_message_handler(int sock)
 	{
 		// Compute Vario
 		vario = ComputeVario(vkf.x_abs_, vkf.x_vel_);
+
+		// the fusion vario is checked against this one (every 4th loop)
+		if (fusion_active && vf_supervise(&fusion, vario, 0.05f))
+			fusion_restart_why = "lasting difference to the classic vario";
 
 		if (config.output_POV_P_Q == 1)
 		{
@@ -367,7 +374,8 @@ static int NMEA_message_handler(int sock)
 		if (config.output_POV_E == 1)
 		{
 			// fusion result only when it is running (IMU and pressure data)
-			if (config.te_from_fusion && fusion_active && fusion.kf_init)
+			// and only after it agreed with the classic vario
+			if (config.te_from_fusion && fusion_active && fusion.kf_init && fusion.released)
 				vario = fusion.te_vario;
 
 			if (tep_sensor.valid != 1)
@@ -565,12 +573,40 @@ static void imu_cal_use_now(void)
 	imu_trusted_warned = false;
 	if (fusion_active) {
 		vf_restart(&fusion);
-		fusion_restart_quiet = true;
+		fusion_restart_why = "aligning with the new IMU calibration";
 	}
 	fprintf(stderr, "IMU calibration: in use now\n");
 	// store at once: the device may be switched off right after
 	if (imu_cal_name[0] != '\0' && imu_cal_save(&imu_cal, imu_cal_name) == 0)
 		fprintf(stderr, "IMU calibration: saved to %s\n", imu_cal_name);
+}
+
+/*
+ * No IMU samples (I2C error, chip reset by a supply dip): without them the
+ * fusion output would stay at its last value. Back to the classic vario
+ * after 0.5 s, and a few attempts to set up the chip again.
+ */
+static int imu_idle_loops = 0;
+
+static void imu_watchdog(void)
+{
+	if (imu_idle_loops < 1000000)
+		imu_idle_loops++;
+	if (imu_idle_loops == 40) {
+		fprintf(stderr, "IMU: no data for 0.5 s (%lu bus errors)\n", imu_sensor.errors);
+		if (fusion_active && (fusion.ahrs_init || fusion.kf_init)) {
+			vf_restart(&fusion);
+			fusion_restart_why = "no IMU data";
+		}
+	}
+	// after 5 s, 30 s and 2 min (each attempt stops the loop for 0.1 s)
+	if (imu_idle_loops == 400 || imu_idle_loops == 2400 || imu_idle_loops == 9600) {
+		fprintf(stderr, "IMU: setting up the chip again\n");
+		if (mpu9150_init(&imu_sensor) == 0)
+			mpu9150_mag_init(&imu_sensor);
+		// keep trying to read it in any case
+		imu_sensor.present = true;
+	}
 }
 
 static void imu_cal_acc_step(void)
@@ -623,11 +659,22 @@ static void fusion_step(int static_updated, int reject)
 
 	if (fusion.restarts != restarts) {
 		restarts = fusion.restarts;
-		if (fusion_restart_quiet)
-			fprintf(stderr, "Vario fusion: aligning with the new IMU calibration\n");
-		else
-			fprintf(stderr, "Vario fusion: implausible values, restarted (Kalman vario until aligned)\n");
-		fusion_restart_quiet = false;
+		fprintf(stderr, "Vario fusion: restarted, %s (classic vario until aligned and released)\n",
+			fusion_restart_why ? fusion_restart_why : "implausible values");
+		fusion_restart_why = NULL;
+	}
+	{
+		static bool was_released = false, was_off = false;
+		if (fusion.released != was_released) {
+			was_released = fusion.released;
+			if (was_released)
+				fprintf(stderr, "Vario fusion: agrees with the classic vario, released\n");
+		}
+		if (fusion.sup_off && !was_off) {
+			was_off = true;
+			fprintf(stderr, "Vario fusion: differed from the classic vario %d times, "
+				"classic vario until the next start\n", VF_SUP_MAX_TRIPS);
+		}
 	}
 	if (fusion.kf_init != was_init) {
 		was_init = fusion.kf_init;
@@ -930,8 +977,14 @@ static void pressure_measurement_handler(void)
 
 		// drain the IMU FIFO (after the MS5611 conversions were started,
 		// so the extra bus traffic does not shift their timing)
-		if (imu_sensor.present && mpu9150_read_fifo(&imu_sensor) > 0)
-			imu_cal_acc_step();
+		if (imu_sensor.present) {
+			if (mpu9150_read_fifo(&imu_sensor) > 0) {
+				imu_idle_loops = 0;
+				imu_cal_acc_step();
+			} else {
+				imu_watchdog();
+			}
+		}
 
 		if (fusion_active)
 			fusion_step(meas_counter & 1, reject);

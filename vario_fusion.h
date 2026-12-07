@@ -126,6 +126,18 @@ typedef struct {
 	float te_vario_raw;     // m/s
 	float vz;               // m/s, not compensated
 	float roll, pitch;      // rad
+
+	// --- sensor checks ---
+	float last_f[3], last_w[3];
+	int same_f, same_w;     // identical inputs in a row
+	bool imu_stuck;         // the IMU delivers the same values again and again
+
+	// --- supervision against the classic vario (vf_supervise) ---
+	bool released;          // te_vario may be sent
+	float sup_fast, sup_slow;  // low passed difference to the classic vario (m/s)
+	float sup_agree;        // s of agreement in a row (before the release)
+	unsigned long sup_trips;   // restarts because of a lasting difference
+	bool sup_off;           // too many: the fusion vario is not sent any more
 } t_vario_fusion;
 
 void vf_init(t_vario_fusion *vf);
@@ -143,6 +155,19 @@ void vf_predict(t_vario_fusion *vf, const float f_body[3], const float gyro_body
 void vf_update_static(t_vario_fusion *vf, float p_static);
 void vf_update_tek(t_vario_fusion *vf, float p_tek);
 void vf_update_dynamic(t_vario_fusion *vf, float q);
+
+/*
+ * Supervision with the classic vario (Kalman filter on the TEK pressure,
+ * independent of the IMU), called with its value every dt seconds:
+ * - te_vario is released only after both agreed for some seconds. After an
+ *   alignment in flight the filter needs up to 20 s to settle and may be
+ *   wrong by several m/s meanwhile.
+ * - a lasting difference restarts the fusion (returns 1); after
+ *   VF_SUP_MAX_TRIPS restarts the fusion vario stays off (sup_off).
+ * Send te_vario only while vf->released.
+ */
+#define VF_SUP_MAX_TRIPS 3
+int vf_supervise(t_vario_fusion *vf, float te_classic, float dt);
 
 // pressure altitude in the standard atmosphere (m)
 float vf_pressure_altitude(float p);

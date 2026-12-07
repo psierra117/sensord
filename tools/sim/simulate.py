@@ -190,7 +190,48 @@ def scenario(name):
             to = math.radians(58.0 + 40.0 * k)      # blowing towards (from 238 -> 278 deg)
             return (spd * math.cos(to), spd * math.sin(to))
         return 800.0, dict(thermals=[], turb_w=0.3, turb_u=0.4, tau=1.2, wind=wind), pilot
+    if name == "winch":
+        # winch launch from the ground (kinematic, see winch_state), then a
+        # short flight: straight, a turn, a climb in a thermal, straight
+        def pilot(t):
+            if t < 85:
+                return (0.0, 100.0)
+            if t < 100:
+                return (30.0, 100.0)
+            if t < 140:
+                return (0.0, 95.0)
+            if t < 250:
+                return (40.0, 85.0)
+            return (0.0, 110.0)
+        th = [(-600.0, 900.0, 160.0, 2.5)]
+        return 300.0, dict(thermals=th, turb_w=0.25, turb_u=0.3, tau=1.2), pilot
     raise SystemExit("unknown scenario " + name)
+
+
+WINCH_T = 52.0       # s, end of the kinematic launch
+WINCH_H0 = 300.0     # m, airfield elevation
+
+
+def _ss(x):
+    """smooth step 0..1"""
+    x = max(0.0, min(1.0, x))
+    return x * x * (3 - 2 * x)
+
+
+def winch_state(t):
+    """Winch launch: speed (m/s), flight path, pitch and roll angle (rad).
+    0-20 s standing (tail and one wing down), 20-23.5 s ground roll with
+    about 0.8 g, rotation into a 42 deg climb, climb flattening to 12 deg,
+    release and push over at 48 s."""
+    d = math.radians
+    v = 27.0 * _ss((t - 20.0) / 4.5) + 3.0 * _ss((t - 23.5) / 3.0) - 2.5 * _ss((t - 48.0) / 3.0)
+    gam = d(42.0) * _ss((t - 23.5) / 3.0) - d(30.0) * _ss((t - 27.0) / 21.0) - d(14.5) * _ss((t - 48.0) / 3.0)
+    # ground attitude 7 deg (tail down), tail up while rolling, then angle of
+    # attack 7 deg in the climb and the glide value at the end
+    aoa = d(7.0) - d(5.0) * _ss((t - 20.5) / 1.5) + d(5.0) * _ss((t - 23.5) / 2.0) - d(1.2) * _ss((t - 48.0) / 3.0)
+    roll = d(-4.0) * (1.0 - _ss((t - 20.0) / 1.5))
+    return v, gam, gam + aoa, roll
+
 
 
 def tilt_pitch(v, deg):
@@ -238,6 +279,9 @@ def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_no
     pos = [0.0, 0.0, -h0]
     gam = -0.03
     vel = [v0 * math.cos(gam), 0.0, -v0 * math.sin(gam)]
+    if name == "winch":
+        pos = [0.0, 0.0, -WINCH_H0]
+        vel = [0.0, 0.0, 0.0]
     n_load = 1.0
     bank = 0.0
 
@@ -286,39 +330,61 @@ def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_no
         bank += db
         phi = math.radians(bank)
 
-        air.step(DT)
-        w = air.velocity(pos)
-        va = [vel[i] - w[i] for i in range(3)]
-        v = math.sqrt(dot(va, va))
-        ev = (va[0] / v, va[1] / v, va[2] / v)
-        gamma = math.asin(-ev[2])
-        h = -pos[2]
-        rho = isa_density(h)
-        qdyn = 0.5 * rho * v * v
+        kin = name == "winch" and t < WINCH_T
+        if kin:
+            # prescribed motion, calm air
+            vk, gk, thk, rok = winch_state(t)
+            v1, g1, _, _ = winch_state(t + DT)
+            vel = [vk * math.cos(gk), 0.0, -vk * math.sin(gk)]
+            acc = [(v1 * math.cos(g1) - vel[0]) / DT, 0.0, (-v1 * math.sin(g1) - vel[2]) / DT]
+            w = (0.0, 0.0, 0.0)
+            v = vk
+            h = -pos[2]
+            rho = isa_density(h)
+            qdyn = 0.5 * rho * v * v
+            ct, st, cr, sr = math.cos(thk), math.sin(thk), math.cos(rok), math.sin(rok)
+            xb = (ct, 0.0, -st)
+            yb = (sr * st, cr, sr * ct)
+            zb = (cr * st, -sr, cr * ct)
+            cols = (xb, yb, zb)
+            f_n = math.sqrt(acc[0] ** 2 + (acc[2] - G) ** 2) / G
+            n_load = 1.0 if t > WINCH_T - 1.0 else f_n
+            drag = 0.0
+            bank = 0.0
+        else:
+            air.step(DT)
+            w = air.velocity(pos)
+            va = [vel[i] - w[i] for i in range(3)]
+            v = math.sqrt(dot(va, va))
+            ev = (va[0] / v, va[1] / v, va[2] / v)
+            gamma = math.asin(-ev[2])
+            h = -pos[2]
+            rho = isa_density(h)
+            qdyn = 0.5 * rho * v * v
 
-        # pilot: speed -> flight path, flight path -> load factor (with lag)
-        gamma_cmd = -0.035 + 0.025 * (v - v_cmd)
-        gamma_cmd = max(-0.6, min(0.5, gamma_cmd))
-        n_cmd = math.cos(gamma) / math.cos(phi) + 1.2 * (gamma_cmd - gamma) * v / G
-        n_cmd = max(-0.5, min(3.5, n_cmd))
-        n_load += (n_cmd - n_load) * DT / 0.25
+            # pilot: speed -> flight path, flight path -> load factor (with lag)
+            gamma_cmd = -0.035 + 0.025 * (v - v_cmd)
+            gamma_cmd = max(-0.6, min(0.5, gamma_cmd))
+            n_cmd = math.cos(gamma) / math.cos(phi) + 1.2 * (gamma_cmd - gamma) * v / G
+            n_cmd = max(-0.5, min(3.5, n_cmd))
+            n_load += (n_cmd - n_load) * DT / 0.25
 
-        lift = n_load * MASS * G
-        cl = lift / (qdyn * WING_AREA)
-        drag = qdyn * WING_AREA * (CD0 + K_IND * cl * cl)
-        alpha = cl / cla + aoa0
+            lift = n_load * MASS * G
+            cl = lift / (qdyn * WING_AREA)
+            drag = qdyn * WING_AREA * (CD0 + K_IND * cl * cl)
+            alpha = cl / cla + aoa0
 
-        er = norm(cross(ev, (0.0, 0.0, -1.0)))
-        l0 = cross(er, ev)
-        lv = tuple(math.cos(phi) * l0[i] + math.sin(phi) * er[i] for i in range(3))
-        acc = [(lift * lv[i] - drag * ev[i]) / MASS for i in range(3)]
-        acc[2] += G
+            er = norm(cross(ev, (0.0, 0.0, -1.0)))
+            l0 = cross(er, ev)
+            lv = tuple(math.cos(phi) * l0[i] + math.sin(phi) * er[i] for i in range(3))
+            acc = [(lift * lv[i] - drag * ev[i]) / MASS for i in range(3)]
+            acc[2] += G
 
-        # body axes (no sideslip): nose above velocity by alpha
-        xb = tuple(math.cos(alpha) * ev[i] + math.sin(alpha) * lv[i] for i in range(3))
-        zb = tuple(math.sin(alpha) * ev[i] - math.cos(alpha) * lv[i] for i in range(3))
-        yb = cross(zb, xb)
-        cols = (xb, yb, zb)
+            # body axes (no sideslip): nose above velocity by alpha
+            xb = tuple(math.cos(alpha) * ev[i] + math.sin(alpha) * lv[i] for i in range(3))
+            zb = tuple(math.sin(alpha) * ev[i] - math.cos(alpha) * lv[i] for i in range(3))
+            yb = cross(zb, xb)
+            cols = (xb, yb, zb)
 
         if prev_cols is not None:
             # body rates from the change of the body axes: dR = R_prev^T R

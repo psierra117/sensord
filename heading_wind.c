@@ -40,6 +40,7 @@
 #define PSI_KNOWN (6.0 * DEG)
 #define HEADING_VALID (10.0 * DEG)
 #define WIND_VALID 1.5        // m/s per component
+#define WIND_MAX 60.0f        // m/s, above: not sent
 #define WIND_GNSS_MAX_AGE 30.0  // s without GNSS (FLARM lost): wind not valid
 #define MAG_BIAS_KNOWN 3.0    // uT per horizontal axis
 
@@ -243,6 +244,11 @@ static void update_outputs(t_heading_wind *hw)
 	hw->wind_valid = hw->init && hw->t - hw->t_gnss < WIND_GNSS_MAX_AGE &&
 		hw->P[HW_WN][HW_WN] < WIND_VALID * WIND_VALID &&
 		hw->P[HW_WE][HW_WE] < WIND_VALID * WIND_VALID;
+	// never send nonsense
+	if (!isfinite(hw->wind_n) || !isfinite(hw->wind_e) || hypotf(hw->wind_n, hw->wind_e) > WIND_MAX)
+		hw->wind_valid = false;
+	if (!isfinite(hw->heading))
+		hw->heading_valid = false;
 }
 
 void hw_predict(t_heading_wind *hw, float roll, float pitch, float aoa,

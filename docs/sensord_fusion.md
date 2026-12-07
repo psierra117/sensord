@@ -315,6 +315,10 @@ Geradeausflug gelten Längs- und Querneigung als 0°.
 |---|---|
 | **Start im Flug** (Dienstwechsel, Neustart) | Kalibrierung nur bei etwa 1 g und ruhiger Drehrate. Sonst wird der zuletzt am Boden gespeicherte Gyro-Nullpunkt verwendet (`/opt/conf/sensord_fusion.gyro`). Die Lage richtet sich erst bei 3 s ruhigem Geradeausflug aus; bis dahin wird das **klassische Vario** gesendet. |
 | **Unplausible Werte** | Die Fusion startet sich selbst neu und sendet bis dahin das klassische Vario. |
+| **Freigabe** | Das neue Vario, Lage und Wind werden erst gesendet, wenn das neue Vario 5 s lang mit dem klassischen übereinstimmt (im Mittel auf 1 m/s). Am Boden dauert das etwa 5 s, nach einem Start im Flug 10 bis 30 s. Bis dahin kommt das klassische Vario. |
+| **Dauerüberwachung** | Weicht das neue Vario im 30-s-Mittel um mehr als 3 m/s vom klassischen ab, startet die Fusion neu. Nach dem dritten Mal bleibt bis zum nächsten Start das klassische Vario. |
+| **IMU liefert nichts oder hängt** | Nach 0,5 s ohne Daten oder 0,25 s mit immer gleichen Werten kommt das klassische Vario. sensord_fusion versucht nach 5 s, 30 s und 2 min, den Chip neu einzurichten. |
+| **Windenstart** | Die Fusion läuft durch (im Simulator bis 22 m/s Steigen geprüft). Beim Anrollen entsteht ein Lagefehler von etwa 4°, der im Steigflug wieder verschwindet. |
 | **FLARM/GPS fällt aus** | Vario und Lage laufen unverändert weiter. Der Kurs hält sich mit Magnetometer, ohne Magnetometer gilt er nach etwa 2 min als ungültig. Wind wird nach 30 s nicht mehr gesendet; XCSoar zeigt den letzten Wind noch 10 min. Kommt das GPS zurück, ist alles sofort wieder da. |
 | **Magnetometer** | Es kalibriert sich im Kreisflug gegen den GPS-Kurs und schaltet sich nach einem Vollkreis ein. Bei mehr als 15° Abweichung oder 25 % Feldstärke-Änderung geht es aus; nach 30 s ohne Auffälligkeiten wieder an. Nach 120 s im Aus-Zustand lernt es neu. |
 | **Ballast** | XCSoar sendet die Überladung; sensord_fusion passt die Anstellwinkel-Schätzung an. |
@@ -360,6 +364,7 @@ prüfen lassen:
 | `tools/sim/evaluate.py` | Vario-Vergleich alt/neu gegen die Wahrheit |
 | `tools/sim/evaluate_wind.py` | Kurs, Wind und Magnetometer gegen die Wahrheit |
 | `tools/sim/sixpos.py` | Werkstatt-Log: Gerät auf sechs Seiten (Kalibrierung des Beschleunigungssensors) |
+| `simulate.py winch` | Windenstart vom Boden (20 s Stand, Anrollen, Steigflug 42°, Ausklinken) und anschließender Flug |
 
 Ein Gerät mit festem Sensorfehler über mehrere Flüge: `simulate.py --device N
 --acc-bias 1.0`. `fusion_replay -c datei` wendet eine Kalibrierung an, wie

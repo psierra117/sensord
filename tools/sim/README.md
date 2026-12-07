@@ -219,3 +219,41 @@ Tested and **not** taken over:
   calibration the measured inclination scatters 4–8 deg (soft iron,
   attitude), too much to detect a disturbance; the existing checks switch
   the magnetometer off at a disturbance also without GNSS (gyro heading).
+
+## Flight safety review (2026-12-07)
+
+New scenario `winch`: 20 s standing (tail and one wing down), ground roll
+with 0.8 g, rotation into a 42 deg climb (20 m/s), release at 330 m, then
+straight flight, a turn and circling. Until now every scenario started in
+flight at 1500 m.
+
+Winch launch, 3 seeds: no restart of the fusion; the vario follows the
+launch (22 m/s) better than the classic one (rms 0.6 against 1.2 m/s in
+the climb). The ground roll below 25 km/h has no airspeed: the
+acceleration is taken as gravity for about 1 s and leaves a pitch error of
+3 to 5 deg, gone before the release. The divergence limit was 25 m/s, too
+close to a strong launch: now 40 m/s.
+
+Findings and what was added:
+
+| case | before | now |
+|---|---|---|
+| started in flight in strong turbulence (`turbulence --seed 3`) | aligned with 12 deg pitch error, vario wrong by 7 to 8 m/s for 10 s | classic vario until both agree (27 s) |
+| IMU values frozen (acc, gyro or both, from t = 120 s in `mixed`) | wrong by more than 3 m/s for 13 to 58 s, never detected | classic vario after 0.25 s |
+| accelerometer reads zero | restart after 70 s | classic vario after 0.25 s |
+| no IMU samples at all (bus error, chip reset) | vario stays at its last value | classic vario after 0.5 s (main.c, not in the replay) |
+| gyro offset jumps by 5 deg/s | never detected | restart after 95 s (slow supervision) |
+| accelerometer gain +30 % on Z, offset +2 m/s^2 on X | tolerated (rms 1.4 to 1.5 against 1.3 m/s) | same |
+
+Supervision (`vf_supervise`): the difference to the classic vario, low
+passed with 3 s, has to stay below 1 m/s for 5 s before the fusion vario,
+attitude and wind are sent; with 30 s it must stay below 3 m/s afterwards
+(largest value in 37 runs without a fault: 0.94). No false trip in these
+runs, including panel vibration, flex, a TEK factor of 0.8 and 1.2 and an
+uncalibrated accelerometer. Release after 5.5 s on the ground, 8 to 32 s
+after a start in flight.
+
+Tried and dropped: the attitude residual between gyro and accelerometer as
+a fault signal (0.17 with 8 Hz panel vibration, 0.20 with the gyro fault)
+and the rms of the vario difference (4 during a winch launch, 6 to 8 with
+the gyro fault, not earlier than the slow supervision).

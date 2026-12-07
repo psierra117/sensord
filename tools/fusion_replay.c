@@ -216,7 +216,7 @@ int main(int argc, char **argv)
 	kf.var_x_accel_ = 0.3f;
 
 	printf("t,te_old,te_new,te_new_raw,vz_new,tas,roll_deg,pitch_deg,bz,bx,acc_path,alpha_deg,acc_up,da_deg,acc_n,"
-	       "heading_deg,heading_valid,wind_n,wind_e,wind_valid,mag_state,mag_err_deg,fus_ok,te_sent,flight_state\n");
+	       "heading_deg,heading_valid,wind_n,wind_e,wind_valid,mag_state,mag_err_deg,fus_ok,te_sent,flight_state,released\n");
 
 	while (fgets(line, sizeof(line), fp)) {
 		double t, v;
@@ -272,8 +272,11 @@ int main(int argc, char **argv)
 			}
 			t_last_tek = t;
 		}
-		if (kf_ready && rows % 4 == 0)
+		if (kf_ready && rows % 4 == 0) {
 			vario_old = ComputeVario(kf.x_abs_, kf.x_vel_);
+			if (vf_supervise(&vf, vario_old, 0.05f))
+				fprintf(stderr, "t=%.1f s: fusion differs from the classic vario, restarted\n", t);
+		}
 
 		// --- new fusion
 		if (imu_n > 0 && have_orientation) {
@@ -339,14 +342,14 @@ int main(int argc, char **argv)
 		}
 
 		printf("%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.2f,%.2f,%.4f,%.4f,%.4f,%.3f,%.4f,%.3f,%.4f,"
-		       "%.2f,%d,%.3f,%.3f,%d,%d,%.2f,%d,%.4f,%d\n",
+		       "%.2f,%d,%.3f,%.3f,%d,%d,%.2f,%d,%.4f,%d,%d\n",
 		       t, vario_old, vf.te_vario, vf.te_vario_raw, vf.vz,
 		       vf.airspeed_valid ? vf.x[3] : 0.0,
 		       vf.roll * 180 / M_PI, vf.pitch * 180 / M_PI, vf.x[2], vf.x[4],
 		       vf.acc_x, vf.alpha * 180 / M_PI, vf.acc_up, vf.x[5] * 180 / M_PI, vf.acc_n,
 		       hw.heading * 180 / M_PI, hw.heading_valid, hw.wind_n, hw.wind_e, hw.wind_valid,
 		       hw.mag_state, hw.mag_err * 180 / M_PI,
-		       vf.kf_init, vf.kf_init ? vf.te_vario : vario_old, vf.flight_state);
+		       vf.kf_init, vf.released ? vf.te_vario : vario_old, vf.flight_state, vf.released);
 		rows++;
 	}
 
