@@ -43,9 +43,9 @@ compdata: $(OBJ_COMPDATA)
 # fusion/; the classic sources above are not changed by it. The drivers it
 # shares with the classic sensord are used as they are.
 FUSION_SHARED = wait.o ms5611.o ams5915.o ads1110.o KalmanFilter1d.o vario.o AirDensity.o ds2482.o humidity.o log.o
-_OBJ_FUSION = main.o nmea.o cmdline_parser.o configfile_parser.o 24c16.o mpu9150.o vario_fusion.o heading_wind.o xcsoar_link.o imu_cal.o imu_eeprom.o usb_gnss.o larus_guard.o
+_OBJ_FUSION = main.o nmea.o cmdline_parser.o configfile_parser.o 24c16.o mpu9150.o vario_fusion.o heading_wind.o xcsoar_link.o imu_cal.o imu_eeprom.o usb_gnss.o larus_guard.o mag_ground.o
 OBJ_FUSION = $(patsubst %,$(ODIR)/%,$(FUSION_SHARED)) $(patsubst %,$(ODIR)/fusion/%,$(_OBJ_FUSION))
-_OBJ_REPLAY = vario_fusion.o heading_wind.o imu_cal.o larus_guard.o
+_OBJ_REPLAY = vario_fusion.o heading_wind.o imu_cal.o larus_guard.o mag_ground.o
 OBJ_REPLAY = $(ODIR)/KalmanFilter1d.o $(ODIR)/vario.o $(patsubst %,$(ODIR)/fusion/%,$(_OBJ_REPLAY))
 
 # The navigator of the Larus flight sensor for the 10 Hz mode with an own
@@ -69,19 +69,23 @@ $(ODIR)/larus/%.o: larus/%.c
 	mkdir -p $(dir $@)
 	$(CC) -c -o $@ $< $(CFLAGS) -O2 $(LARUS_INC) -w
 
-$(ODIR)/fusion/larus_nav.o: fusion/larus_nav.cpp fusion/larus_nav.h fusion/usb_gnss.h
+# the fusion objects record their headers (-MMD): a changed struct in a
+# header rebuilds every object that uses it
+$(ODIR)/fusion/larus_nav.o: fusion/larus_nav.cpp
 	mkdir -p $(ODIR)/fusion
-	$(CXX) -c -o $@ $< $(CXXFLAGS) $(LARUS_CXXFLAGS) $(patsubst -I%,-isystem %,$(LARUS_INC)) -Wall -Wextra
+	$(CXX) -MMD -MP -c -o $@ $< $(CXXFLAGS) $(LARUS_CXXFLAGS) $(patsubst -I%,-isystem %,$(LARUS_INC)) -Wall -Wextra
 
 $(ODIR)/fusion/%.o: fusion/%.c
 	mkdir -p $(ODIR)/fusion
-	$(CC) -DVERSION_GIT=\"$(GIT_VERSION)\" -I. -c -o $@ $< $(CFLAGS)
+	$(CC) -MMD -MP -DVERSION_GIT=\"$(GIT_VERSION)\" -I. -c -o $@ $< $(CFLAGS)
+
+-include $(wildcard $(ODIR)/fusion/*.d)
 
 sensord_fusion: $(OBJ_FUSION) $(OBJ_LARUS)
 	$(CXX) -g -o $@ $^ $(LIBS) $(LDFLAGS)
 
 # offline tool (host): run the classic and the fusion vario on a raw log
-fusion_replay: tools/fusion_replay.c $(OBJ_REPLAY) $(OBJ_LARUS)
+fusion_replay: tools/fusion_replay.c $(OBJ_REPLAY) $(OBJ_LARUS) $(wildcard fusion/*.h)
 	$(CC) $(CFLAGS) -c -o $(ODIR)/fusion_replay.o tools/fusion_replay.c
 	$(CXX) -o $@ $(ODIR)/fusion_replay.o $(OBJ_REPLAY) $(OBJ_LARUS) -lm
 
@@ -130,7 +134,7 @@ i2c_test: i2c_test.o ms5611.o
 
 clean:
 	rm -f $(ODIR)/*.o *~ core $(EXECUTABLE)
-	rm -f $(ODIR)/fusion/*.o sensord_fusion fusion_replay test_usb_gnss
+	rm -f $(ODIR)/fusion/*.o $(ODIR)/fusion/*.d sensord_fusion fusion_replay test_usb_gnss
 	rm -rf $(ODIR)/larus
 	rm -fr doc
 
