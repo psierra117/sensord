@@ -140,14 +140,22 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 					if (strcmp(tmp,"xcsoar_port") == 0)
 						sscanf(line, "%19s %d", tmp, &config->xcsoar_port);
 
-					// LARUS sentences (attitude, heading, wind) on a second
-					// connection, for an XCSoar device with the Larus driver
+					// XCSoar device with the Larus driver: all output of
+					// sensord_fusion, settings back as $PLARS
 					// format: larus_output [port]
 					if (strcmp(tmp,"larus_output") == 0)
 					{
 						config->larus_port = 8880;
 						sscanf(line, "%19s %d", tmp, &config->larus_port);
 					}
+
+					// water ballast from XCSoar ($PLARS,H,BAL, a fraction):
+					// mass without water and the maximum water ballast
+					// format: fusion_mass [kg]   fusion_ballast_max [kg]
+					if (strcmp(tmp,"fusion_mass") == 0)
+						sscanf(line, "%19s %f", tmp, &config->glider_mass);
+					if (strcmp(tmp,"fusion_ballast_max") == 0)
+						sscanf(line, "%19s %f", tmp, &config->ballast_max);
 
 					// GNSS from XCSoar (device with the NmeaOut driver, e.g.
 					// FLARM data) for heading and wind
@@ -168,7 +176,7 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 					if (strcmp(tmp,"gnss_usb") == 0)
 						sscanf(line, "%19s %47s", tmp, config->gnss_usb);
 
-					// 10 Hz mode with the own receiver: the Larus
+					// USB GNSS (Single- or Dual-GNSS): the Larus
 					// navigator (default on)
 					// format: larus_nav [on|off]
 					if (strcmp(tmp,"larus_nav") == 0)

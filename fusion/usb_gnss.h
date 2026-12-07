@@ -25,7 +25,7 @@
  * (heading from two antennas, ZED-F9P moving base) is read when the
  * receiver sends it.
  *
- * 10 Hz mode: while the receiver delivers a good 3D fix at 8 Hz or more
+ * USB GNSS in use (Single- or Dual-GNSS): while the receiver delivers a good 3D fix at 8 Hz or more
  * (gnss_usb_good), sensord_fusion sends its position to XCSoar on the LARUS
  * connection ($GPRMC, $GPGGA as a LARUS does) and uses it instead of the
  * FLARM. Without it XCSoar and sensord_fusion use the FLARM as before.
@@ -93,9 +93,9 @@ typedef struct {
 	int pvt_head;
 	float rate;                // Hz over the last second
 
-	bool good;                 // this message: good enough for the 10 Hz mode
+	bool good;                 // this message: good enough to use (Single- or Dual-GNSS)
 	double good_since, bad_since;
-	bool active;               // 10 Hz mode: XCSoar and the fusion use it
+	bool active;               // in use (Single-/Dual-GNSS): XCSoar and the fusion use it
 	bool changed;              // active changed in the last poll
 
 	unsigned long frames, bad_frames, naks;

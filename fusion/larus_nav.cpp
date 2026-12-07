@@ -239,7 +239,7 @@ bool larus_nav_seed_mag(const float bias_ut[3], float field_ut)
 	compass_calibrator_3D.set_current_parameters(c, false);
 	compass_calibrator_3D.start_learning();   // sectors collected for the old status
 	mag_source = LARUS_MAG_SEED;
-	fprintf(stderr, "Larus: magnetometer starts from the 1 Hz model (cockpit field %.1f %.1f %.1f uT)\n",
+	fprintf(stderr, "Larus: magnetometer starts from our model (cockpit field %.1f %.1f %.1f uT)\n",
 		bias_ut[0], bias_ut[1], bias_ut[2]);
 	return true;
 }
@@ -353,6 +353,7 @@ void larus_nav_output(t_larus_out *o)
 	o->circling = d.flight_mode == (float)CIRCLING;
 	o->airborne = navigator.is_airborne();
 	o->magnetic_disturbance = d.magnetic_disturbance;
+	o->air_density = d.air_density;
 	o->mag_source = mag_source;
 }
 

@@ -38,12 +38,14 @@ typedef struct {
 	char raw_log_dir[48];
 	char fusion_enabled;
 	char te_from_fusion;
-	int xcsoar_port;        // main $POV connection to XCSoar (OpenVario driver)
-	int larus_port;         // LARUS sentences to XCSoar (0 = off)
+	int xcsoar_port;        // classic sensord only (OpenVario driver), not used here
+	int larus_port;         // XCSoar device A, driver Larus: everything sensord_fusion sends
+	float glider_mass;      // kg without water ballast (0: ballast from XCSoar not used)
+	float ballast_max;      // kg water ballast at 100 %
 	int gnss_port;          // GNSS from XCSoar (NmeaOut device, 0 = off)
 	float gnss_latency;     // s, start value (adapted in flight)
 	char gnss_usb[48];      // own u-blox receiver: device, "auto" or "off"
-	char larus_nav;         // 10 Hz mode: Larus navigator for attitude, heading, wind, vario
+	char larus_nav;         // USB GNSS: Larus navigator for vario, attitude, heading, wind
 	char imu_autocal;       // IMU self calibration (imu_cal.h), default on
 	char imu_require_cal;   // attitude and wind to XCSoar only with a calibrated accelerometer
 	float vario_x_accel;

@@ -20,7 +20,7 @@
 /*
  * The navigator of the Larus flight sensor (larus/, unchanged sources of
  * larus-breeze/sw_algorithms_lib, Dr. Klaus Schaefer, GPL-3.0) for the
- * 10 Hz mode with an own GNSS receiver: AHRS with GNSS acceleration
+ * Single- or Dual-GNSS (own receiver on USB): AHRS with GNSS acceleration
  * (single antenna) or D-GNSS heading (two antennas), 3D magnetometer
  * calibration with the earth field model, GNSS/INS vario and wind.
  *
@@ -49,6 +49,7 @@ typedef struct {
 	bool circling;
 	bool airborne;
 	float magnetic_disturbance;     // Larus: > 0.1 bad
+	float air_density;              // kg/m^3, from GNSS altitude and pressure
 	int mag_source;                 // LARUS_MAG_...
 } t_larus_out;
 
@@ -92,7 +93,7 @@ bool larus_nav_10hz(const t_gnss_fix *f, float p_static_pa);
 void larus_nav_output(t_larus_out *o);
 
 // write the magnetometer calibration if it changed since the last save
-// (also called when the 10 Hz mode ends)
+// (also called when the USB GNSS is no longer used)
 void larus_nav_save(void);
 
 #ifdef __cplusplus

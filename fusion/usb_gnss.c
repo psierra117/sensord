@@ -28,7 +28,7 @@
 #include <termios.h>
 #include <unistd.h>
 
-// good enough for the 10 Hz mode
+// good enough to use (Single- or Dual-GNSS)
 #define GOOD_MIN_SV       6
 #define GOOD_MAX_SACC     0.5f    // m/s
 #define GOOD_MAX_HACC     10.0f   // m
@@ -595,7 +595,7 @@ void gnss_usb_describe(const t_gnss_usb *g, double now, char *s, int size)
 	      f->fix_type >= 3 && f->fix_ok ? "3D" : f->fix_type == 2 ? "2D" : "no";
 	n = snprintf(s, (size_t)size, "USB GNSS%s%s: %s fix, %d sats, %.0f Hz, %.2f m/s, %s",
 		     g->model[0] ? " " : "", g->model, fix, f->num_sv, g->rate, f->sacc,
-		     g->active ? "in use (10 Hz mode)" :
+		     g->active ? (g->relpos.valid ? "in use (Dual-GNSS)" : "in use (Single-GNSS)") :
 		     g->good ? "good, waiting 10 s" : "not good enough");
 	if (n > 0 && n < size && g->relpos.valid)
 		snprintf(s + n, (size_t)(size - n), ", 2 antennas %.1f deg", g->relpos.heading);

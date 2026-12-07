@@ -119,6 +119,7 @@ typedef struct {
 	float alpha;            // estimated angle of attack (rad), without the offset da
 	float acc_n;            // d acc_x / d alpha: inertial acceleration normal to the path (m/s^2)
 	float rho;              // air density (kg/m^3)
+	float t_air;            // outside air temperature (K) for rho, 0: standard lapse
 
 	// --- outputs ---
 	float te_vario;         // m/s (after output low pass)

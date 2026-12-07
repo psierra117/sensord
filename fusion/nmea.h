@@ -30,9 +30,13 @@ int Compose_Acceleration_POV(char *sentence, char type, const float acc[3]);
 int Compose_Gyro_POV(char *sentence, char type, const float gyro[3]);
 int Compose_PLARA(char *sentence, float roll, float pitch, int heading_valid, float heading);
 int Compose_PLARW(char *sentence, float direction, float speed_kmh);
-int Compose_PLARW_kind(char *sentence, float direction, float speed_kmh, char kind);
+int Compose_PLARV(char *sentence, int vario_valid, float vario, float average,
+		  float altitude, float tas_kmh, float g_load);
+int Compose_PLARB(char *sentence, float voltage, int temp_valid, float temp_c,
+		  int humidity_valid, float humidity);
+int Compose_PLARD(char *sentence, float density, char kind);
 int NMEA_verify(const char *line);
 int Parse_RMC(const char *line, float *vn, float *ve);
-int Parse_POV_C(const char *line, char *key, int key_size, float *value);
+int Parse_PLARS(const char *line, char *key, int key_size, float *value);
 
 #endif

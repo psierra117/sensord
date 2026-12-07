@@ -24,7 +24,7 @@
  * Start:
  * - on the ground: as the Larus firmware (attitude from acceleration and
  *   magnetometer, or the D-GNSS heading with roll and pitch 0)
- * - in flight (receiver plugged in, or the 10 Hz mode starts again): from
+ * - in flight (receiver plugged in, or the USB GNSS is in use again): from
  *   the attitude of our fusion once it is released, with the D-GNSS
  *   heading or the heading of our filter; else in steady straight flight
  *   as on the ground (the acceleration is gravity then); else it waits.
@@ -34,7 +34,7 @@
  * pitch agree with our fusion, for 5 s.
  * Supervision: a lasting difference of the vario (classic) or of roll or
  * pitch (our fusion) restarts Larus from our attitude; after
- * LG_MAX_TRIPS restarts it is off until the 10 Hz mode starts again.
+ * LG_MAX_TRIPS restarts it is off until the USB GNSS is in use again.
  * Hold back: released, a fast attitude difference (8 deg over 3 s) sends
  * our values at once until Larus agrees for 5 s again. With one antenna
  * Larus is not released without a magnetometer calibration.
@@ -64,7 +64,7 @@ enum { LG_WAIT, LG_START_GROUND, LG_START_OURS, LG_START_STRAIGHT };
 typedef struct {
 	bool running;
 	bool released;
-	bool off;               // until the 10 Hz mode starts again
+	bool off;               // until the USB GNSS is in use again
 	int trips;
 	int start_mode;         // LG_START_... of the last start
 	float vario_fast, vario_slow;
@@ -83,7 +83,7 @@ int lg_start_mode(const t_larus_guard *g, const t_lg_ours *o, bool dgnss);
 // Larus was started (or restarted) with this mode
 void lg_started(t_larus_guard *g, int mode);
 
-// 10 Hz mode ended
+// USB GNSS no longer in use
 void lg_stop(t_larus_guard *g);
 
 // every dt seconds with the classic vario: returns 1 if Larus was stopped

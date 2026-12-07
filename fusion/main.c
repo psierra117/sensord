@@ -83,14 +83,14 @@ static bool gnss_new = false;
 static float gnss_vn, gnss_ve;
 static unsigned long gnss_loops = ~0UL;   // loops since the last GNSS velocity
 static int fusion_status_timer = 0;       // loops since the status was written
-// own GNSS receiver (u-blox on USB): in its 10 Hz mode it replaces the FLARM
+// own GNSS receiver (u-blox on USB): while in use it replaces the FLARM
 // for XCSoar (position on the LARUS connection) and for the fusion
 #define GNSS_USB_AUTO "/dev/gnss-ublox"
 static t_gnss_usb usb_gnss;
 static double gnss_now;                   // monotonic s, this loop
 static double gnss_ignore_until;          // XCSoar NmeaOut still echoes our position
 
-/* 10 Hz mode: the Larus navigator (larus_nav.h) for attitude, heading, wind
+/* Single-/Dual-GNSS: the Larus navigator (larus_nav.h) for attitude, heading, wind
  * and the vario; our filters keep running beside it and take over when the
  * mode ends. Its vario is checked against the classic vario like ours. */
 static t_larus_guard larus_guard;         // start, release and supervision
@@ -105,12 +105,18 @@ static bool imu_f_have;
 static bool larus_in_use(void);
 static void larus_supervise(float te_classic, float dt);
 
-// settings from XCSoar ($POV,C on the main connection)
-static float xcs_overload = 1.0f;
+// settings from XCSoar ($PLARS,H on device A, Larus driver), < 0: not received
+static float xcs_mc = -1.0f, xcs_ballast = -1.0f, xcs_bugs = -1.0f, xcs_qnh = -1.0f;
+static float xcs_overload = 1.0f;   // mass with water / mass without
 static float aoa_coeff_config;
-static char back_rx[1024];
-static int back_len = 0;
 static void xcsoar_setting(const char *line, void *ctx);
+
+// outside air temperature and humidity (optional sensor): last reading,
+// used for 10 s
+#define OAT_KEEP_LOOPS 800
+static float oat_c, humidity;
+static unsigned oat_age = OAT_KEEP_LOOPS, humidity_age = OAT_KEEP_LOOPS;
+static int vario_stage(void);
 
 // SIGHUP: re-read the vario source (vario_fusion on|te) from the config file
 static volatile sig_atomic_t reload_requested = 0;
@@ -320,66 +326,100 @@ static void sigintHandler(int sig_num)
 }
 
 
-/**
-* @brief Command handler for NMEA messages
-* @param sock Network socket handler
-* @return
-*
-* Message handler called by main-loop to generate timing of NMEA messages
-* @date 17.04.2014 born
-*
-*/
-// $PLARW from a wind vector (m/s, the direction the air moves to)
-static void larus_wind_sentence(char *s, float wn, float we, char kind)
+/* pressure altitude (m) in the standard atmosphere */
+static float pressure_altitude(float p_pa)
+{
+	return 44330.77f * (1.0f - powf(p_pa / 101325.0f, 0.190263f));
+}
+
+/*
+ * Air density (kg/m^3): from the outside air temperature if a sensor is
+ * there, else measured by the Larus navigator (GNSS altitude against
+ * pressure), else estimated with the standard temperature lapse.
+ * kind: 'M' measured, 'E' estimated ($PLARD)
+ */
+static float air_density(char *kind)
+{
+	if (oat_age < OAT_KEEP_LOOPS) {
+		*kind = 'M';
+		return p_static / (287.05f * (oat_c + 273.15f));
+	}
+	if (larus_in_use() && larus_out.air_density > 0.3f && larus_out.air_density < 1.5f) {
+		*kind = 'M';
+		return larus_out.air_density;
+	}
+	*kind = 'E';
+	return p_static / (287.05f * (288.15f - 0.0065f * pressure_altitude(p_static)));
+}
+
+/*
+ * Vario stage XCSoar gets ("Vario Enhanced"), each the fallback of the one
+ * before:
+ *   1 GNSS/INS: own GNSS receiver (USB), IMU and pressures, Larus navigator
+ *   2 IMU and pressures: our fusion (with the FLARM GNSS it only gets
+ *     heading and wind, the vario is the same)
+ *   3 Classic: pressures only, as the classic sensord
+ * "Vario Classic" (vario_fusion on) always sends stage 3.
+ */
+static int vario_stage(void)
+{
+	if (!config.te_from_fusion)
+		return 3;
+	if (larus_in_use())
+		return 1;
+	if (fusion_active && fusion.kf_init && fusion.released)
+		return 2;
+	return 3;
+}
+
+/* $PLARW from a wind vector (m/s, the direction the air moves to) */
+static void larus_wind_sentence(char *s, float wn, float we)
 {
 	float dir = atan2f(-we, -wn) * 57.29578f;
 
 	if (dir < 0.0f)
 		dir += 360.0f;
-	Compose_PLARW_kind(s, dir, sqrtf(wn * wn + we * we) * 3.6f, kind);
+	Compose_PLARW(s, dir, sqrtf(wn * wn + we * we) * 3.6f);
 }
 
-static int NMEA_message_handler(int sock)
+/*
+ * Output to XCSoar device A (driver Larus), called every loop (80 Hz):
+ * vario, pressure altitude, TAS and load factor at 20 Hz ($PLARV),
+ * attitude and heading at 10 Hz ($PLARA), wind, voltage, temperature and
+ * density at 1 Hz ($PLARW, $PLARB, $PLARD). The position of the own GNSS
+ * receiver is sent where it arrives (usb_gnss_step). What is not known is
+ * left out, so XCSoar takes it from another device or does without.
+ */
+static void larus_output(void)
 {
-	// some local variables
-	float vario;
-	int sock_err = 0;
 	static int nmea_counter = 1;
-	int result;
-	char s[256];
+	static float vario_avg;
+	static float g_load = -1.0f;
+	char s[128];
 
+	// outside air temperature: the handler marks a new reading for one loop
 	if (temp_sensor.temp_valid) {
-		// Compose POV NMEA sentences
-		result=Compose_Temperature_POV(&s[0], temp_sensor.temperature);
-		// fprintf(stderr, "temp: %f\n",temp_sensor.temperature);
-		// // NMEA sentence valid ?? Otherwise print some error !!
-		if (result != 1) fprintf(stderr, "POV Temperature NMEA Result = %d\n",result);
-		// Send NMEA string via socket to XCSoar send complete sentence including terminating '\0'
-		if ((sock_err = write(sock, s, strlen(s))) < 0) fprintf(stderr, "send failed %s\n",s);
-	}
+		oat_c = temp_sensor.temperature;
+		oat_age = 0;
+	} else if (oat_age < OAT_KEEP_LOOPS)
+		oat_age++;
 	if (temp_sensor.humidity_valid) {
-		// Compose POV NMEA sentences
-		result=Compose_Humidity_POV(&s[0], temp_sensor.humidity);
-		// fprintf(stderr, "humid: %f\n",temp_sensor.humidity);
-		// NMEA sentence valid ?? Otherwise print some error !!
-		if (result != 1) fprintf(stderr, "POV Humidity NMEA Result = %d\n",result);
-		// Send NMEA string via socket to XCSoar send complete sentence including terminating '\0'
-		if ((sock_err = write(sock, s, strlen(s))) < 0) fprintf(stderr, "send failed %s\n",s);
-	}
+		humidity = temp_sensor.humidity;
+		humidity_age = 0;
+	} else if (humidity_age < OAT_KEEP_LOOPS)
+		humidity_age++;
+	fusion.t_air = oat_age < OAT_KEEP_LOOPS ? oat_c + 273.15f : 0.0f;
 
-	// settings from XCSoar on this connection
-	fd_read_lines(sock, back_rx, &back_len, sizeof(back_rx), xcsoar_setting, NULL);
-
-	// LARUS: attitude and heading at 10 Hz, wind at 1 Hz
 	if (larus_link.connected && fusion_active && fusion.kf_init && !imu_trusted() && !imu_trusted_warned) {
 		imu_trusted_warned = true;
-		fprintf(stderr, "LARUS output: accelerometer not calibrated, attitude and wind not sent "
+		fprintf(stderr, "Device A: accelerometer not calibrated, attitude and wind not sent "
 			"(lay the device on each of its six sides, or imu_require_cal off)\n");
 	}
+
 	// attitude and wind also wait for the release: after an alignment in
 	// flight the attitude may be off by several degrees at first
 	if (larus_link.connected && larus_in_use()) {
-		// 10 Hz mode: the Larus navigator, wind average and instant at 1 Hz
+		// own GNSS: the Larus navigator
 		if (nmea_counter % 8 == 0) {
 			Compose_PLARA(s, larus_out.roll * 57.29578f, larus_out.pitch * 57.29578f,
 				      larus_out.heading_dgnss || larus_out.mag_source != LARUS_MAG_NONE,
@@ -387,9 +427,7 @@ static int NMEA_message_handler(int sock)
 			link_send(&larus_link, s);
 		}
 		if (nmea_counter % 80 == 0 && larus_out.airborne) {
-			larus_wind_sentence(s, larus_out.wind_avg_n, larus_out.wind_avg_e, 'A');
-			link_send(&larus_link, s);
-			larus_wind_sentence(s, larus_out.wind_n, larus_out.wind_e, 'I');
+			larus_wind_sentence(s, larus_out.wind_avg_n, larus_out.wind_avg_e);
 			link_send(&larus_link, s);
 		}
 	} else if (larus_link.connected && fusion_active && fusion.kf_init && fusion.released && imu_trusted()) {
@@ -406,111 +444,54 @@ static int NMEA_message_handler(int sock)
 		}
 	}
 
-	if ((nmea_counter++)%4==0)
-	{
-		// Compute Vario
-		vario = ComputeVario(vkf.x_abs_, vkf.x_vel_);
+	if (nmea_counter % 80 == 0) {
+		char kind;
+		float rho = air_density(&kind);
 
-		// the fusion vario is checked against this one (every 4th loop)
+		if (voltage_sensor.present || oat_age < OAT_KEEP_LOOPS) {
+			Compose_PLARB(s, voltage_sensor.present ? voltage_sensor.voltage_converted : 0.0f,
+				      oat_age < OAT_KEEP_LOOPS, oat_c, humidity_age < OAT_KEEP_LOOPS, humidity);
+			link_send(&larus_link, s);
+		}
+		Compose_PLARD(s, rho, kind);
+		link_send(&larus_link, s);
+	}
+
+	if ((nmea_counter++) % 4 == 0) {
+		// classic vario: stage 3, and the reference the others are checked against
+		float vario = ComputeVario(vkf.x_abs_, vkf.x_vel_);
+		float average, tas = -1.0f, q = p_dynamic * 100.0f;
+		char kind;
+		int stage;
+
 		if (fusion_active && vf_supervise(&fusion, vario, 0.05f))
 			fusion_restart_why = "lasting difference to the classic vario";
 		larus_supervise(vario, 0.05f);
 
-		if (config.output_POV_P_Q == 1)
-		{
-			// Compose POV slow NMEA sentences
-			result = Compose_Pressure_POV_slow(&s[0], p_static/100, p_dynamic*100);
-			// NMEA sentence valid ?? Otherwise print some error !!
-			if (result != 1)
-			{
-				fprintf(stderr, "POV slow NMEA Result = %d\n",result);
-			}
-			// Send NMEA string via socket to XCSoar
-			if ((sock_err = write(sock, s, strlen(s))) < 0)
-			{
-			  fprintf(stderr, "send failed %s\n",s);
-				return sock_err;
-			}
-		}
+		stage = vario_stage();
+		if (stage == 1)
+			vario = larus_out.vario;
+		else if (stage == 2)
+			vario = fusion.te_vario;
+		// average over about 30 s (Larus: its own)
+		vario_avg += 0.05f / 30.0f * (vario - vario_avg);
+		average = stage == 1 ? larus_out.vario_average : vario_avg;
 
-		if (config.output_POV_E == 1)
-		{
-			// fusion result only when it is running (IMU and pressure data)
-			// and only after it agreed with the classic vario
-			if (config.te_from_fusion && larus_in_use())
-				vario = larus_out.vario;
-			else if (config.te_from_fusion && fusion_active && fusion.kf_init && fusion.released)
-				vario = fusion.te_vario;
-
-			if (tep_sensor.valid != 1)
-			{
-				vario = 99;
-			}
-			// Compose POV slow NMEA sentences
-			result = Compose_Pressure_POV_fast(&s[0], vario);
-			// NMEA sentence valid ?? Otherwise print some error !!
-			if (result != 1)
-			{
-				fprintf(stderr, "POV fast NMEA Result = %d\n",result);
-			}
-			// Send NMEA string via socket to XCSoar
-			if ((sock_err = write(sock, s, strlen(s))) < 0)
-			{
-				fprintf(stderr, "send failed\n");
-				return sock_err;
-			}
-		}
-
-		if (imu_sensor.present)
-		{
+		if (imu_sensor.present) {
 			float acc[3], gyro[3];
 
-			// always drain the accumulators, output only if the
-			// mounting orientation is known (body frame sentences)
-			if (mpu9150_take_mean(&imu_sensor, acc, gyro) > 0 &&
-			    config.output_POV_A_G == 1 && imu_sensor.aligned)
-			{
-				result = Compose_Acceleration_POV(&s[0], 'A', acc);
-				if (result != 1)
-					fprintf(stderr, "POV acceleration NMEA Result = %d\n",result);
-				if ((sock_err = write(sock, s, strlen(s))) < 0)
-				{
-					fprintf(stderr, "send failed %s\n",s);
-					return sock_err;
-				}
-
-				result = Compose_Gyro_POV(&s[0], 'G', gyro);
-				if (result != 1)
-					fprintf(stderr, "POV gyro NMEA Result = %d\n",result);
-				if ((sock_err = write(sock, s, strlen(s))) < 0)
-				{
-					fprintf(stderr, "send failed %s\n",s);
-					return sock_err;
-				}
-			}
+			// always drain the accumulators
+			if (mpu9150_take_mean(&imu_sensor, acc, gyro) > 0 && imu_sensor.aligned)
+				g_load = sqrtf(acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]) / 9.80665f;
+			else if (!imu_sensor.aligned)
+				g_load = -1.0f;
 		}
-
-		if (config.output_POV_V == 1 && voltage_sensor.present)
-		{
-
-			// Compose POV slow NMEA sentences
-			result = Compose_Voltage_POV(&s[0], voltage_sensor.voltage_converted);
-
-			// NMEA sentence valid ?? Otherwise print some error !!
-			if (result != 1)
-			{
-				fprintf(stderr, "POV voltage NMEA Result = %d\n",result);
-			}
-			// Send NMEA string via socket to XCSoar
-			if ((sock_err = write(sock, s, strlen(s))) < 0)
-			{
-			  fprintf(stderr, "send failed %s\n",s);
-				return sock_err;
-			}
-		}
+		if (dynamic_sensor.valid)
+			tas = q > 0.0f ? sqrtf(2.0f * q / air_density(&kind)) * 3.6f : 0.0f;
+		Compose_PLARV(s, tep_sensor.valid == 1, vario, average,
+			      pressure_altitude(p_static), tas, g_load);
+		link_send(&larus_link, s);
 	}
-
-	return(sock_err);
 }
 
 /**
@@ -546,7 +527,7 @@ static void gnss_line(const char *line, void *ctx)
 	float vn, ve;
 
 	(void)ctx;
-	/* in the 10 Hz mode XCSoar forwards our own position back (NmeaOut
+	/* while the USB GNSS is in use XCSoar forwards our own position back (NmeaOut
 	 * sends what every other device sends): only the FLARM counts, and
 	 * only when the USB receiver is not used */
 	if (usb_gnss.active || gnss_now < gnss_ignore_until)
@@ -561,32 +542,42 @@ static void gnss_line(const char *line, void *ctx)
 	}
 }
 
-static void discard_line(const char *line, void *ctx)
-{
-	(void)line;
-	(void)ctx;
-}
-
-/* settings XCSoar sends on the main connection (OpenVario driver) */
+/*
+ * Settings XCSoar sends to device A (Larus driver, $PLARS,H): at the start
+ * and when they change. The water ballast scales the angle of attack model
+ * (needs fusion_mass and fusion_ballast_max); MacCready, bugs and QNH are
+ * only shown in the status.
+ */
 static void xcsoar_setting(const char *line, void *ctx)
 {
 	char key[8];
 	float value;
 
 	(void)ctx;
-	if (!Parse_POV_C(line, key, sizeof(key), &value))
+	if (!Parse_PLARS(line, key, sizeof(key), &value))
 		return;
-	if (strcmp(key, "WL") == 0 && value > 0.5f && value < 3.0f) {
-		// ballast overload: the angle of attack scales with the mass
-		if (fabsf(value - xcs_overload) > 0.001f)
-			fprintf(stderr, "XCSoar: ballast overload %.3f\n", value);
-		xcs_overload = value;
+	if (strcmp(key, "MC") == 0)
+		xcs_mc = value;
+	else if (strcmp(key, "BUGS") == 0)
+		xcs_bugs = value;
+	else if (strcmp(key, "QNH") == 0)
+		xcs_qnh = value;
+	else if (strcmp(key, "BAL") == 0 && value >= 0.0f && value <= 1.0f) {
+		float overload = 1.0f;
+
+		if (config.glider_mass > 0.0f)
+			overload = 1.0f + value * config.ballast_max / config.glider_mass;
+		if (fabsf(value - xcs_ballast) > 0.001f)
+			fprintf(stderr, "XCSoar: water ballast %.0f %%, overload %.3f%s\n", value * 100.0f,
+				overload, config.glider_mass > 0.0f ? "" : " (fusion_mass not set)");
+		xcs_ballast = value;
+		xcs_overload = overload;
 		fusion.aoa_coeff = aoa_coeff_config * xcs_overload;
 	}
 }
 
 /*
- * Own GNSS receiver: in the 10 Hz mode its position goes to XCSoar as a
+ * Own GNSS receiver: while the USB GNSS is in use its position goes to XCSoar as a
  * LARUS sends it ($GPRMC, $GPGGA on the LARUS connection, which comes
  * before the FLARM in the XCSoar device list), and the fusion uses it.
  * Leaving the mode sends "no fix" once, so XCSoar takes the FLARM at once
@@ -605,7 +596,7 @@ static void larus_ours(t_lg_ours *o)
 	o->heading = heading_wind.heading;
 }
 
-// the 10 Hz mode ended
+// the USB GNSS no longer in use
 static void larus_stop(void)
 {
 	bool was = larus_guard.running;
@@ -615,7 +606,7 @@ static void larus_stop(void)
 	if (!was)
 		return;
 	larus_nav_save();
-	fprintf(stderr, "Larus navigator: stopped (10 Hz mode ended), our filters take over\n");
+	fprintf(stderr, "Larus navigator: stopped (USB GNSS no longer in use), our filters take over\n");
 }
 
 // receiver data of this message for Larus: the D-GNSS heading only if fresh
@@ -661,8 +652,8 @@ static void larus_gnss(void)
 
 /* larus_guard.h: Larus is used only after its vario agreed with the
  * classic vario and its attitude with our fusion for 5 s; a lasting
- * difference restarts it, after 3 times it is off until the 10 Hz mode
- * starts again (our filters take over) */
+ * difference restarts it, after 3 times it is off until the USB GNSS is
+ * in use again (our filters take over) */
 static void larus_supervise(float te_classic, float dt)
 {
 	t_lg_ours o;
@@ -677,7 +668,7 @@ static void larus_supervise(float te_classic, float dt)
 		fprintf(stderr, "Larus navigator: %s, restarted (%d of %d)\n", larus_guard.why,
 			larus_guard.trips, LG_MAX_TRIPS);
 	else if (rc == 2)
-		fprintf(stderr, "Larus navigator: %s, off until the 10 Hz mode starts again\n",
+		fprintf(stderr, "Larus navigator: %s, off until the USB GNSS is in use again\n",
 			larus_guard.why);
 }
 
@@ -783,9 +774,9 @@ static void heading_wind_step(void)
 	link_poll(&gnss_link);
 	link_read_lines(&gnss_link, gnss_line, NULL);
 
-	// XCSoar sends settings ($PLARS) to the LARUS device: not used
+	// device A: XCSoar sends its settings ($PLARS,H)
 	link_poll(&larus_link);
-	link_read_lines(&larus_link, discard_line, NULL);
+	link_read_lines(&larus_link, xcsoar_setting, NULL);
 }
 
 /*
@@ -882,19 +873,28 @@ static void fusion_status_step(void)
 		return;
 	fusion_status_timer = 0;
 
-	vario_sent = config.te_from_fusion &&
-		     (larus_in_use() || (fusion_active && fusion.kf_init && fusion.released));
+	vario_sent = vario_stage() < 3;
 	attitude_sent = larus_link.connected && (larus_in_use() ||
 			(fusion_active && fusion.kf_init && fusion.released && imu_trusted()));
 
 	f = fopen(FUSION_STATUS ".tmp", "w");
 	if (f == NULL)
 		return;
+	// device A and the GNSS source
+	fprintf(f, "XCSoar device A (Larus, port %d): %s\n", config.larus_port,
+		larus_link.connected ? "connected" : "not connected");
+	if (usb_gnss.active)
+		fprintf(f, "GNSS source: %s\n", usb_gnss.relpos.valid ? "Dual-GNSS (USB)" : "Single-GNSS (USB)");
+	else if (config.gnss_port > 0 && gnss_link.connected && gnss_loops < 400)
+		fprintf(f, "GNSS source: FLARM-GNSS (via XCSoar port %d)\n", config.gnss_port);
+	else
+		fprintf(f, "GNSS source: none\n");
 	// vario: what is selected and what XCSoar gets
 	if (!config.te_from_fusion)
-		fprintf(f, "Vario: Classic\n");
+		fprintf(f, "Vario: Classic (selected)\n");
 	else if (vario_sent)
-		fprintf(f, "Vario: Enhanced%s\n", larus_in_use() ? " (Larus GNSS/INS)" : "");
+		fprintf(f, "Vario: Enhanced, stage %s\n", vario_stage() == 1 ?
+			"1 GNSS/INS (Larus)" : "2 IMU/pressure");
 	else {
 		if (!imu_sensor.present || imu_idle_loops >= 40)
 			why = "IMU without data";
@@ -906,7 +906,7 @@ static void fusion_status_step(void)
 			why = "waiting for steady flight";
 		else
 			why = "checking against classic";
-		fprintf(f, "Vario: Enhanced selected, Classic sent (%s)\n", why);
+		fprintf(f, "Vario: Enhanced, stage 3 Classic (%s)\n", why);
 	}
 	// IMU and its calibration
 	if (!imu_sensor.present || imu_idle_loops >= 40)
@@ -916,23 +916,29 @@ static void fusion_status_step(void)
 	fprintf(f, "Accelerometer: %s\n", imu_cal.acc_valid ? "calibrated (6 sides)" : "not calibrated");
 	fprintf(f, "Mounting: %s\n", !imu_cal.mount_valid ? "not measured" :
 		imu_cal.mount_ground ? "ground measurement" : "learned in flight");
+	// settings from XCSoar ($PLARS)
+	if (xcs_ballast >= 0.0f || xcs_mc >= 0.0f)
+		fprintf(f, "XCSoar: MC %.1f, ballast %.0f %%, bugs %.0f %%, QNH %.1f\n", xcs_mc,
+			xcs_ballast * 100.0f, xcs_bugs, xcs_qnh);
+	if (oat_age < OAT_KEEP_LOOPS)
+		fprintf(f, "Outside air: %.1f C\n", oat_c);
 	// attitude, heading, wind (LARUS output)
 	if (attitude_sent)
 		fprintf(f, "Attitude: sent%s\n", larus_in_use() ? " (Larus)" : "");
 	else
 		fprintf(f, "Attitude: not sent (%s)\n",
-			!larus_link.connected ? "port 8880 not connected" :
+			!larus_link.connected ? "device A not connected" :
 			!imu_trusted() ? "accelerometer not calibrated" :
 			!(fusion_active && fusion.kf_init) ? "waiting for steady flight" :
 			"checking against classic");
-	// 10 Hz mode: Larus navigator
+	// Single-/Dual-GNSS: Larus navigator
 	if (usb_gnss.active || larus_guard.running) {
 		const char *mag[] = { "not calibrated yet (circle both ways)", "from our model",
 				      "stored calibration", "calibrated in this flight" };
 		if (!config.larus_nav)
 			fprintf(f, "Larus: off (larus_nav)\n");
 		else if (larus_guard.off)
-			fprintf(f, "Larus: off, differed 3 times (until the 10 Hz mode restarts)\n");
+			fprintf(f, "Larus: off, differed 3 times (until the USB GNSS is in use again)\n");
 		else if (!larus_guard.running && larus_wait_logged)
 			fprintf(f, "Larus: waiting for straight flight or the release of our fusion\n");
 		else if (!larus_guard.running)
@@ -956,18 +962,17 @@ static void fusion_status_step(void)
 			!heading_wind.heading_valid ? "not yet (needs GPS and airspeed)" :
 			heading_wind.mag_state == HW_MAG_ON ? "GPS + IMU + magnetometer" : "GPS + IMU");
 	if (larus_in_use())
-		fprintf(f, "Wind: %s\n", larus_out.airborne ? "Larus, average and instant" : "not sent (on ground)");
+		fprintf(f, "Wind: %s\n", larus_out.airborne ? "Larus (average)" : "not sent (on ground)");
 	else
 		fprintf(f, "Wind: %s\n", attitude_sent && heading_wind.wind_valid ? "sent" : "not sent");
-	// GPS: own receiver in the 10 Hz mode, else the FLARM RMC XCSoar forwards
+	// GPS: own receiver while the USB GNSS is in use, else the FLARM RMC XCSoar forwards
 	if (usb_gnss.device[0]) {
 		char d[128];
 		gnss_usb_describe(&usb_gnss, gnss_now, d, sizeof(d));
 		fprintf(f, "%s\n", d);
 	}
 	if (usb_gnss.active)
-		fprintf(f, "GPS: USB receiver at 10 Hz, to XCSoar on port %d%s\n", config.larus_port,
-			larus_link.connected ? "" : " (not connected)");
+		fprintf(f, "GPS: own receiver to XCSoar on device A\n");
 	else if (config.gnss_port <= 0)
 		fprintf(f, "GPS: off (gnss_input)\n");
 	else if (!gnss_link.connected)
@@ -1495,26 +1500,27 @@ static void temperature_measurement_handler(void)
 	}
 }
 
-static void handle_connection(int sock)
+/*
+ * Main loop. It does not depend on a connection to XCSoar (the classic
+ * sensord measures only while XCSoar is connected on port 4353): device A
+ * is connected and reconnected in the loop (heading_wind_step).
+ */
+static void measurement_loop(void)
 {
-	int sock_err = 0;
 	int j = 0;
 
 	tep_sensor.D2f=tep_sensor.D2;
 	static_sensor.D2f=static_sensor.D2;
 
-	// main data acquisition loop
-	while(sock_err >= 0)
+	while (1)
 	{
 		if (tj)
 			if ((++j)%1023==100) sensor_wait(250e3);
 		pressure_measurement_handler();
 		temperature_measurement_handler();
-		sock_err = NMEA_message_handler(sock);
+		larus_output();
 		if (reload_requested)
 			reload_vario_source();
-		//debug_print("Sock_err: %d\n",sock_err);
-
 	}
 }
 
@@ -1565,6 +1571,7 @@ int main (int argc, char **argv) {
 	config.timing_off        = 12;
 	config.output_POV_E      = config.output_POV_P_Q = config.output_POV_T = config.output_POV_H = 0;
 	config.xcsoar_port = 4353;
+	config.larus_port = 8880;
 	strcpy(config.gnss_usb, "auto");
 	config.larus_nav = 1;
 	config.imu_autocal = 1;
@@ -1593,7 +1600,11 @@ int main (int argc, char **argv) {
 	if (config.gnss_latency > 0.0f)
 		heading_wind.gnss_latency = config.gnss_latency;
 	heading_wind.use_mag = imu_sensor.mag_enabled;
-	link_init(&larus_link, "LARUS output", config.larus_port);
+	if (config.larus_port <= 0) {
+		fprintf(stderr, "larus_output 0: device A is the only output, using port 8880\n");
+		config.larus_port = 8880;
+	}
+	link_init(&larus_link, "Device A (Larus)", config.larus_port);
 	link_init(&gnss_link, "GNSS input", config.gnss_port);
 	gnss_usb_init(&usb_gnss, strcmp(config.gnss_usb, "off") == 0 ? "" :
 		      strcmp(config.gnss_usb, "auto") == 0 ? GNSS_USB_AUTO : config.gnss_usb);
@@ -2041,38 +2052,9 @@ int main (int argc, char **argv) {
 
 	open_raw_log();
 
-	if (g_inetd) {
-		handle_connection(STDIN_FILENO);
-		return EXIT_SUCCESS;
-	}
-
-	while(1)
-	{
-		// socket communication
-		int sock;
-		struct sockaddr_in server;
-
-		// Open Socket for TCP/IP communication
-		sock = socket(AF_INET, SOCK_STREAM, 0);
-		if (sock == -1) fprintf(stderr, "could not create socket\n");
-		server.sin_addr.s_addr = inet_addr("127.0.0.1");
-		server.sin_family = AF_INET;
-		server.sin_port = htons(config.xcsoar_port);
-
-		// try to connect to XCSoar
-		while (connect(sock, (struct sockaddr *)&server, sizeof(server)) < 0)
-		{
-			fprintf(stderr, "failed to connect, trying again\n");
-			fflush(stdout);
-			sleep(1);
-		}
-
-		// socket connected
-		handle_connection(sock);
-
-		// connection dropped
-		close(sock);
-	}
+	if (g_inetd)
+		fprintf(stderr, "inetd mode is not supported by sensord_fusion, ignored\n");
+	measurement_loop();
 	return 0;
 }
 

@@ -603,8 +603,9 @@ void vf_update_static(t_vario_fusion *vf, float p_static)
 	if (p_static < 10000.0f || p_static > 120000.0f)
 		return;
 
-	// density from the static pressure, standard temperature lapse
-	t = 288.15 - 0.0065 * h;
+	// density from the static pressure and the outside air temperature,
+	// standard temperature lapse without a temperature sensor
+	t = vf->t_air > 200.0f ? vf->t_air : 288.15 - 0.0065 * h;
 	vf->rho = p_static / (287.05 * t);
 
 	if (!vf->kf_init) {

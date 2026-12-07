@@ -390,19 +390,68 @@ int Compose_PLARA(char *sentence, float roll, float pitch, int heading_valid, fl
 
 /**
 * @brief LARUS wind sentence $PLARW, average wind: direction it comes from
-* (deg) and speed (km/h)
+* (deg) and speed (km/h). XCSoar 7.46 uses only the average ('A'), not the
+* instant wind ('I'), so only 'A' is sent.
 */
 int Compose_PLARW(char *sentence, float direction, float speed_kmh)
 {
-	return Compose_PLARW_kind(sentence, direction, speed_kmh, 'A');
+	int length = sprintf(sentence, "$PLARW,%.0f,%.1f,A,A", direction, speed_kmh);
+
+	sprintf(sentence + length, "*%02X\r\n", NMEA_checksum(sentence));
+	return 1;
 }
 
 /**
-* @brief $PLARW with the kind of wind: 'A' average, 'I' instantaneous
+* @brief LARUS vario sentence $PLARV: TE vario and its average (m/s),
+* pressure altitude (m, standard atmosphere), true airspeed (km/h) and load
+* factor (g). An empty vario field (vario_valid 0) leaves XCSoar without a
+* vario from this device; tas_kmh < 0 and g_load < 0 leave those empty.
 */
-int Compose_PLARW_kind(char *sentence, float direction, float speed_kmh, char kind)
+int Compose_PLARV(char *sentence, int vario_valid, float vario, float average,
+		  float altitude, float tas_kmh, float g_load)
 {
-	int length = sprintf(sentence, "$PLARW,%.0f,%.1f,%c,A", direction, speed_kmh, kind);
+	int length = sprintf(sentence, "$PLARV,");
+
+	if (vario_valid)
+		length += sprintf(sentence + length, "%.2f,%.2f,", vario, average);
+	else
+		length += sprintf(sentence + length, ",,");
+	length += sprintf(sentence + length, "%.1f,", altitude);
+	if (tas_kmh >= 0.0f)
+		length += sprintf(sentence + length, "%.1f,", tas_kmh);
+	else
+		length += sprintf(sentence + length, ",");
+	if (g_load >= 0.0f)
+		length += sprintf(sentence + length, "%.2f", g_load);
+	sprintf(sentence + length, "*%02X\r\n", NMEA_checksum(sentence));
+	return 1;
+}
+
+/**
+* @brief LARUS sentence $PLARB: supply voltage (V), outside temperature
+* (deg C) and relative humidity (%), both optional
+*/
+int Compose_PLARB(char *sentence, float voltage, int temp_valid, float temp_c,
+		  int humidity_valid, float humidity)
+{
+	int length = sprintf(sentence, "$PLARB,%.2f", voltage);
+
+	if (temp_valid) {
+		length += sprintf(sentence + length, ",%.1f", temp_c);
+		if (humidity_valid)
+			length += sprintf(sentence + length, ",%.1f", humidity);
+	}
+	sprintf(sentence + length, "*%02X\r\n", NMEA_checksum(sentence));
+	return 1;
+}
+
+/**
+* @brief LARUS sentence $PLARD: air density (kg/m^3, sent as g/m^3),
+* kind 'M' measured or 'E' estimated
+*/
+int Compose_PLARD(char *sentence, float density, char kind)
+{
+	int length = sprintf(sentence, "$PLARD,%.2f,%c", density * 1000.0f, kind);
 
 	sprintf(sentence + length, "*%02X\r\n", NMEA_checksum(sentence));
 	return 1;
@@ -475,16 +524,15 @@ int Parse_RMC(const char *line, float *vn, float *ve)
 }
 
 /**
-* @brief Settings from XCSoar on the OpenVario driver: $POV,C,<key>,<value>
-* (MC MacCready, WL ballast overload = total mass / polar reference mass,
-* BU bugs)
+* @brief Settings from the host (XCSoar, Larus driver): $PLARS,H,<key>,<value>
+* (MC MacCready m/s, BAL water ballast fraction 0..1, BUGS bugs %, QNH hPa)
 * @return 1 if parsed
 */
-int Parse_POV_C(const char *line, char *key, int key_size, float *value)
+int Parse_PLARS(const char *line, char *key, int key_size, float *value)
 {
 	char v[24];
 
-	if (strncmp(line, "$POV,C,", 7) != 0 || !NMEA_verify(line))
+	if (strncmp(line, "$PLARS,H,", 9) != 0 || !NMEA_verify(line))
 		return 0;
 	if (!nmea_field(line, 2, key, key_size) || !nmea_field(line, 3, v, sizeof(v)) || v[0] == '\0')
 		return 0;
