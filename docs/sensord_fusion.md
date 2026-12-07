@@ -138,6 +138,8 @@ Dazu gehören:
   IMU-Kalibrierung.
 - `/usr/bin/sensord-fusion-xcsoar status|toggle` und zwei Lua-Skripte in
   `/usr/share/sensord-fusion` für das Schnellmenü (6.2).
+- die udev-Regel `/etc/udev/rules.d/99-sensord-gnss.rules` für einen
+  u-blox-Empfänger am USB (5.4).
 - die XCSoar-Menüdatei `Fusion.xci` mit den Einträgen Vario Classic/Enh.
   und Fusion Status (6.2).
   Das OpenVario-Menü kopiert sie beim nächsten Start nach
@@ -204,6 +206,54 @@ Unter *Konfiguration → System → Language, Input → Events* wählt man
 **`Fusion.xci`**. Das Feld erscheint nur im Experten-Modus. Mit
 `openvario.xci` hat man wieder das Original-Menü.
 
+### 5.4 Eigenes GPS über USB (optional)
+
+Ein u-blox-Empfänger am USB des OpenVario ersetzt das GPS des FLARM,
+solange er gut genug ist (**10-Hz-Modus**):
+
+| Bedingung | Wert |
+|---|---|
+| Fix | 3D, gnssFixOK |
+| Satelliten | mindestens 6 |
+| Genauigkeit | Geschwindigkeit ≤ 0,5 m/s, Position ≤ 10 m |
+| Rate | mindestens 8 Hz |
+| Dauer | 10 s ununterbrochen gut |
+
+- Im 10-Hz-Modus sendet sensord_fusion die Position wie ein Larus als
+  `$GPRMC` und `$GPGGA` (10 Hz) über die Larus-Verbindung (Gerät B, Port
+  8880). XCSoar nimmt die Position vom ersten Gerät der Liste, das eine
+  gültige hat; B steht vor dem FLARM (C). Das FLARM bleibt eingetragen und
+  ist der Rückfall.
+- Wird der Empfänger 1 s lang schlecht, liefert 0,5 s nichts oder wird
+  abgezogen, sendet sensord_fusion einmal „kein Fix“. XCSoar nimmt dann
+  sofort wieder das FLARM, und sensord_fusion auch.
+- Ohne guten USB-Empfänger nutzen XCSoar und sensord_fusion das GPS des
+  FLARM wie bisher.
+- XCSoars „NMEA output“ (Gerät D) schickt im 10-Hz-Modus auch unsere eigene
+  Position an sensord_fusion zurück. sensord_fusion verwirft deshalb Port
+  8881, solange der USB-Empfänger genutzt wird, und noch 3 s danach.
+
+**Empfänger:** u-blox ab Generation 7 (NAV-PVT), z. B. VK-162 (u-blox 7),
+M10, ZED-F9P. sensord_fusion stellt den Empfänger bei jedem Anstecken ein,
+nur im RAM, nie in seinem Flash: 10 Hz, NAV-PVT, Dynamikmodell „Airborne
+< 4 g“, NMEA aus. Ein Empfänger mit eigenem USB (Hersteller-ID 1546)
+erscheint über eine udev-Regel als `/dev/gnss-ublox` und wird ohne
+Einstellung gefunden (`gnss_usb auto`). Hinter einem USB-UART-Adapter
+(CH340, CP2102) das Gerät in `sensord.conf` angeben, z. B.
+`gnss_usb /dev/ttyUSB0`; sensord_fusion sucht dann die Baudrate (115200,
+38400, 9600) und stellt den Empfänger auf 115200. Achtung: nicht das
+Gerät des FLARM-Kabels eintragen.
+
+**Zwei Antennen (2× ZED-F9P, Moving Base):** Sendet der Empfänger
+NAV-RELPOSNED, zeigt der Status den Kurs aus beiden Antennen an. Die
+Empfänger müssen dafür vorher eingerichtet sein (wie bei Larus).
+
+**Stand der Algorithmen:** Bisher nutzt die Fusion vom USB-Empfänger nur
+die Geschwindigkeit, einmal pro Sekunde, wie vom FLARM; der Kurs-/Windfilter
+ist auf 1 Hz abgestimmt. Die Larus-Verfahren für den 10-Hz-Modus (Lage mit
+GNSS-Beschleunigung, 3D-Magnetometer-Modell, Kurs aus zwei Antennen) sind
+der nächste Schritt.
+
 ## 6. Bedienung
 
 ### 6.1 Welcher sensord läuft (nur am Boden)
@@ -223,8 +273,10 @@ Umgeschaltet wird nur unter *Konfiguration → Setup → System Tools*:
 
 ### 6.2 Schnellmenü: Vario Classic/Enhanced und Fusion Status (auch im Flug)
 
-Mit `Fusion.xci` hat das Schnellmenü (das Menü der Knüppel-Fernbedienung,
-mit den Cursortasten bedienbar) am Ende zwei Einträge:
+Mit `Fusion.xci` hat das Schnellmenü, das **F1** öffnet (auch die Taste F1
+des Knüppels), am Ende zwei eigene Einträge. Man wählt sie mit den
+Cursortasten und Enter, wie die übrigen Einträge dort; im Vario-Untermenü
+liegt nichts von sensord_fusion.
 
 | Eintrag | Wirkung |
 |---|---|
@@ -257,7 +309,8 @@ Das Fenster schließt man mit Enter (OK).
 | `Attitude` | gesendet · nicht gesendet (Port 8880 nicht verbunden, nicht kalibriert, wartet …) |
 | `Heading` | GPS + IMU (+ Magnetometer) · noch nicht (braucht GPS und Fahrt) |
 | `Wind` | gesendet · nicht gesendet |
-| `GPS` | RMC über XCSoar-Port 8881 mit Alter in s · Port nicht verbunden · noch kein RMC |
+| `USB GNSS` | Empfänger, Fix, Satelliten, Rate, Geschwindigkeitsgenauigkeit; „in use (10 Hz mode)“ · „good, waiting 10 s“ · „not good enough“ · nicht angeschlossen (nur mit `gnss_usb`) |
+| `GPS` | USB-Empfänger mit 10 Hz an XCSoar (Port 8880) · FLARM-RMC über XCSoar-Port 8881 mit Alter in s · Port nicht verbunden · noch kein RMC |
 
 sensord_fusion schreibt diese Zusammenfassung jede Sekunde nach
 `/run/sensord-fusion-status`. Auf der Shell zeigt sie
@@ -490,6 +543,7 @@ Schlüssel:
 | `xcsoar_port` | 4353 | Hauptverbindung zu XCSoar |
 | `larus_output [port]` | 8880 | Lage, Kurs und Wind im Larus-Format |
 | `gnss_input [port]` | 8881 | GPS-Daten von XCSoar |
+| `gnss_usb auto\|off\|<gerät>` | `auto` | eigener u-blox-Empfänger (5.4); `auto` = `/dev/gnss-ublox` |
 | `imu_mag on\|off` | on | Magnetometer verwenden |
 | `imu_autocal on\|off` | on | Selbstkalibrierung ohne Befehl (sechs Seiten, Einbaulage im Flug); die Befehle aus 7.1/7.2 gehen immer |
 | `imu_require_cal on\|off` | on | Lage und Wind erst nach der Kalibrierung des Beschleunigungssensors senden |

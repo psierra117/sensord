@@ -1,0 +1,5 @@
+# u-blox GNSS receivers with their own USB (vendor 1546, e.g. VK-162,
+# ZED-F9P boards) appear as /dev/gnss-ublox for sensord_fusion
+# (sensord.conf: gnss_usb auto). Receivers behind a USB-UART adapter are
+# not matched here: name the device in sensord.conf instead.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1546", SYMLINK+="gnss-ublox"

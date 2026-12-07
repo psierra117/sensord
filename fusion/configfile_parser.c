@@ -162,6 +162,12 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 					if (strcmp(tmp,"gnss_latency") == 0)
 						sscanf(line, "%19s %f", tmp, &config->gnss_latency);
 
+					// own GNSS receiver (u-blox, USB): used at 10 Hz
+					// instead of the FLARM while its fix is good
+					// format: gnss_usb auto|off|[device]
+					if (strcmp(tmp,"gnss_usb") == 0)
+						sscanf(line, "%19s %47s", tmp, config->gnss_usb);
+
 					// IMU self calibration after Larus (default on)
 					// format: imu_autocal [on|off]
 					if (strcmp(tmp,"imu_autocal") == 0)

@@ -31,6 +31,7 @@
 #include "imu_cal.h"
 #include "imu_eeprom.h"
 #include "xcsoar_link.h"
+#include "usb_gnss.h"
 #include "configfile_parser.h"
 #include "vario.h"
 #include "AirDensity.h"
@@ -80,6 +81,12 @@ static bool gnss_new = false;
 static float gnss_vn, gnss_ve;
 static unsigned long gnss_loops = ~0UL;   // loops since the last GNSS velocity
 static int fusion_status_timer = 0;       // loops since the status was written
+// own GNSS receiver (u-blox on USB): in its 10 Hz mode it replaces the FLARM
+// for XCSoar (position on the LARUS connection) and for the fusion
+#define GNSS_USB_AUTO "/dev/gnss-ublox"
+static t_gnss_usb usb_gnss;
+static double gnss_now;                   // monotonic s, this loop
+static double gnss_ignore_until;          // XCSoar NmeaOut still echoes our position
 
 // settings from XCSoar ($POV,C on the main connection)
 static float xcs_overload = 1.0f;
@@ -495,6 +502,11 @@ static void gnss_line(const char *line, void *ctx)
 	float vn, ve;
 
 	(void)ctx;
+	/* in the 10 Hz mode XCSoar forwards our own position back (NmeaOut
+	 * sends what every other device sends): only the FLARM counts, and
+	 * only when the USB receiver is not used */
+	if (usb_gnss.active || gnss_now < gnss_ignore_until)
+		return;
 	if (Parse_RMC(line, &vn, &ve)) {
 		gnss_vn = vn;
 		gnss_ve = ve;
@@ -530,6 +542,54 @@ static void xcsoar_setting(const char *line, void *ctx)
 }
 
 /*
+ * Own GNSS receiver: in the 10 Hz mode its position goes to XCSoar as a
+ * LARUS sends it ($GPRMC, $GPGGA on the LARUS connection, which comes
+ * before the FLARM in the XCSoar device list), and the fusion uses it.
+ * Leaving the mode sends "no fix" once, so XCSoar takes the FLARM at once
+ * instead of keeping the last position for 10 s.
+ */
+static void usb_gnss_step(void)
+{
+	char s[128];
+
+	gnss_usb_poll(&usb_gnss, gnss_now);
+	if (usb_gnss.changed && !usb_gnss.active) {
+		gnss_compose_rmc(s, &usb_gnss.fix, false);
+		link_send(&larus_link, s);
+		gnss_compose_gga(s, &usb_gnss.fix, false);
+		link_send(&larus_link, s);
+		gnss_ignore_until = gnss_now + 3.0;
+	}
+	if (!usb_gnss.fix_new)
+		return;
+	usb_gnss.fix_new = false;
+	if (!usb_gnss.active)
+		return;
+	gnss_compose_rmc(s, &usb_gnss.fix, true);
+	link_send(&larus_link, s);
+	gnss_compose_gga(s, &usb_gnss.fix, true);
+	link_send(&larus_link, s);
+
+	/* heading and wind: the filter is tuned to 1 Hz, so it gets one
+	 * velocity per second as from the FLARM (the 10 Hz algorithms after
+	 * Larus are the next step) */
+	{
+		static int last_sec = -1;
+		int sec = (int)usb_gnss.fix.sec;
+
+		if (sec != last_sec) {
+			last_sec = sec;
+			gnss_vn = usb_gnss.fix.vn;
+			gnss_ve = usb_gnss.fix.ve;
+			gnss_new = true;
+			gnss_loops = 0;
+			if (fusion_active && fusion.kf_init)
+				hw_update_gnss(&heading_wind, gnss_vn, gnss_ve);
+		}
+	}
+}
+
+/*
  * Once per loop: magnetometer, GNSS and LARUS connections (non-blocking)
  */
 static void heading_wind_step(void)
@@ -543,6 +603,12 @@ static void heading_wind_step(void)
 	imu_cal_save_if_new();
 
 	gnss_new = false;
+	{
+		struct timespec ts;
+		clock_gettime(CLOCK_MONOTONIC, &ts);
+		gnss_now = ts.tv_sec + ts.tv_nsec * 1e-9;
+	}
+	usb_gnss_step();
 	link_poll(&gnss_link);
 	link_read_lines(&gnss_link, gnss_line, NULL);
 
@@ -691,15 +757,23 @@ static void fusion_status_step(void)
 		!heading_wind.heading_valid ? "not yet (needs GPS and airspeed)" :
 		heading_wind.mag_state == HW_MAG_ON ? "GPS + IMU + magnetometer" : "GPS + IMU");
 	fprintf(f, "Wind: %s\n", attitude_sent && heading_wind.wind_valid ? "sent" : "not sent");
-	// GPS: only the velocity of the RMC sentences XCSoar forwards
-	if (config.gnss_port <= 0)
+	// GPS: own receiver in the 10 Hz mode, else the FLARM RMC XCSoar forwards
+	if (usb_gnss.device[0]) {
+		char d[128];
+		gnss_usb_describe(&usb_gnss, gnss_now, d, sizeof(d));
+		fprintf(f, "%s\n", d);
+	}
+	if (usb_gnss.active)
+		fprintf(f, "GPS: USB receiver at 10 Hz, to XCSoar on port %d%s\n", config.larus_port,
+			larus_link.connected ? "" : " (not connected)");
+	else if (config.gnss_port <= 0)
 		fprintf(f, "GPS: off (gnss_input)\n");
 	else if (!gnss_link.connected)
 		fprintf(f, "GPS: port %d not connected (XCSoar NMEA output)\n", config.gnss_port);
 	else if (gnss_loops == ~0UL)
 		fprintf(f, "GPS: port %d connected, no RMC yet\n", config.gnss_port);
 	else
-		fprintf(f, "GPS: RMC via XCSoar port %d, %.0f s ago\n", config.gnss_port,
+		fprintf(f, "GPS: FLARM RMC via XCSoar port %d, %.0f s ago\n", config.gnss_port,
 			gnss_loops / 80.0);
 	fclose(f);
 	rename(FUSION_STATUS ".tmp", FUSION_STATUS);
@@ -1288,6 +1362,7 @@ int main (int argc, char **argv) {
 	config.timing_off        = 12;
 	config.output_POV_E      = config.output_POV_P_Q = config.output_POV_T = config.output_POV_H = 0;
 	config.xcsoar_port = 4353;
+	strcpy(config.gnss_usb, "auto");
 	config.imu_autocal = 1;
 	config.imu_require_cal = 1;
 
@@ -1316,6 +1391,8 @@ int main (int argc, char **argv) {
 	heading_wind.use_mag = imu_sensor.mag_enabled;
 	link_init(&larus_link, "LARUS output", config.larus_port);
 	link_init(&gnss_link, "GNSS input", config.gnss_port);
+	gnss_usb_init(&usb_gnss, strcmp(config.gnss_usb, "off") == 0 ? "" :
+		      strcmp(config.gnss_usb, "auto") == 0 ? GNSS_USB_AUTO : config.gnss_usb);
 	aoa_coeff_config = fusion.aoa_coeff;
 
 	// SIGHUP switches the vario source (sensord-vario-mode, XCSoar menu)

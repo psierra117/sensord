@@ -1,7 +1,7 @@
 # -------------
 # OpenVario XCI overlay for sensord fusion
-# = openvario.xci + two entries at the end of the quick menu (the menu of
-#   the remote stick, operated with the cursor keys):
+# = openvario.xci + two entries at the end of the quick menu (key F1, also
+#   on the remote stick; operated with the cursor keys and Enter):
 #   Vario Classic/Enh. switches the vario of sensord_fusion between Classic
 #                      (pressure only, as the classic sensord) and Enhanced
 #                      (with IMU); instant, also in flight. A message shows

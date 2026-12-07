@@ -43,7 +43,7 @@ compdata: $(OBJ_COMPDATA)
 # fusion/; the classic sources above are not changed by it. The drivers it
 # shares with the classic sensord are used as they are.
 FUSION_SHARED = wait.o ms5611.o ams5915.o ads1110.o KalmanFilter1d.o vario.o AirDensity.o ds2482.o humidity.o log.o
-_OBJ_FUSION = main.o nmea.o cmdline_parser.o configfile_parser.o 24c16.o mpu9150.o vario_fusion.o heading_wind.o xcsoar_link.o imu_cal.o imu_eeprom.o
+_OBJ_FUSION = main.o nmea.o cmdline_parser.o configfile_parser.o 24c16.o mpu9150.o vario_fusion.o heading_wind.o xcsoar_link.o imu_cal.o imu_eeprom.o usb_gnss.o
 OBJ_FUSION = $(patsubst %,$(ODIR)/%,$(FUSION_SHARED)) $(patsubst %,$(ODIR)/fusion/%,$(_OBJ_FUSION))
 _OBJ_REPLAY = vario_fusion.o heading_wind.o imu_cal.o
 OBJ_REPLAY = $(ODIR)/KalmanFilter1d.o $(ODIR)/vario.o $(patsubst %,$(ODIR)/fusion/%,$(_OBJ_REPLAY))
@@ -69,6 +69,7 @@ bindir ?= $(prefix)/bin
 libexecdir ?= $(prefix)/libexec
 # Fusion.xci runs the Lua scripts from /usr/share/sensord-fusion
 datadir ?= $(prefix)/share
+sysconfdir ?= /etc
 ROOT_HOME ?= /home/root
 TOOLDIR = $(DESTDIR)$(libexecdir)/xcsoar/system-tools
 
@@ -87,6 +88,8 @@ install-openvario: sensord sensord_fusion
 		install -m 0644 $$t $(TOOLDIR)/$$id.tool || exit 1; \
 	done
 	install -D -m 0644 openvario/Fusion.xci $(DESTDIR)$(ROOT_HOME)/.xcsoar/Fusion.xci
+	install -D -m 0644 openvario/99-sensord-gnss.rules \
+		$(DESTDIR)$(sysconfdir)/udev/rules.d/99-sensord-gnss.rules
 	install -d $(DESTDIR)$(datadir)/sensord-fusion
 	install -m 0644 openvario/lua/*.lua $(DESTDIR)$(datadir)/sensord-fusion/
 
@@ -101,7 +104,10 @@ i2c_test: i2c_test.o ms5611.o
 
 clean:
 	rm -f $(ODIR)/*.o *~ core $(EXECUTABLE)
-	rm -f $(ODIR)/fusion/*.o sensord_fusion fusion_replay
+	rm -f $(ODIR)/fusion/*.o sensord_fusion fusion_replay test_usb_gnss
 	rm -fr doc
+
+test_usb_gnss: tools/test_usb_gnss.c fusion/usb_gnss.c fusion/usb_gnss.h
+	$(CC) -std=gnu11 -Wall -Wextra -O2 -o $@ tools/test_usb_gnss.c fusion/usb_gnss.c -lm
 
 .PHONY: clean all doc install-openvario
