@@ -57,7 +57,7 @@
 #define MOUNT_FIRST 120.0              // s of samples for the first result
 #define MOUNT_NEXT 300.0               // s of further samples per update
 #define MOUNT_MIN_CHANGE (0.3 * DEG)
-#define MOUNT_MAX (30.0 * DEG)
+#define MOUNT_MAX (30.0 * DEG)            // ground measurement
 #define MOUNT_OFS_MAX (2.0 * DEG)      // roll offset learned in flight on the ground measurement
 
 // ground measurement of the mounting (sensord)
@@ -153,18 +153,15 @@ int imu_cal_load(t_imu_cal *cal, const char *path, int rotation)
 			}
 		} else if (sscanf(line, "mount %d %f %f", &r, &v[0], &v[1]) == 3) {
 			if (fabsf(v[0]) * DEG < MOUNT_MAX && fabsf(v[1]) * DEG < MOUNT_MAX) {
+				// a trim learned in flight (older versions, without
+				// "ground") is no longer used
 				if (strstr(line, "ground")) {
 					cal->gnd_loaded = true;
 					cal->gnd_rotation = r;
 					cal->gnd_roll = (float)(v[0] * DEG);
 					cal->gnd_pitch = (float)(v[1] * DEG);
-				} else {
-					cal->flt_loaded = true;
-					cal->flt_rotation = r;
-					cal->flt_roll = (float)(v[0] * DEG);
-					cal->flt_pitch = (float)(v[1] * DEG);
+					found++;
 				}
-				found++;
 			}
 		}
 	}
@@ -180,7 +177,8 @@ int imu_cal_load(t_imu_cal *cal, const char *path, int rotation)
 
 /*
  * Trim for the panel rotation in use: the ground measurement plus the roll
- * offset learned in flight on it, otherwise the trim learned in flight.
+ * offset learned in flight on it. Without a ground measurement the panel
+ * is taken as level.
  */
 static void mount_select(t_imu_cal *cal, bool verbose)
 {
@@ -201,17 +199,9 @@ static void mount_select(t_imu_cal *cal, bool verbose)
 			cal_msg(cal, "mounting trim roll %+.1f pitch %+.1f deg (ground measurement, "
 				"roll offset from flight %+.1f deg)\n", cal->mount_roll / DEG,
 				cal->mount_pitch / DEG, cal->mount_ofs / DEG);
-	} else if (rot >= 0 && cal->flt_loaded && cal->flt_rotation == rot) {
-		cal->mount_valid = true;
-		cal->mount_rotation = rot;
-		cal->mount_roll = cal->flt_roll;
-		cal->mount_pitch = cal->flt_pitch;
-		if (verbose)
-			cal_msg(cal, "mounting trim roll %+.1f pitch %+.1f deg (learned in flight)\n",
-				cal->mount_roll / DEG, cal->mount_pitch / DEG);
-	} else if (verbose && rot >= 0 && (cal->gnd_loaded || cal->flt_loaded)) {
-		cal_msg(cal, "mounting trim belongs to panel rotation %d, now %d: not used, learned again\n",
-			cal->gnd_loaded ? cal->gnd_rotation : cal->flt_rotation, rot);
+	} else if (verbose && rot >= 0 && cal->gnd_loaded) {
+		cal_msg(cal, "mounting trim belongs to panel rotation %d, now %d: not used, "
+			"repeat the ground measurement\n", cal->gnd_rotation, rot);
 	}
 	mount_matrix(cal);
 }
@@ -227,7 +217,7 @@ void imu_cal_forget(t_imu_cal *cal)
 {
 	int k;
 
-	cal->acc_valid = cal->gnd_loaded = cal->flt_loaded = cal->ofs_loaded = false;
+	cal->acc_valid = cal->gnd_loaded = cal->ofs_loaded = false;
 	cal->gref_loaded = cal->gref_valid = false;
 	for (k = 0; k < 3; k++) {
 		cal->acc_off[k] = 0;
@@ -240,8 +230,7 @@ int imu_cal_save(t_imu_cal *cal, const char *path)
 {
 	char tmp[160];
 	FILE *fp;
-	bool gnd_new = cal->new_mount && cal->next_mount_ground;
-	bool flt_new = cal->new_mount && !cal->next_mount_ground;
+	bool gnd_new = cal->new_mount;
 
 	// new file, then rename: a power loss never leaves a half written file
 	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
@@ -268,18 +257,13 @@ int imu_cal_save(t_imu_cal *cal, const char *path)
 		fprintf(fp, "gref %d %.4f\n", cal->new_gref ? cal->next_gref_rotation : cal->gref_rotation,
 			cal->new_gref ? cal->next_gref : cal->gref);
 	}
-	if (gnd_new || cal->gnd_loaded || flt_new || cal->flt_loaded)
-		fprintf(fp, "# mounting trim: panel rotation, roll and pitch (deg), ground = measured on the ground\n");
+	if (gnd_new || cal->gnd_loaded)
+		fprintf(fp, "# mounting trim measured on the ground: panel rotation, roll and pitch (deg)\n");
 	if (gnd_new)
 		fprintf(fp, "mount %d %.2f %.2f ground\n", cal->next_mount_rotation,
 			cal->next_mount_roll / DEG, cal->next_mount_pitch / DEG);
 	else if (cal->gnd_loaded)
 		fprintf(fp, "mount %d %.2f %.2f ground\n", cal->gnd_rotation, cal->gnd_roll / DEG, cal->gnd_pitch / DEG);
-	if (flt_new)
-		fprintf(fp, "mount %d %.2f %.2f\n", cal->next_mount_rotation,
-			cal->next_mount_roll / DEG, cal->next_mount_pitch / DEG);
-	else if (cal->flt_loaded)
-		fprintf(fp, "mount %d %.2f %.2f\n", cal->flt_rotation, cal->flt_roll / DEG, cal->flt_pitch / DEG);
 	// the offset belongs to the ground measurement it was learned on
 	if (!gnd_new && (cal->new_ofs || cal->ofs_loaded)) {
 		fprintf(fp, "# roll offset learned in flight on the ground measurement: panel rotation, deg\n");
@@ -592,8 +576,10 @@ void imu_cal_learn_gref(t_imu_cal *cal, int rotation, float g_ref)
 
 /*
  * Larus organizer_t::fine_tune_sensor_orientation takes the gravity
- * direction in straight flight as body down. Here: mean roll and pitch of
- * the fusion over calm straight flight, accumulated over the session.
+ * direction in straight flight as body down. Here: the mean roll of the
+ * fusion over calm straight flight, accumulated over the session, as a
+ * small roll offset on the ground measurement (not every aircraft flies
+ * with the wings exactly level). The pitch stays as measured on the ground.
  */
 int imu_cal_learn_mount(t_imu_cal *cal, int rotation, bool flying, bool straight, float g_ref,
 			float roll, float pitch, const float f[3], const float w[3], float dt)
@@ -606,8 +592,9 @@ int imu_cal_learn_mount(t_imu_cal *cal, int rotation, bool flying, bool straight
 	// would take the offsets and make the attitude worse while circling
 	if (!cal->learn || !(cal->acc_valid || cal->new_acc))
 		return 0;
+	// only a roll offset on the ground measurement is learned in flight;
 	// measured on the ground in this session: used from the next start
-	if (cal->new_mount && cal->next_mount_ground)
+	if (!(cal->mount_valid && cal->mount_ground) || cal->new_mount)
 		return 0;
 	// smoothed: gusts move the instant values all the time
 	for (k = 0; k < 3; k++) {
@@ -626,7 +613,7 @@ int imu_cal_learn_mount(t_imu_cal *cal, int rotation, bool flying, bool straight
 	if (cal->mount_steady < MOUNT_STEADY)
 		return 0;
 	cal->mount_sum_roll += roll * dt;
-	cal->mount_sum_pitch += pitch * dt;
+	(void)pitch;
 	cal->mount_time += dt;
 
 	need = cal->mount_saved_at > 0 ? cal->mount_saved_at + MOUNT_NEXT : MOUNT_FIRST;
@@ -635,63 +622,36 @@ int imu_cal_learn_mount(t_imu_cal *cal, int rotation, bool flying, bool straight
 	cal->mount_saved_at = cal->mount_time;
 	{
 		double dr = cal->mount_sum_roll / cal->mount_time;
-		double dp = cal->mount_sum_pitch / cal->mount_time;
 
 		/*
-		 * On a ground measurement only a roll offset, limited: the ground
-		 * measurement is the reference, and the fuselage pitch in straight
-		 * flight depends on the airspeed (not level).
+		 * Only a roll offset, limited: the ground measurement is the
+		 * reference, and the fuselage pitch in straight flight depends on
+		 * the airspeed (not level).
 		 */
-		if (cal->mount_valid && cal->mount_ground) {
-			double o = cal->mount_ofs + dr;
-			bool limited = fabs(o) > MOUNT_OFS_MAX;
+		double o = cal->mount_ofs + dr;
+		bool limited = fabs(o) > MOUNT_OFS_MAX;
 
-			if (limited)
-				o = o > 0 ? MOUNT_OFS_MAX : -MOUNT_OFS_MAX;
-			// same as the result waiting for the next start: nothing new
-			if (cal->new_ofs && fabs(o - cal->next_ofs_roll) < MOUNT_MIN_CHANGE)
-				return 0;
-			if (fabs(o - cal->mount_ofs) < MOUNT_MIN_CHANGE) {
-				cal_msg(cal, "mounting: ground measurement confirmed (residual roll %.2f deg%s, "
-					"%.0f s straight flight)\n", dr / DEG,
-					limited ? ", roll offset at the limit of 2 deg: repeat the ground measurement" : "",
-					cal->mount_time);
-				return 0;
-			}
-			cal->next_ofs_rotation = rotation;
-			cal->next_ofs_roll = (float)o;
-			cal->new_ofs = true;
-			cal->dirty = true;
-			cal_msg(cal, "mounting: roll offset %+.1f deg on the ground measurement from %.0f s "
-				"straight flight%s (used from the next start)\n", o / DEG, cal->mount_time,
-				limited ? ", limited to 2 deg: repeat the ground measurement" : "");
-			return 1;
-		}
-
-		double r0 = cal->mount_valid ? cal->mount_roll : 0.0;
-		double p0 = cal->mount_valid ? cal->mount_pitch : 0.0;
-		double r = r0 + dr, p = p0 + dp;
-
-		if (fabs(r) > MOUNT_MAX || fabs(p) > MOUNT_MAX) {
-			cal_msg(cal, "mounting trim roll %.1f pitch %.1f deg out of range, ignored\n",
-				r / DEG, p / DEG);
+		if (limited)
+			o = o > 0 ? MOUNT_OFS_MAX : -MOUNT_OFS_MAX;
+		// same as the result waiting for the next start: nothing new
+		if (cal->new_ofs && fabs(o - cal->next_ofs_roll) < MOUNT_MIN_CHANGE)
+			return 0;
+		if (fabs(o - cal->mount_ofs) < MOUNT_MIN_CHANGE) {
+			cal_msg(cal, "mounting: ground measurement confirmed (residual roll %.2f deg%s, "
+				"%.0f s straight flight)\n", dr / DEG,
+				limited ? ", roll offset at the limit of 2 deg: repeat the ground measurement" : "",
+				cal->mount_time);
 			return 0;
 		}
-		if (cal->mount_valid && fabs(dr) < MOUNT_MIN_CHANGE && fabs(dp) < MOUNT_MIN_CHANGE) {
-			cal_msg(cal, "mounting trim confirmed (residual roll %.2f pitch %.2f deg, "
-				"%.0f s straight flight)\n", dr / DEG, dp / DEG, cal->mount_time);
-			return 0;
-		}
-		cal->next_mount_rotation = rotation;
-		cal->next_mount_roll = (float)r;
-		cal->next_mount_pitch = (float)p;
-		cal->next_mount_ground = false;
-		cal->new_mount = true;
+		cal->next_ofs_rotation = rotation;
+		cal->next_ofs_roll = (float)o;
+		cal->new_ofs = true;
 		cal->dirty = true;
-		cal_msg(cal, "mounting trim roll %+.1f pitch %+.1f deg from %.0f s straight flight "
-			"(used from the next start)\n", r / DEG, p / DEG, cal->mount_time);
+		cal_msg(cal, "mounting: roll offset %+.1f deg on the ground measurement from %.0f s "
+			"straight flight%s (used from the next start)\n", o / DEG, cal->mount_time,
+			limited ? ", limited to 2 deg: repeat the ground measurement" : "");
+		return 1;
 	}
-	return 1;
 }
 
 /* ------------------------------------------------- ground measurement -- */
@@ -768,7 +728,6 @@ int imu_cal_learn_mount_ground(t_imu_cal *cal, int rotation, const float f[3], c
 	cal->next_mount_rotation = rotation;
 	cal->next_mount_roll = (float)roll;
 	cal->next_mount_pitch = (float)pitch;
-	cal->next_mount_ground = true;
 	cal->new_mount = true;
 	cal->dirty = true;
 	cal->gm_state = IMU_GM_DONE;
@@ -796,23 +755,16 @@ bool imu_cal_apply(t_imu_cal *cal)
 	}
 	cal->new_acc = false;
 	if (cal->new_mount) {
-		if (cal->next_mount_ground) {
-			if (!cal->gnd_loaded || cal->gnd_rotation != cal->next_mount_rotation ||
-			    cal->gnd_roll != cal->next_mount_roll || cal->gnd_pitch != cal->next_mount_pitch) {
-				cal->gnd_loaded = true;
-				cal->gnd_rotation = cal->next_mount_rotation;
-				cal->gnd_roll = cal->next_mount_roll;
-				cal->gnd_pitch = cal->next_mount_pitch;
-				cal->board_dirty = true;
-			}
-			// a roll offset from flight belonged to the old measurement
-			cal->ofs_loaded = cal->new_ofs = false;
-		} else {
-			cal->flt_loaded = true;
-			cal->flt_rotation = cal->next_mount_rotation;
-			cal->flt_roll = cal->next_mount_roll;
-			cal->flt_pitch = cal->next_mount_pitch;
+		if (!cal->gnd_loaded || cal->gnd_rotation != cal->next_mount_rotation ||
+		    cal->gnd_roll != cal->next_mount_roll || cal->gnd_pitch != cal->next_mount_pitch) {
+			cal->gnd_loaded = true;
+			cal->gnd_rotation = cal->next_mount_rotation;
+			cal->gnd_roll = cal->next_mount_roll;
+			cal->gnd_pitch = cal->next_mount_pitch;
+			cal->board_dirty = true;
 		}
+		// a roll offset from flight belonged to the old measurement
+		cal->ofs_loaded = cal->new_ofs = false;
 		cal->new_mount = false;
 	}
 	if (cal->new_ofs) {
@@ -824,7 +776,7 @@ bool imu_cal_apply(t_imu_cal *cal)
 	mount_select(cal, false);
 	if (cal->mount_roll != roll || cal->mount_pitch != pitch) {
 		// the flight learner starts from the new trim
-		cal->mount_sum_roll = cal->mount_sum_pitch = cal->mount_time = cal->mount_saved_at = 0;
+		cal->mount_sum_roll = cal->mount_time = cal->mount_saved_at = 0;
 		changed = true;
 	}
 	return changed;
@@ -878,27 +830,20 @@ int imu_cal_write_status(const t_imu_cal *cal, const char *path, const char *con
 	if (cal->mount_valid && cal->mount_ground)
 		fprintf(fp, "Mounting: roll %+.1f pitch %+.1f deg (ground measurement%s)\n",
 			cal->gnd_roll / DEG, cal->gnd_pitch / DEG, cal->board_present ? ", in the sensorboard" : "");
-	else if (cal->mount_valid)
-		fprintf(fp, "Mounting: roll %+.1f pitch %+.1f deg (learned in flight)\n",
-			cal->mount_roll / DEG, cal->mount_pitch / DEG);
-	else if (cal->gnd_loaded || cal->flt_loaded)
+	else if (cal->gnd_loaded)
 		fprintf(fp, "Mounting: stored for another panel rotation, not used\n");
 	else
 		fprintf(fp, "Mounting: not set\n");
 	if (cal->mount_valid && cal->mount_ground)
 		fprintf(fp, "  roll offset from flight: %+.1f deg (at most 2), pitch as measured\n",
 			cal->mount_ofs / DEG);
-	if (cal->new_mount && cal->next_mount_ground)
+	if (cal->new_mount)
 		fprintf(fp, "  new ground measurement: roll %+.1f pitch %+.1f deg\n",
-			cal->next_mount_roll / DEG, cal->next_mount_pitch / DEG);
-	else if (cal->new_mount)
-		fprintf(fp, "  new: roll %+.1f pitch %+.1f deg, used from the next start\n",
 			cal->next_mount_roll / DEG, cal->next_mount_pitch / DEG);
 	if (cal->new_ofs)
 		fprintf(fp, "  new roll offset: %+.1f deg, used from the next start\n", cal->next_ofs_roll / DEG);
-	if ((cal->acc_valid || cal->new_acc) && cal->learn)
-		fprintf(fp, "  learning in calm straight flight%s: %.0f s (first result after %.0f s)\n",
-			cal->mount_valid && cal->mount_ground ? " (roll offset only)" : "",
+	if ((cal->acc_valid || cal->new_acc) && cal->learn && cal->mount_valid && cal->mount_ground)
+		fprintf(fp, "  roll offset in calm straight flight: %.0f s (first result after %.0f s)\n",
 			cal->mount_time, MOUNT_FIRST);
 	switch (cal->gm_state) {
 	case IMU_GM_MEASURING:

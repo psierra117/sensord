@@ -914,8 +914,8 @@ static void fusion_status_step(void)
 	else
 		fprintf(f, "IMU: ok%s\n", imu_sensor.aligned ? "" : ", panel rotation not known yet");
 	fprintf(f, "Accelerometer: %s\n", imu_cal.acc_valid ? "calibrated (6 sides)" : "not calibrated");
-	fprintf(f, "Mounting: %s\n", !imu_cal.mount_valid ? "not measured" :
-		imu_cal.mount_ground ? "ground measurement" : "learned in flight");
+	fprintf(f, "Mounting: %s\n", !imu_cal.mount_valid ? "not measured (panel taken as level)" :
+		"ground measurement");
 	// settings from XCSoar ($PLARS)
 	if (xcs_ballast >= 0.0f || xcs_mc >= 0.0f)
 		fprintf(f, "XCSoar: MC %.1f, ballast %.0f %%, bugs %.0f %%, QNH %.1f\n", xcs_mc,

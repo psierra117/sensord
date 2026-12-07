@@ -85,9 +85,6 @@ typedef struct {
 	bool gnd_loaded;        // ground measurement (EEPROM / file)
 	int gnd_rotation;
 	float gnd_roll, gnd_pitch;
-	bool flt_loaded;        // learned in flight without ground measurement (file)
-	int flt_rotation;
-	float flt_roll, flt_pitch;
 	bool ofs_loaded;        // roll offset learned in flight on the ground measurement (file)
 	int ofs_rotation;
 	float ofs_roll;
@@ -130,7 +127,7 @@ typedef struct {
 	// mounting trim
 	float mount_f_lp[3], mount_w_lp[3];
 	float mount_steady;     // s calm straight flight in a row
-	double mount_sum_roll, mount_sum_pitch, mount_time;
+	double mount_sum_roll, mount_time;
 	double mount_saved_at;  // mount_time of the last result
 	// ground measurement of the mounting
 	int gm_state;
@@ -139,9 +136,8 @@ typedef struct {
 	// results of this session to be saved (applied at the next start)
 	bool new_acc, new_mount, new_ofs, new_gref;
 	float next_acc_off[3], next_acc_gain[3];
-	int next_mount_rotation;           // new_mount: ground measurement or
-	float next_mount_roll, next_mount_pitch;   // trim learned in flight
-	bool next_mount_ground;
+	int next_mount_rotation;           // new_mount: ground measurement
+	float next_mount_roll, next_mount_pitch;
 	int next_ofs_rotation;             // new_ofs: roll offset on the ground measurement
 	float next_ofs_roll;
 	float next_gref;

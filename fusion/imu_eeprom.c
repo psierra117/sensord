@@ -146,11 +146,11 @@ bool imu_eeprom_sync(t_imu_cal *cal)
 			take_file(cal, ee.board_id, cal->file_board_seq, "EEPROM older than the file");
 			return true;
 		}
-		if (!same_board && (cal->flt_loaded || cal->ofs_loaded || cal->gref_loaded))
+		if (!same_board && (cal->ofs_loaded || cal->gref_loaded))
 			fprintf(stderr, "IMU calibration: the file belongs to %s, values learned in flight not used\n",
 				cal->file_board_known ? "another sensorboard" : "no sensorboard (older sensord)");
 		if (!same_board)
-			ee.flt_loaded = ee.ofs_loaded = ee.gref_loaded = false;
+			ee.ofs_loaded = ee.gref_loaded = false;
 		// the file is saved again if it does not show the block
 		imu_cal_eeprom_encode(cal, mine);
 		*cal = ee;
