@@ -252,11 +252,13 @@ Windfehler damit 3- bis 6-mal so groß. Deshalb gilt:
    ist wieder ohne Haken.
 
    Im Simulator lag die Genauigkeit bei 3 mm/s².
-5. Die Werte stehen in `/opt/conf/sensord_fusion.cal` (Zeile `acc`).
+5. Die Werte stehen im EEPROM des Sensorboards und zusätzlich in
+   `/opt/conf/sensord_fusion.cal` (Zeile `acc`), siehe 7.3.
 
 **Zurücksetzen:** **IMU calibration > Reset**, oder
-`sensord-fusion-imucal reset`. Das löscht die `.cal`-Datei mit
-Beschleunigungssensor und Einbaulage und startet sensord_fusion neu.
+`sensord-fusion-imucal reset`. Das löscht die `.cal`-Datei und den Block im
+EEPROM des Sensorboards (Beschleunigungssensor und Einbaulage) und startet
+sensord_fusion neu.
 **Sides** dagegen beginnt nur die sechs Seiten von vorn; die alte
 Kalibrierung bleibt aktiv, bis die neue fertig ist.
 
@@ -288,8 +290,13 @@ Beschleunigungssensor voraus (7.1).
    gilt sofort und wird gespeichert. Ist der Wert über 30°, wird die Messung
    abgelehnt.
 
-Eine Bodenmessung hat Vorrang: Im Flug wird danach nichts mehr nachgelernt.
-Wer neu messen will, wählt einfach noch einmal Mount.
+Eine Bodenmessung ist der Bezug. Im Flug wird darauf nur noch ein
+**Roll-Offset von höchstens ±2°** gelernt (wie in b, ab dem nächsten Start).
+Die Längsneigung bleibt wie gemessen, denn die Rumpflage im Geradeausflug
+hängt von der Fahrt ab und ist kein guter Bezug. Erreicht der Offset 2°,
+meldet der Status „repeat the ground measurement“: Dann stimmte bei der
+Messung die Querlage nicht. Eine neue Bodenmessung verwirft den Offset. Wer
+neu messen will, wählt einfach noch einmal Mount.
 
 **b) Automatisch im Flug** (wenn nicht am Boden gemessen wurde): sensord_fusion
 lernt die Neigung im **ruhigen Geradeausflug**, wie das Larus-Menü
@@ -308,6 +315,32 @@ Geradeausflug gelten Längs- und Querneigung als 0°.
   hängt aber von der Fahrt ab, zwischen 80 und 120 km/h um mehrere Grad. Der
   gelernte Wert ist der Mittelwert über die geflogenen Geschwindigkeiten.
   Deshalb am besten mit der üblichen Reisefahrt in ruhiger Luft fliegen.
+
+### 7.3 Speicherort
+
+| Was | EEPROM Sensorboard | `.cal`-Datei |
+|---|---|---|
+| Beschleunigungssensor (sechs Seiten) | ja | ja |
+| Einbaulage, Bodenmessung | ja | ja |
+| Roll-Offset aus dem Flug, Einbaulage im Flug gelernt | nein | ja |
+| 1-g-Referenz (ohne Kalibrierung) | nein | ja |
+
+- Ins EEPROM wird **nur geschrieben, wenn die sechs Seiten oder eine
+  Bodenmessung fertig sind**, also am Boden und auf Befehl. Was im Flug
+  gelernt wird, landet nur in der Datei.
+- Der Block liegt hinter den Daten des klassischen sensord (ab Adresse
+  0x80, 64 Byte, mit Prüfsumme). `sensorcal` (Drucksensoren, auch `-i`)
+  ändert ihn nicht; der klassische sensord liest ihn nicht.
+- **Neue SD-Karte:** Beschleunigungssensor und Bodenmessung kommen aus dem
+  EEPROM, nur der Roll-Offset wird neu gelernt.
+- **Sensorboard getauscht:** Die Datei nennt die Nummer des Boards, zu dem
+  sie gehört. Hat das neue Board keine Kalibrierung, wird die Datei nicht
+  verwendet; Status und Log fordern die sechs Seiten neu an.
+- **Erster Start mit dieser Version:** Eine vorhandene Datei wird einmal ins
+  EEPROM übernommen.
+- Schlägt das Schreiben fehl, bleibt die Datei maßgeblich (sie trägt einen
+  Schreibzähler) und wird beim nächsten Start ins EEPROM kopiert.
+- Der Status zeigt die Zeile `Storage: sensorboard EEPROM (board …) and file`.
 
 ## 8. Verhalten in besonderen Situationen
 

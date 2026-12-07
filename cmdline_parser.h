@@ -30,6 +30,7 @@ extern bool g_foreground;
 extern bool g_inetd;
 extern bool g_secordcomp;
 extern bool tj;
+extern bool g_imu_eeprom_erase;
 
 extern FILE *fp_sensordata;
 extern FILE *fp_datalog;

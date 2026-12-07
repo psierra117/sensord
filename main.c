@@ -29,6 +29,7 @@
 #include "vario_fusion.h"
 #include "heading_wind.h"
 #include "imu_cal.h"
+#include "imu_eeprom.h"
 #include "xcsoar_link.h"
 #include "configfile_parser.h"
 #include "vario.h"
@@ -576,6 +577,10 @@ static void imu_cal_use_now(void)
 		fusion_restart_why = "aligning with the new IMU calibration";
 	}
 	fprintf(stderr, "IMU calibration: in use now\n");
+	// six sides or ground measurement: into the sensorboard (on the ground,
+	// about 25 ms; the IMU FIFO holds 1 s). Learned values only go to the file.
+	if (imu_cal.board_dirty)
+		imu_eeprom_write(&imu_cal);
 	// store at once: the device may be switched off right after
 	if (imu_cal_name[0] != '\0' && imu_cal_save(&imu_cal, imu_cal_name) == 0)
 		fprintf(stderr, "IMU calibration: saved to %s\n", imu_cal_name);
@@ -1203,6 +1208,8 @@ int main (int argc, char **argv) {
 
 	//parse command line arguments
 	cmdline_parser(argc, argv, &io_mode);
+	if (g_imu_eeprom_erase)
+		exit(imu_eeprom_erase() == 0 ? EXIT_SUCCESS : EXIT_FAILURE);
 
 	// get config file options
 	mpu9150_defaults(&imu_sensor);
@@ -1563,6 +1570,10 @@ int main (int argc, char **argv) {
 				config_derived_name(imu_cal_name, sizeof(imu_cal_name), ".cal");
 				if (imu_cal_name[0] != '\0')
 					imu_cal_load(&imu_cal, imu_cal_name, -1);
+				// six sides and ground measurement: the sensorboard has them
+				if (imu_eeprom_sync(&imu_cal) && imu_cal_name[0] != '\0' &&
+				    imu_cal_save(&imu_cal, imu_cal_name) == 0)
+					fprintf(stderr, "IMU calibration: saved to %s\n", imu_cal_name);
 				imu_sensor.cal = &imu_cal;
 				if (!imu_cal.acc_valid && imu_cal.gref_loaded)
 					imu_sensor.g_ref = imu_cal.gref;

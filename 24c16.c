@@ -165,3 +165,48 @@ char eeprom_read(t_24c16 *eeprom, char *s, char offset, char count)
 
 	return(0);
 }
+
+#define EEPROM_PAGE 16
+
+int eeprom_read_block(t_24c16 *eeprom, unsigned char *buf, unsigned offset, unsigned count)
+{
+	unsigned char a = (unsigned char)offset;
+
+	if (offset + count > 256)
+		return -1;
+	if (write(eeprom->fd, &a, 1) != 1 || read(eeprom->fd, buf, count) != (ssize_t)count)
+		return -1;
+	return 0;
+}
+
+int eeprom_write_block(t_24c16 *eeprom, const unsigned char *buf, unsigned offset, unsigned count)
+{
+	unsigned char page[EEPROM_PAGE + 1];
+
+	if (offset + count > 256)
+		return -1;
+	while (count > 0) {
+		// a page write must not cross a page boundary
+		unsigned n = EEPROM_PAGE - offset % EEPROM_PAGE;
+		int tries;
+
+		if (n > count)
+			n = count;
+		page[0] = (unsigned char)offset;
+		memcpy(page + 1, buf, n);
+		if (write(eeprom->fd, page, n + 1) != (ssize_t)(n + 1))
+			return -1;
+		// the chip does not acknowledge while it writes (at most 5 ms)
+		for (tries = 0; tries < 20; tries++) {
+			usleep(1000);
+			if (write(eeprom->fd, page, 1) == 1)
+				break;
+		}
+		if (tries == 20)
+			return -1;
+		offset += n;
+		buf += n;
+		count -= n;
+	}
+	return 0;
+}

@@ -58,6 +58,7 @@
 #define MOUNT_NEXT 300.0               // s of further samples per update
 #define MOUNT_MIN_CHANGE (0.3 * DEG)
 #define MOUNT_MAX (30.0 * DEG)
+#define MOUNT_OFS_MAX (2.0 * DEG)      // roll offset learned in flight on the ground measurement
 
 // ground measurement of the mounting (sensord)
 #define GM_STILL_DPS 1.0               // deg/s
@@ -98,6 +99,7 @@ void imu_cal_init(t_imu_cal *cal)
 	memset(cal, 0, sizeof(*cal));
 	cal->learn = true;
 	cal->acc_position = cal->acc_seen = -1;
+	cal->rotation = -1;
 	for (i = 0; i < 3; i++)
 		cal->acc_gain[i] = cal->next_acc_gain[i] = 1.0f;
 	mount_matrix(cal);
@@ -115,9 +117,14 @@ int imu_cal_load(t_imu_cal *cal, const char *path, int rotation)
 		return -1;
 	while (fgets(line, sizeof(line), fp)) {
 		float v[6];
+		unsigned id, seq = 0;
 		int r, k;
 
-		if (sscanf(line, "acc %f %f %f %f %f %f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) {
+		if (sscanf(line, "board %x %u", &id, &seq) >= 1) {
+			cal->file_board_known = true;
+			cal->file_board_id = id;
+			cal->file_board_seq = (uint16_t)seq;
+		} else if (sscanf(line, "acc %f %f %f %f %f %f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) {
 			bool ok = true;
 			for (k = 0; k < 3; k++)
 				ok &= fabsf(v[k]) < MAX_ACCELERATION_BIAS * G &&
@@ -128,8 +135,6 @@ int imu_cal_load(t_imu_cal *cal, const char *path, int rotation)
 					cal->acc_gain[k] = v[3 + k];
 				}
 				cal->acc_valid = true;
-				cal_msg(cal, "accelerometer offset %+.3f %+.3f %+.3f m/s^2, "
-					"gain %.4f %.4f %.4f\n", v[0], v[1], v[2], v[3], v[4], v[5]);
 				found++;
 			}
 		} else if (sscanf(line, "gref %d %f", &r, &v[0]) == 2) {
@@ -139,49 +144,104 @@ int imu_cal_load(t_imu_cal *cal, const char *path, int rotation)
 				cal->gref = v[0];
 				found++;
 			}
+		} else if (sscanf(line, "mountofs %d %f", &r, &v[0]) == 2) {
+			if (fabsf(v[0]) * DEG <= MOUNT_OFS_MAX + 1e-4) {
+				cal->ofs_loaded = true;
+				cal->ofs_rotation = r;
+				cal->ofs_roll = (float)(v[0] * DEG);
+				found++;
+			}
 		} else if (sscanf(line, "mount %d %f %f", &r, &v[0], &v[1]) == 3) {
 			if (fabsf(v[0]) * DEG < MOUNT_MAX && fabsf(v[1]) * DEG < MOUNT_MAX) {
-				cal->mount_loaded = true;
-				cal->mount_ground = strstr(line, "ground") != NULL;
-				cal->mount_rotation = r;
-				cal->mount_roll = (float)(v[0] * DEG);
-				cal->mount_pitch = (float)(v[1] * DEG);
+				if (strstr(line, "ground")) {
+					cal->gnd_loaded = true;
+					cal->gnd_rotation = r;
+					cal->gnd_roll = (float)(v[0] * DEG);
+					cal->gnd_pitch = (float)(v[1] * DEG);
+				} else {
+					cal->flt_loaded = true;
+					cal->flt_rotation = r;
+					cal->flt_roll = (float)(v[0] * DEG);
+					cal->flt_pitch = (float)(v[1] * DEG);
+				}
 				found++;
 			}
 		}
 	}
 	fclose(fp);
+	if (cal->acc_valid)
+		cal_msg(cal, "accelerometer offset %+.3f %+.3f %+.3f m/s^2, gain %.4f %.4f %.4f\n",
+			cal->acc_off[0], cal->acc_off[1], cal->acc_off[2],
+			cal->acc_gain[0], cal->acc_gain[1], cal->acc_gain[2]);
 	if (rotation >= 0)
 		imu_cal_set_rotation(cal, rotation);
 	return found;
 }
 
-void imu_cal_set_rotation(t_imu_cal *cal, int rotation)
+/*
+ * Trim for the panel rotation in use: the ground measurement plus the roll
+ * offset learned in flight on it, otherwise the trim learned in flight.
+ */
+static void mount_select(t_imu_cal *cal, bool verbose)
 {
-	cal->gref_valid = cal->gref_loaded && cal->gref_rotation == rotation;
-	cal->mount_valid = false;
-	if (cal->mount_loaded) {
-		if (cal->mount_rotation != rotation) {
-			cal_msg(cal, "mounting trim belongs to panel rotation %d, now %d: "
-				"not used, learned again\n", cal->mount_rotation, rotation);
-		} else {
-			cal->mount_valid = true;
-			cal_msg(cal, "mounting trim roll %+.1f pitch %+.1f deg (%s)\n",
-				cal->mount_roll / DEG, cal->mount_pitch / DEG,
-				cal->mount_ground ? "ground measurement" : "learned in flight");
+	int rot = cal->rotation;
+
+	cal->mount_valid = cal->mount_ground = false;
+	cal->mount_roll = cal->mount_pitch = cal->mount_ofs = 0;
+	if (rot >= 0 && cal->gnd_loaded && cal->gnd_rotation == rot) {
+		cal->mount_valid = cal->mount_ground = true;
+		cal->mount_rotation = rot;
+		cal->mount_roll = cal->gnd_roll;
+		cal->mount_pitch = cal->gnd_pitch;
+		if (cal->ofs_loaded && cal->ofs_rotation == rot) {
+			cal->mount_ofs = fmaxf(-(float)MOUNT_OFS_MAX, fminf((float)MOUNT_OFS_MAX, cal->ofs_roll));
+			cal->mount_roll += cal->mount_ofs;
 		}
-	}
-	if (!cal->mount_valid) {
-		cal->mount_roll = cal->mount_pitch = 0;
-		cal->mount_ground = false;
+		if (verbose)
+			cal_msg(cal, "mounting trim roll %+.1f pitch %+.1f deg (ground measurement, "
+				"roll offset from flight %+.1f deg)\n", cal->mount_roll / DEG,
+				cal->mount_pitch / DEG, cal->mount_ofs / DEG);
+	} else if (rot >= 0 && cal->flt_loaded && cal->flt_rotation == rot) {
+		cal->mount_valid = true;
+		cal->mount_rotation = rot;
+		cal->mount_roll = cal->flt_roll;
+		cal->mount_pitch = cal->flt_pitch;
+		if (verbose)
+			cal_msg(cal, "mounting trim roll %+.1f pitch %+.1f deg (learned in flight)\n",
+				cal->mount_roll / DEG, cal->mount_pitch / DEG);
+	} else if (verbose && rot >= 0 && (cal->gnd_loaded || cal->flt_loaded)) {
+		cal_msg(cal, "mounting trim belongs to panel rotation %d, now %d: not used, learned again\n",
+			cal->gnd_loaded ? cal->gnd_rotation : cal->flt_rotation, rot);
 	}
 	mount_matrix(cal);
+}
+
+void imu_cal_set_rotation(t_imu_cal *cal, int rotation)
+{
+	cal->rotation = rotation;
+	cal->gref_valid = cal->gref_loaded && cal->gref_rotation == rotation;
+	mount_select(cal, true);
+}
+
+void imu_cal_forget(t_imu_cal *cal)
+{
+	int k;
+
+	cal->acc_valid = cal->gnd_loaded = cal->flt_loaded = cal->ofs_loaded = false;
+	cal->gref_loaded = cal->gref_valid = false;
+	for (k = 0; k < 3; k++) {
+		cal->acc_off[k] = 0;
+		cal->acc_gain[k] = 1.0f;
+	}
+	mount_select(cal, false);
 }
 
 int imu_cal_save(t_imu_cal *cal, const char *path)
 {
 	char tmp[160];
 	FILE *fp;
+	bool gnd_new = cal->new_mount && cal->next_mount_ground;
+	bool flt_new = cal->new_mount && !cal->next_mount_ground;
 
 	// new file, then rename: a power loss never leaves a half written file
 	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
@@ -191,7 +251,12 @@ int imu_cal_save(t_imu_cal *cal, const char *path)
 		return -1;
 	}
 	fprintf(fp, "# sensord IMU self calibration, written automatically, applied at start.\n"
-		"# Delete this file to start over. Procedures after the Larus flight sensor.\n");
+		"# Delete this file to start over. Procedures after the Larus flight sensor.\n"
+		"# Six sides and ground measurement are also in the sensorboard EEPROM.\n");
+	if (cal->board_id) {
+		fprintf(fp, "# sensorboard the calibration belongs to: id and write count of its EEPROM block\n");
+		fprintf(fp, "board %08x %u\n", (unsigned)cal->board_id, (unsigned)cal->board_seq);
+	}
 	if (cal->new_acc || cal->acc_valid) {
 		const float *o = cal->new_acc ? cal->next_acc_off : cal->acc_off;
 		const float *g = cal->new_acc ? cal->next_acc_gain : cal->acc_gain;
@@ -203,15 +268,23 @@ int imu_cal_save(t_imu_cal *cal, const char *path)
 		fprintf(fp, "gref %d %.4f\n", cal->new_gref ? cal->next_gref_rotation : cal->gref_rotation,
 			cal->new_gref ? cal->next_gref : cal->gref);
 	}
-	if (cal->new_mount || cal->mount_valid) {
+	if (gnd_new || cal->gnd_loaded || flt_new || cal->flt_loaded)
 		fprintf(fp, "# mounting trim: panel rotation, roll and pitch (deg), ground = measured on the ground\n");
-		if (cal->new_mount)
-			fprintf(fp, "mount %d %.2f %.2f%s\n", cal->next_mount_rotation,
-				cal->next_mount_roll / DEG, cal->next_mount_pitch / DEG,
-				cal->next_mount_ground ? " ground" : "");
-		else
-			fprintf(fp, "mount %d %.2f %.2f%s\n", cal->mount_rotation,
-				cal->mount_roll / DEG, cal->mount_pitch / DEG, cal->mount_ground ? " ground" : "");
+	if (gnd_new)
+		fprintf(fp, "mount %d %.2f %.2f ground\n", cal->next_mount_rotation,
+			cal->next_mount_roll / DEG, cal->next_mount_pitch / DEG);
+	else if (cal->gnd_loaded)
+		fprintf(fp, "mount %d %.2f %.2f ground\n", cal->gnd_rotation, cal->gnd_roll / DEG, cal->gnd_pitch / DEG);
+	if (flt_new)
+		fprintf(fp, "mount %d %.2f %.2f\n", cal->next_mount_rotation,
+			cal->next_mount_roll / DEG, cal->next_mount_pitch / DEG);
+	else if (cal->flt_loaded)
+		fprintf(fp, "mount %d %.2f %.2f\n", cal->flt_rotation, cal->flt_roll / DEG, cal->flt_pitch / DEG);
+	// the offset belongs to the ground measurement it was learned on
+	if (!gnd_new && (cal->new_ofs || cal->ofs_loaded)) {
+		fprintf(fp, "# roll offset learned in flight on the ground measurement: panel rotation, deg\n");
+		fprintf(fp, "mountofs %d %.2f\n", cal->new_ofs ? cal->next_ofs_rotation : cal->ofs_rotation,
+			(cal->new_ofs ? cal->next_ofs_roll : cal->ofs_roll) / DEG);
 	}
 	if (fclose(fp) != 0 || rename(tmp, path) != 0) {
 		perror(path);
@@ -219,6 +292,145 @@ int imu_cal_save(t_imu_cal *cal, const char *path)
 	}
 	cal->dirty = false;
 	return 0;
+}
+
+/* ------------------------------------------------------ EEPROM block -- */
+
+/*
+ * 64 bytes at IMU_CAL_EEPROM_OFFSET, little endian, fixed offsets:
+ *   0  "OVIC"           8  board id (4)        14  acc offset[3] m/s^2
+ *   4  version 1       12  flags: 1 acc,       26  acc gain[3]
+ *   5  length 64           2 ground mounting   38  ground roll, pitch (deg)
+ *   6  write count     13  ground rotation     46  reserved, 0
+ *  62  CRC-16/CCITT (0xffff, 0x1021) over bytes 0..61
+ * Written only when the six sides or a ground measurement are done: no
+ * wear by the automatic learning.
+ */
+#define EE_VERSION 1
+#define EE_F_ACC 1
+#define EE_F_GND 2
+
+static uint16_t crc16(const uint8_t *p, int n)
+{
+	uint16_t crc = 0xffff;
+	int i;
+
+	while (n--) {
+		crc ^= (uint16_t)(*p++ << 8);
+		for (i = 0; i < 8; i++)
+			crc = crc & 0x8000 ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+	}
+	return crc;
+}
+
+static void put_u32(uint8_t *p, uint32_t v)
+{
+	p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24;
+}
+
+static uint32_t get_u32(const uint8_t *p)
+{
+	return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static void put_f(uint8_t *p, float f)
+{
+	uint32_t v;
+	memcpy(&v, &f, 4);
+	put_u32(p, v);
+}
+
+static float get_f(const uint8_t *p)
+{
+	uint32_t v = get_u32(p);
+	float f;
+	memcpy(&f, &v, 4);
+	return f;
+}
+
+void imu_cal_eeprom_encode(const t_imu_cal *cal, uint8_t b[IMU_CAL_EEPROM_SIZE])
+{
+	uint16_t crc;
+	int k;
+
+	memset(b, 0, IMU_CAL_EEPROM_SIZE);
+	memcpy(b, "OVIC", 4);
+	b[4] = EE_VERSION;
+	b[5] = IMU_CAL_EEPROM_SIZE;
+	b[6] = cal->board_seq & 0xff;
+	b[7] = cal->board_seq >> 8;
+	put_u32(b + 8, cal->board_id);
+	if (cal->acc_valid) {
+		b[12] |= EE_F_ACC;
+		for (k = 0; k < 3; k++) {
+			put_f(b + 14 + 4 * k, cal->acc_off[k]);
+			put_f(b + 26 + 4 * k, cal->acc_gain[k]);
+		}
+	}
+	if (cal->gnd_loaded) {
+		b[12] |= EE_F_GND;
+		b[13] = (uint8_t)cal->gnd_rotation;
+		put_f(b + 38, (float)(cal->gnd_roll / DEG));
+		put_f(b + 42, (float)(cal->gnd_pitch / DEG));
+	}
+	crc = crc16(b, IMU_CAL_EEPROM_SIZE - 2);
+	b[62] = crc & 0xff;
+	b[63] = crc >> 8;
+}
+
+int imu_cal_eeprom_decode(t_imu_cal *cal, const uint8_t b[IMU_CAL_EEPROM_SIZE])
+{
+	float off[3], gain[3], roll, pitch;
+	bool acc = false, gnd = false;
+	int k;
+
+	if (memcmp(b, "OVIC", 4) != 0)
+		return IMU_EE_EMPTY;
+	if (b[62] != (crc16(b, IMU_CAL_EEPROM_SIZE - 2) & 0xff) || b[63] != crc16(b, IMU_CAL_EEPROM_SIZE - 2) >> 8)
+		return IMU_EE_CORRUPT;
+	if (b[4] != EE_VERSION || b[5] != IMU_CAL_EEPROM_SIZE)
+		return b[4] > EE_VERSION ? IMU_EE_NEWER : IMU_EE_CORRUPT;
+	if (get_u32(b + 8) == 0)
+		return IMU_EE_CORRUPT;
+	if (b[12] & EE_F_ACC) {
+		acc = true;
+		for (k = 0; k < 3; k++) {
+			off[k] = get_f(b + 14 + 4 * k);
+			gain[k] = get_f(b + 26 + 4 * k);
+			acc &= fabsf(off[k]) < MAX_ACCELERATION_BIAS * G &&
+			       gain[k] > MIN_ACCELERATION_SENSITIVITY && gain[k] < MAX_ACCELERATION_SENSITIVITY;
+		}
+		if (!acc)
+			return IMU_EE_CORRUPT;
+	}
+	if (b[12] & EE_F_GND) {
+		roll = get_f(b + 38);
+		pitch = get_f(b + 42);
+		gnd = b[13] <= 3 && fabsf(roll) * DEG < MOUNT_MAX && fabsf(pitch) * DEG < MOUNT_MAX;
+		if (!gnd)
+			return IMU_EE_CORRUPT;
+	}
+	cal->board_id = get_u32(b + 8);
+	cal->board_seq = (uint16_t)(b[6] | b[7] << 8);
+	cal->acc_valid = acc;
+	for (k = 0; k < 3; k++) {
+		cal->acc_off[k] = acc ? off[k] : 0;
+		cal->acc_gain[k] = acc ? gain[k] : 1.0f;
+	}
+	if (gnd && !(cal->gnd_loaded && cal->gnd_rotation == b[13] &&
+		     fabsf(cal->gnd_roll - (float)(roll * DEG)) < 1e-3f &&
+		     fabsf(cal->gnd_pitch - (float)(pitch * DEG)) < 1e-3f))
+		cal->ofs_loaded = false;   // another ground measurement than the offset was learned on
+	cal->gnd_loaded = gnd;
+	if (gnd) {
+		cal->gnd_rotation = b[13];
+		cal->gnd_roll = (float)(roll * DEG);
+		cal->gnd_pitch = (float)(pitch * DEG);
+	} else {
+		cal->ofs_loaded = false;
+	}
+	mount_select(cal, false);
+	return IMU_EE_VALID;
 }
 
 /* --------------------------------------------------------- application -- */
@@ -394,8 +606,8 @@ int imu_cal_learn_mount(t_imu_cal *cal, int rotation, bool flying, bool straight
 	// would take the offsets and make the attitude worse while circling
 	if (!cal->learn || !(cal->acc_valid || cal->new_acc))
 		return 0;
-	// measured on the ground: that is the reference
-	if ((cal->mount_valid && cal->mount_ground) || (cal->new_mount && cal->next_mount_ground))
+	// measured on the ground in this session: used from the next start
+	if (cal->new_mount && cal->next_mount_ground)
 		return 0;
 	// smoothed: gusts move the instant values all the time
 	for (k = 0; k < 3; k++) {
@@ -424,6 +636,38 @@ int imu_cal_learn_mount(t_imu_cal *cal, int rotation, bool flying, bool straight
 	{
 		double dr = cal->mount_sum_roll / cal->mount_time;
 		double dp = cal->mount_sum_pitch / cal->mount_time;
+
+		/*
+		 * On a ground measurement only a roll offset, limited: the ground
+		 * measurement is the reference, and the fuselage pitch in straight
+		 * flight depends on the airspeed (not level).
+		 */
+		if (cal->mount_valid && cal->mount_ground) {
+			double o = cal->mount_ofs + dr;
+			bool limited = fabs(o) > MOUNT_OFS_MAX;
+
+			if (limited)
+				o = o > 0 ? MOUNT_OFS_MAX : -MOUNT_OFS_MAX;
+			// same as the result waiting for the next start: nothing new
+			if (cal->new_ofs && fabs(o - cal->next_ofs_roll) < MOUNT_MIN_CHANGE)
+				return 0;
+			if (fabs(o - cal->mount_ofs) < MOUNT_MIN_CHANGE) {
+				cal_msg(cal, "mounting: ground measurement confirmed (residual roll %.2f deg%s, "
+					"%.0f s straight flight)\n", dr / DEG,
+					limited ? ", roll offset at the limit of 2 deg: repeat the ground measurement" : "",
+					cal->mount_time);
+				return 0;
+			}
+			cal->next_ofs_rotation = rotation;
+			cal->next_ofs_roll = (float)o;
+			cal->new_ofs = true;
+			cal->dirty = true;
+			cal_msg(cal, "mounting: roll offset %+.1f deg on the ground measurement from %.0f s "
+				"straight flight%s (used from the next start)\n", o / DEG, cal->mount_time,
+				limited ? ", limited to 2 deg: repeat the ground measurement" : "");
+			return 1;
+		}
+
 		double r0 = cal->mount_valid ? cal->mount_roll : 0.0;
 		double p0 = cal->mount_valid ? cal->mount_pitch : 0.0;
 		double r = r0 + dr, p = p0 + dp;
@@ -537,6 +781,7 @@ int imu_cal_learn_mount_ground(t_imu_cal *cal, int rotation, const float f[3], c
 bool imu_cal_apply(t_imu_cal *cal)
 {
 	bool changed = false;
+	float roll = cal->mount_roll, pitch = cal->mount_pitch;
 	int k;
 
 	if (cal->new_acc && (!cal->acc_valid || memcmp(cal->acc_off, cal->next_acc_off, sizeof(cal->acc_off)) ||
@@ -546,16 +791,38 @@ bool imu_cal_apply(t_imu_cal *cal)
 			cal->acc_gain[k] = cal->next_acc_gain[k];
 		}
 		cal->acc_valid = true;
+		cal->board_dirty = true;
 		changed = true;
 	}
-	if (cal->new_mount && (!cal->mount_valid || cal->mount_roll != cal->next_mount_roll ||
-			       cal->mount_pitch != cal->next_mount_pitch || cal->mount_ground != cal->next_mount_ground)) {
-		cal->mount_rotation = cal->next_mount_rotation;
-		cal->mount_roll = cal->next_mount_roll;
-		cal->mount_pitch = cal->next_mount_pitch;
-		cal->mount_ground = cal->next_mount_ground;
-		cal->mount_valid = cal->mount_loaded = true;
-		mount_matrix(cal);
+	cal->new_acc = false;
+	if (cal->new_mount) {
+		if (cal->next_mount_ground) {
+			if (!cal->gnd_loaded || cal->gnd_rotation != cal->next_mount_rotation ||
+			    cal->gnd_roll != cal->next_mount_roll || cal->gnd_pitch != cal->next_mount_pitch) {
+				cal->gnd_loaded = true;
+				cal->gnd_rotation = cal->next_mount_rotation;
+				cal->gnd_roll = cal->next_mount_roll;
+				cal->gnd_pitch = cal->next_mount_pitch;
+				cal->board_dirty = true;
+			}
+			// a roll offset from flight belonged to the old measurement
+			cal->ofs_loaded = cal->new_ofs = false;
+		} else {
+			cal->flt_loaded = true;
+			cal->flt_rotation = cal->next_mount_rotation;
+			cal->flt_roll = cal->next_mount_roll;
+			cal->flt_pitch = cal->next_mount_pitch;
+		}
+		cal->new_mount = false;
+	}
+	if (cal->new_ofs) {
+		cal->ofs_loaded = true;
+		cal->ofs_rotation = cal->next_ofs_rotation;
+		cal->ofs_roll = cal->next_ofs_roll;
+		cal->new_ofs = false;
+	}
+	mount_select(cal, false);
+	if (cal->mount_roll != roll || cal->mount_pitch != pitch) {
 		// the flight learner starts from the new trim
 		cal->mount_sum_roll = cal->mount_sum_pitch = cal->mount_time = cal->mount_saved_at = 0;
 		changed = true;
@@ -582,6 +849,10 @@ int imu_cal_write_status(const t_imu_cal *cal, const char *path, const char *con
 			cal->acc_gain[0], cal->acc_gain[1], cal->acc_gain[2]);
 	else
 		fprintf(fp, "Accelerometer: NOT CALIBRATED - no attitude and wind to XCSoar\n");
+	if (cal->board_present)
+		fprintf(fp, "Storage: sensorboard EEPROM (board %08x) and file\n", (unsigned)cal->board_id);
+	else
+		fprintf(fp, "Storage: file only (no sensorboard EEPROM)\n");
 
 	if (cal->acc_complete) {
 		fprintf(fp, "Six sides: complete, calibration in use\n");
@@ -604,18 +875,30 @@ int imu_cal_write_status(const t_imu_cal *cal, const char *path, const char *con
 			fprintf(fp, "  now: %s - hold still\n", side[cal->acc_seen]);
 	}
 
-	if (cal->mount_valid)
-		fprintf(fp, "Mounting: roll %+.1f pitch %+.1f deg (%s)\n", cal->mount_roll / DEG, cal->mount_pitch / DEG,
-			cal->mount_ground ? "ground measurement" : "learned in flight");
-	else if (cal->mount_loaded)
+	if (cal->mount_valid && cal->mount_ground)
+		fprintf(fp, "Mounting: roll %+.1f pitch %+.1f deg (ground measurement%s)\n",
+			cal->gnd_roll / DEG, cal->gnd_pitch / DEG, cal->board_present ? ", in the sensorboard" : "");
+	else if (cal->mount_valid)
+		fprintf(fp, "Mounting: roll %+.1f pitch %+.1f deg (learned in flight)\n",
+			cal->mount_roll / DEG, cal->mount_pitch / DEG);
+	else if (cal->gnd_loaded || cal->flt_loaded)
 		fprintf(fp, "Mounting: stored for another panel rotation, not used\n");
 	else
 		fprintf(fp, "Mounting: not set\n");
-	if (cal->new_mount && !cal->mount_valid)
+	if (cal->mount_valid && cal->mount_ground)
+		fprintf(fp, "  roll offset from flight: %+.1f deg (at most 2), pitch as measured\n",
+			cal->mount_ofs / DEG);
+	if (cal->new_mount && cal->next_mount_ground)
+		fprintf(fp, "  new ground measurement: roll %+.1f pitch %+.1f deg\n",
+			cal->next_mount_roll / DEG, cal->next_mount_pitch / DEG);
+	else if (cal->new_mount)
 		fprintf(fp, "  new: roll %+.1f pitch %+.1f deg, used from the next start\n",
 			cal->next_mount_roll / DEG, cal->next_mount_pitch / DEG);
-	if (!(cal->mount_valid && cal->mount_ground) && (cal->acc_valid || cal->new_acc) && cal->learn)
-		fprintf(fp, "  learning in calm straight flight: %.0f s (first result after %.0f s)\n",
+	if (cal->new_ofs)
+		fprintf(fp, "  new roll offset: %+.1f deg, used from the next start\n", cal->next_ofs_roll / DEG);
+	if ((cal->acc_valid || cal->new_acc) && cal->learn)
+		fprintf(fp, "  learning in calm straight flight%s: %.0f s (first result after %.0f s)\n",
+			cal->mount_valid && cal->mount_ground ? " (roll offset only)" : "",
 			cal->mount_time, MOUNT_FIRST);
 	switch (cal->gm_state) {
 	case IMU_GM_MEASURING:
