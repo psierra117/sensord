@@ -1,6 +1,6 @@
 # Vario fusion: simulator, replay and evaluation
 
-Tools to develop and check the inertial vario fusion (`vario_fusion.c`)
+Tools to develop and check the inertial vario fusion (`fusion/vario_fusion.c`)
 without hardware, and later with real flight logs.
 
 | File | Purpose |
@@ -8,7 +8,7 @@ without hardware, and later with real flight logs.
 | `simulate.py` | Glider flight simulator. Writes sensor data in the format of sensord's `raw_log` plus a truth file. |
 | `../fusion_replay.c` | Runs the current sensord vario (Kalman on the TEK pressure) and the new fusion on a raw log. Build with `make fusion_replay`. |
 | `evaluate.py` | Compares both against the simulator truth, writes metrics and a plot. |
-| `evaluate_wind.py` | Heading and wind (`heading_wind.c`) against the truth: RMS/max straight vs. turning, time to first valid wind, magnetometer on/off time, `--plot`. |
+| `evaluate_wind.py` | Heading and wind (`fusion/heading_wind.c`) against the truth: RMS/max straight vs. turning, time to first valid wind, magnetometer on/off time, `--plot`. |
 | `run_all.sh` | All scenarios in one go. |
 
 ```
@@ -131,7 +131,7 @@ Panel flex that grows with the load factor is not observable and hurts pull-ups.
 
 ## Heading and wind (2026-12-06)
 
-`heading_wind.c` is an EKF with 12 states: heading, heading-rate bias,
+`fusion/heading_wind.c` is an EKF with 12 states: heading, heading-rate bias,
 wind N/E, earth field N/E/D, magnetometer bias X/Y/Z, magnetometer heading
 offset, GNSS latency. Its output is Larus-compatible ($PLARA/$PLARW for the
 XCSoar Larus driver); the algorithm is our own. The heading is driven by
@@ -167,7 +167,7 @@ heading wrong (vertical field 44 uT) and also improved the vario.
 
 ## IMU self calibration after Larus (2026-12-06)
 
-`imu_cal.c` ports two procedures of the Larus flight sensor (see the file
+`fusion/imu_cal.c` ports two procedures of the Larus flight sensor (see the file
 header): the six position accelerometer calibration and the mounting trim.
 The simulator models one device over several flights with `--device N`
 (accelerometer offset independent of the seed, sigma `--acc-bias`);

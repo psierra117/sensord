@@ -31,8 +31,10 @@ nutzt:
   (automatisch im Geradeausflug). Die Verfahren stammen aus der
   Larus-Firmware (siehe Abschnitt 12).
 
-sensord_fusion ist ein **eigenes Paket neben dem klassischen sensord**. Es
-läuft immer nur einer von beiden; welcher, wählt man in XCSoar.
+sensord_fusion wird **zusammen mit dem klassischen sensord** gebaut und
+installiert, aus demselben Repository und demselben Rezept. Der klassische
+sensord bleibt unverändert und ist ab Werk aktiv. Welcher von beiden läuft,
+wählt man in XCSoar.
 
 ## 2. Überblick
 
@@ -61,14 +63,22 @@ stören.
 
 | Datei | Aufgabe |
 |---|---|
-| `mpu9150.c` | IMU-Treiber, Einbaulage, Gyro-Kalibrierung, Magnetometer (AK8975) |
-| `vario_fusion.c` | Lage (Mahony-Filter) und Kalman-Filter für Höhe, Steigen, Fahrt und Anstellwinkel; daraus das TE-Vario |
-| `heading_wind.c` | erweitertes Kalman-Filter (12 Zustände) für Kurs, Wind, Magnetometer-Kalibrierung und GPS-Verzögerung |
-| `imu_cal.c` | Selbstkalibrierung nach Larus: Beschleunigungssensor (6 Lagen), Einbaulage, Speicherung in `<config>.cal` |
-| `xcsoar_link.c` | nicht blockierende TCP-Verbindungen zu XCSoar |
-| `nmea.c` | `$POV`-, `$PLARA`- und `$PLARW`-Sätze; liest `$GPRMC` und `$POV,C` |
-| `main.c` | Messschleife (12,5 ms), Konfiguration, Logs, Umschaltung per SIGHUP |
+| `fusion/mpu9150.c` | IMU-Treiber, Einbaulage, Gyro-Kalibrierung, Magnetometer (AK8975) |
+| `fusion/vario_fusion.c` | Lage (Mahony-Filter) und Kalman-Filter für Höhe, Steigen, Fahrt und Anstellwinkel; daraus das TE-Vario |
+| `fusion/heading_wind.c` | erweitertes Kalman-Filter (12 Zustände) für Kurs, Wind, Magnetometer-Kalibrierung und GPS-Verzögerung |
+| `fusion/imu_cal.c` | Selbstkalibrierung nach Larus: Beschleunigungssensor (6 Lagen), Einbaulage, Speicherung in `<config>.cal` |
+| `fusion/imu_eeprom.c` | Kalibrierung im EEPROM des Sensorboards |
+| `fusion/xcsoar_link.c` | nicht blockierende TCP-Verbindungen zu XCSoar |
+| `fusion/nmea.c` | `$POV`-, `$PLARA`- und `$PLARW`-Sätze; liest `$GPRMC` und `$POV,C` |
+| `fusion/main.c` | Messschleife (12,5 ms), Konfiguration, Logs, Umschaltung per SIGHUP |
 | `tools/` | Simulator, Replay und Auswertung (siehe Abschnitt 10) |
+| `openvario/` | Startskript, Umschalter, Kalibrierskripte, XCSoar-Werkzeuge, `Fusion.xci` |
+
+Die Dateien im Hauptordner sind der **klassische sensord, unverändert**
+wie im offiziellen `master`. sensord_fusion hat eigene Fassungen von
+`main.c`, `nmea.c`, `24c16.c`, `cmdline_parser.c` und `configfile_parser.c`
+in `fusion/` und nutzt die Treiber der Drucksensoren gemeinsam mit dem
+klassischen sensord, ohne sie zu ändern.
 
 ## 3. Funktionen im Vergleich
 
@@ -92,33 +102,55 @@ Ergebnisse im Simulator (Mittel über mehrere Flüge):
 
 ## 4. Installation
 
-sensord_fusion ist ab dem Image mit meta-openvario Branch `sensord-fusion`
-dabei (OpenVario 5.1, scarthgap). Das Rezept dort baut nur dieses
-Repository; alles Weitere installiert `make install-fusion` aus dem Ordner
-`openvario/`:
+Das sensord-Rezept von meta-openvario baut beide Programme (`make`) und
+installiert sie mit `make install-openvario`. Es gibt **einen Dienst**
+(`sensord.service`) und **eine Konfiguration** (`/opt/conf/sensord.conf`):
 
-| | sensord (Original) | sensord_fusion |
+| | klassischer sensord | sensord_fusion |
 |---|---|---|
-| Rezept | `sensord_0.3.5.bb` | `sensord-fusion_git.bb` |
-| Programm | `/opt/bin/sensord` | `/opt/bin/sensord_fusion` |
-| Config | `/opt/conf/sensord.conf` | `/opt/conf/sensord_fusion.conf` |
-| Dienst | `sensord.service` (ab Werk **an**) | `sensord-fusion.service` (ab Werk **aus**) |
+| Programm | `/opt/bin/sensord_classic` | `/opt/bin/sensord_fusion` |
+| Auswahl in `sensord.conf` | `sensord_variant classic` (ab Werk) | `sensord_variant fusion` |
+| Dienst | `sensord.service` | `sensord.service` |
+| Kalibrierung Drucksensoren | `sensorcal` | `sensorcal` |
+
+`/opt/bin/sensord` ist ein kleines Startskript: Es liest `sensord_variant`
+aus der Konfiguration und startet das passende Programm mit denselben
+Argumenten. Fehlt die Zeile, läuft der klassische sensord. Der klassische
+sensord liest die Zeilen von sensord_fusion nicht; er sieht in der
+Konfiguration genau dieselben Einstellungen wie bisher.
+
+Weil es nur einen Dienst gibt, funktioniert alles, was das System mit
+`sensord.service` macht, für beide gleich: *System Services* in XCSoar, die
+Sensor-Kalibrierung unter *System Tools* (stoppt sensord vorher) und die
+Sicherung des Dienstzustands bei einem Systemupdate. `sensord.conf` liegt
+auf der Datenpartition; die Wahl und die IMU-Kalibrierung (`sensord.cal`
+daneben) überstehen damit auch ein Systemupdate.
 
 Dazu gehören:
-- `/usr/bin/sensord-fusion-select`: wählt den Sensordienst (classic/fusion).
-- `/usr/bin/sensord-fusion-vario-mode`: schaltet das Vario um.
+- `/usr/bin/sensord-variant classic|fusion|status`: wählt das Programm
+  und startet sensord neu.
+- `/usr/bin/sensord-fusion-vario-mode`: schaltet das Vario von
+  sensord_fusion um (6.1).
 - `/usr/bin/sensord-fusion-imucal`: IMU-Kalibrierung (7.1, 7.2).
 - sechs Einträge in den XCSoar *System Tools*
-  (`/usr/libexec/xcsoar/system-tools`): Sensordienst wählen und
+  (`/usr/libexec/xcsoar/system-tools`): sensord wählen und
   IMU-Kalibrierung.
 - die XCSoar-Menüdatei `Fusion.xci`. Das OpenVario-Menü kopiert sie beim
   nächsten Start nach `data/XCSoarData/input/`.
 
-Das XCSoar-Profil, das OpenVario-Menü und XCSoar selbst bleiben unverändert.
+Das XCSoar-Profil, das OpenVario-Menü, `sensord.service` und XCSoar selbst
+bleiben unverändert.
 
-**Immer nur ein Dienst:** Die beiden Dienste schließen sich gegenseitig aus
-(`Conflicts=`). `sensord-fusion-select` deaktiviert den anderen, damit die
-Wahl auch nach einem Neustart gilt.
+**variod:** sensord_fusion ist nicht für variod gemacht. `sensord-variant
+fusion` schaltet variod ab (wie das OpenVario-Menü es tut, wenn XCSoar
+gewählt ist). `sensord-variant classic` schaltet variod wieder ein, wenn
+OpenSoar die gewählte Anwendung ist. Wer mit sensord_fusion später im
+OpenVario-Menü auf OpenSoar wechselt, bekommt variod vom Menü wieder
+eingeschaltet; diese Kombination wird nicht unterstützt.
+
+**Alte Konfiguration:** Eine `sensord.conf` von vor sensord_fusion hat keine
+IMU-Zeilen. `sensord-variant fusion` ergänzt dann die Standardwerte
+(`imu_sensor`, `vario_fusion on`, Ports 4353/8880/8881).
 
 ## 5. Einrichtung in XCSoar
 
@@ -126,8 +158,8 @@ Wahl auch nach einem Neustart gilt.
 
 Die Geräte werden **von Hand** unter *Konfiguration → Geräte* eingetragen,
 jeweils mit Port-Typ **„TCP port“**. Das Paket ändert das XCSoar-Profil
-nicht. Alle können dauerhaft eingetragen bleiben; es verbindet sich nur der
-laufende Dienst.
+nicht. Alle können dauerhaft eingetragen bleiben; B und D bleiben beim
+klassischen sensord einfach ohne Verbindung.
 
 | Gerät | Port | Treiber | Zweck |
 |---|---|---|---|
@@ -144,8 +176,8 @@ Vario- und Druckwerte an. Gerät A also auf 4353 stellen. Das gilt für den
 klassischen sensord genauso.
 
 XCSoar bietet für „TCP port“ nur feste Portnummern an (4353, 4352, 10110,
-2000, 4000, 23, 8880, 8881, 8882). Deshalb nutzen beide Dienste 4353; es läuft
-ohnehin immer nur einer. 4352 bleibt frei, den braucht variod unter OpenSoar.
+2000, 4000, 23, 8880, 8881, 8882). Beide Programme senden an 4353; es läuft
+ohnehin immer nur eines. 4352 bleibt frei, den braucht variod unter OpenSoar.
 
 Kurz zum Eintragen:
 
@@ -175,16 +207,17 @@ Im Quickmenü unter **Vario → SENSORD** gibt es vier Knöpfe:
 
 | Knopf | Wirkung |
 |---|---|
-| **Sensord Original** | startet das klassische sensord; sensord_fusion geht aus |
-| **Sensord Fusion** | startet sensord_fusion; das klassische geht aus |
+| **Sensord Original** | startet sensord als klassischen sensord neu |
+| **Sensord Fusion** | startet sensord als sensord_fusion neu, schaltet variod ab |
 | **Vario Classic** | sensord_fusion sendet das Vario wie das Original |
 | **Vario Enhanced** | sensord_fusion sendet das Vario mit IMU |
 
 - **Vario Classic/Enhanced** schaltet sofort um, ohne Neustart, und geht auch
   im Flug.
-- **Sensord Original/Fusion** startet den Dienst neu. Das Vario fehlt dabei
+- **Sensord Original/Fusion** startet sensord neu. Das Vario fehlt dabei
   1–2 s.
-- Die Wahl bleibt nach dem Ausschalten erhalten.
+- Die Wahl steht in `sensord.conf` und bleibt nach dem Ausschalten und nach
+  einem Systemupdate erhalten.
 
 Ohne `Fusion.xci` geht das Umschalten unter *Konfiguration → Setup →
 System Tools* mit **„Sensor daemon: sensord fusion“** und **„Sensor daemon:
@@ -214,7 +247,7 @@ Neu flashen ist dafür nicht nötig.
    Dafür braucht es GPS und Fahrt, am Boden also eventuell erst im Flug.
 6. **Log ansehen** (nur mit Shell-Zugang):
    ```
-   journalctl -u sensord-fusion -b
+   journalctl -u sensord -b
    ```
    Dort stehen erkannte Einbaulage, Gyro-Nullpunkt, „Vario fusion: aligned“,
    Verbindungen und Magnetometer-Status.
@@ -286,7 +319,7 @@ Windfehler damit 3- bis 6-mal so groß. Deshalb gilt:
 
    Im Simulator lag die Genauigkeit bei 3 mm/s².
 5. Die Werte stehen im EEPROM des Sensorboards und zusätzlich in
-   `/opt/conf/sensord_fusion.cal` (Zeile `acc`), siehe 7.3.
+   `sensord.cal` neben `sensord.conf` (Zeile `acc`), siehe 7.3.
 
 **Zurücksetzen:** *System Tools* > **IMU calibration: reset**, oder
 `sensord-fusion-imucal reset`. Das löscht die `.cal`-Datei und den Block im
@@ -352,7 +385,12 @@ Geradeausflug gelten Längs- und Querneigung als 0°.
 
 ### 7.3 Speicherort
 
-| Was | EEPROM Sensorboard | `.cal`-Datei |
+Die Datei heißt `sensord.cal` und liegt neben `sensord.conf`. Auf dem
+OpenVario ist `/opt/conf/sensord.conf` ein Link auf die Datenpartition;
+sensord_fusion legt die Datei neben das Ziel des Links. Sie übersteht damit
+ein Systemupdate.
+
+| Was | EEPROM Sensorboard | `sensord.cal` |
 |---|---|---|
 | Beschleunigungssensor (sechs Seiten) | ja | ja |
 | Einbaulage, Bodenmessung | ja | ja |
@@ -393,12 +431,17 @@ Geradeausflug gelten Längs- und Querneigung als 0°.
 | **Beschleunigungssensor nicht kalibriert** | Vario läuft (am Boden lernt die Fusion, was der Sensor als 1 g zeigt). Lage und Wind gehen nicht an XCSoar, das Log nennt die Abhilfe (Abschnitt 7.1). |
 | **Gyro-Nullpunkt im Flug** | wird nur im Geradeausflug nachgeführt; nach dem Kreisen erst 10 s später wieder (Kreisflug-Erkennung nach Larus: ein über 4°/s, aus unter 0,5°/s) |
 
-## 9. Konfiguration (`/opt/conf/sensord_fusion.conf`)
+## 9. Konfiguration (`/opt/conf/sensord.conf`)
 
-Für den Normalfall muss nichts geändert werden. Die wichtigsten Schlüssel:
+sensord_fusion liest dieselbe Datei wie der klassische sensord, mit allen
+klassischen Einstellungen (Drucksensoren, Kompensation). Die Schlüssel von
+sensord_fusion stehen im unteren Teil; der klassische sensord überspringt
+sie. Für den Normalfall muss nichts geändert werden. Die wichtigsten
+Schlüssel:
 
 | Schlüssel | Standard | Bedeutung |
 |---|---|---|
+| `sensord_variant classic\|fusion` | `classic` | welches Programm `/opt/bin/sensord` startet; `sensord-variant` setzt diesen Wert |
 | `imu_sensor 0x68 1` | an | IMU einschalten (Adresse, I2C-Bus) |
 | `vario_fusion on\|te` | `on` | `on` = Vario Classic, `te` = Vario Enhanced; das Menü setzt diesen Wert |
 | `xcsoar_port` | 4353 | Hauptverbindung zu XCSoar |
@@ -494,9 +537,9 @@ Einzelheiten zu Algorithmen und Ergebnissen stehen in `tools/sim/README.md`.
 
   | sensord_fusion | Larus-Vorlage |
   |---|---|
-  | `imu_cal.c`: Kalibrierung des Beschleunigungssensors in 6 Lagen | `NAV_Algorithms/organizer.cpp` `manage_acceleration_calibration`, `organizer.h` `set_acceleration_calibration`, Grenzwerte aus `NAV_tuning_parameters.h` |
-  | `imu_cal.c`: Einbaulage im Geradeausflug | `NAV_Algorithms/organizer.cpp` `fine_tune_sensor_orientation` |
-  | `vario_fusion.c`: Kreisflug-Erkennung (4°/s, 0,5°/s, 10 s), Gyro-Nullpunkt nur im Geradeausflug | `NAV_Algorithms/AHRS.cpp` `update_circling_state`, Integrator nur in `STRAIGHT_FLIGHT`; Werte aus `NAV_tuning_parameters.h` |
+  | `fusion/imu_cal.c`: Kalibrierung des Beschleunigungssensors in 6 Lagen | `NAV_Algorithms/organizer.cpp` `manage_acceleration_calibration`, `organizer.h` `set_acceleration_calibration`, Grenzwerte aus `NAV_tuning_parameters.h` |
+  | `fusion/imu_cal.c`: Einbaulage im Geradeausflug | `NAV_Algorithms/organizer.cpp` `fine_tune_sensor_orientation` |
+  | `fusion/vario_fusion.c`: Kreisflug-Erkennung (4°/s, 0,5°/s, 10 s), Gyro-Nullpunkt nur im Geradeausflug | `NAV_Algorithms/AHRS.cpp` `update_circling_state`, Integrator nur in `STRAIGHT_FLIGHT`; Werte aus `NAV_tuning_parameters.h` |
 
   Die Dateien tragen den Hinweis auf Herkunft und Urheber. Beide Projekte
   stehen unter GPL-3.0-or-later; die übernommenen Teile bleiben unter dieser

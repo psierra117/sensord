@@ -37,9 +37,9 @@
 
 #include "../KalmanFilter1d.h"
 #include "../vario.h"
-#include "../vario_fusion.h"
-#include "../heading_wind.h"
-#include "../imu_cal.h"
+#include "../fusion/vario_fusion.h"
+#include "../fusion/heading_wind.h"
+#include "../fusion/imu_cal.h"
 
 #include <math.h>
 #include <stdbool.h>

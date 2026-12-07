@@ -9,8 +9,10 @@
 # SIGHUP without a restart. Only the first switch from a config without
 # vario fusion restarts sensord.
 
-CONF=/opt/conf/sensord_fusion.conf
-UNIT=sensord-fusion.service
+# the target of the link to the data partition: sed -i must not replace
+# the link by a file
+CONF=$(readlink -f /opt/conf/sensord.conf)
+UNIT=sensord.service
 
 current() {
 	sed -n 's/^[[:space:]]*vario_fusion[[:space:]]\+\([a-z]*\).*/\1/p' "$CONF" | tail -n 1
@@ -34,9 +36,9 @@ else
 fi
 sync
 
-# only if sensord_fusion is the running sensor daemon; never start it here
-# (that would stop the classic sensord)
-if systemctl -q is-active "$UNIT"; then
+# only if sensord_fusion is the running sensor daemon; never start or
+# select it here
+if systemctl -q is-active "$UNIT" && pidof sensord_fusion >/dev/null; then
 	if [ -n "$cur" ]; then
 		systemctl kill -s HUP "$UNIT"
 	else

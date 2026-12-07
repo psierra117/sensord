@@ -31,7 +31,6 @@ bool g_foreground = false;
 bool g_inetd = false;
 bool g_secordcomp = false;
 bool tj = false;
-bool g_imu_eeprom_erase = false;
 
 FILE *fp_sensordata=NULL;
 FILE *fp_datalog=NULL;
@@ -54,11 +53,10 @@ void cmdline_parser(int argc, char **argv, t_io_mode *io_mode){
 	"  -r [filename]   record measurement values to file\n"\
 	"  -s              second order temperature compensation for MS5611 enable\n"\
 	"  -p [filename]   use values from file instead of measuring\n"\
-	"  -E              erase the IMU calibration in the sensorboard EEPROM and exit\n"\
 	"\n";
 
 	// check commandline arguments
-	while ((c = getopt (argc, argv, "vd::fijlhr:p:c:sE")) != -1)
+	while ((c = getopt (argc, argv, "vd::fijlhr:p:c:s")) != -1)
 	{
 		switch (c) {
 			case 'v':
@@ -117,10 +115,6 @@ void cmdline_parser(int argc, char **argv, t_io_mode *io_mode){
 				// inetd mode
 				g_foreground = true;
 				g_inetd = true;
-				break;
-
-			case 'E':
-				g_imu_eeprom_erase = true;
 				break;
 
 			case 'j':

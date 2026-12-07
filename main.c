@@ -25,12 +25,6 @@
 #include "ms5611.h"
 #include "ams5915.h"
 #include "ads1110.h"
-#include "mpu9150.h"
-#include "vario_fusion.h"
-#include "heading_wind.h"
-#include "imu_cal.h"
-#include "imu_eeprom.h"
-#include "xcsoar_link.h"
 #include "configfile_parser.h"
 #include "vario.h"
 #include "AirDensity.h"
@@ -63,36 +57,6 @@ static t_ms5611 tep_sensor;
 static t_ams5915 dynamic_sensor;
 static t_ads1110 voltage_sensor;
 static t_ds2482 temp_sensor;
-static t_mpu9150 imu_sensor;
-
-// inertial vario fusion (config: vario_fusion)
-static t_vario_fusion fusion;
-static bool fusion_active = false;
-
-// raw sensor data log (config: raw_log)
-static FILE *fp_rawlog = NULL;
-
-// heading and wind (config: gnss_input), LARUS output (config: larus_output)
-static t_heading_wind heading_wind;
-static t_xcsoar_link larus_link, gnss_link;
-static bool gnss_new = false;
-static float gnss_vn, gnss_ve;
-
-// settings from XCSoar ($POV,C on the main connection)
-static float xcs_overload = 1.0f;
-static float aoa_coeff_config;
-static char back_rx[1024];
-static int back_len = 0;
-static void xcsoar_setting(const char *line, void *ctx);
-
-// SIGHUP: re-read the vario source (vario_fusion on|te) from the config file
-static volatile sig_atomic_t reload_requested = 0;
-// SIGUSR1: start the six position accelerometer calibration,
-// SIGUSR2: measure the mounting on the ground (sensord-fusion-imucal)
-static volatile sig_atomic_t acc_cal_requested = 0, mount_ground_requested = 0;
-#define IMU_CAL_STATUS "/run/sensord-fusion-imucal"
-// why the fusion was restarted from here (NULL: by its own safety net)
-static const char *fusion_restart_why;
 
 
 // configuration object
@@ -117,150 +81,6 @@ static t_io_mode io_mode;
 * @date 17.04.2014 born
 *
 */
-/*
- * Last good gyro bias, next to the config file (<config>.gyro): sensord
- * restarted in flight cannot calibrate in a turn, and a calibration in
- * a slight steady turn must not replace a good value from the ground.
- */
-#define BIAS_FILE_MAX_DIFF 2.0f     // deg/s, larger: calibration not trusted
-#define BIAS_STILL_SPREAD 0.5f      // deg/s, below: standing still for sure
-
-// IMU self calibration (Larus procedures), file <config>.cal
-static t_imu_cal imu_cal;
-static char imu_cal_name[80];
-static bool imu_trusted_warned;
-
-/* <config file without .conf><ext>, empty if no config file */
-static void config_derived_name(char *name, size_t size, const char *ext)
-{
-	char *dot;
-
-	name[0] = '\0';
-	if (config_filename[0] == '\0')
-		return;
-	snprintf(name, size, "%s", config_filename);
-	dot = strrchr(name, '.');
-	if (dot != NULL && strcmp(dot, ".conf") == 0)
-		*dot = '\0';
-	strncat(name, ext, size - strlen(name) - 1);
-}
-
-/* attitude and wind to XCSoar: only with a calibrated accelerometer, an
- * uncalibrated MPU-9150 may show several degrees of tilt (imu_require_cal) */
-static bool imu_trusted(void)
-{
-	return imu_cal.acc_valid || !config.imu_require_cal;
-}
-
-static void imu_cal_save_if_new(void)
-{
-	static int timer = 0;
-
-	// at most every 10 s
-	if (!imu_cal.dirty || imu_cal_name[0] == '\0' || ++timer < 800)
-		return;
-	timer = 0;
-	if (imu_cal_save(&imu_cal, imu_cal_name) == 0)
-		fprintf(stderr, "IMU calibration: saved to %s\n", imu_cal_name);
-}
-
-static void gyro_bias_file(int cal_ok)
-{
-	char name[80];
-	float stored[3];
-	int have = 0, k;
-	float diff = 0.0f;
-	FILE *fp;
-
-	config_derived_name(name, sizeof(name), ".gyro");
-	if (name[0] == '\0')
-		return;
-
-	fp = fopen(name, "r");
-	if (fp != NULL) {
-		have = fscanf(fp, "%f %f %f", &stored[0], &stored[1], &stored[2]) == 3;
-		fclose(fp);
-		for (k = 0; have && k < 3; k++)
-			if (!isfinite(stored[k]) || fabsf(stored[k]) > 30.0f)
-				have = 0;
-	}
-
-	if (!cal_ok) {
-		if (have) {
-			mpu9150_set_gyro_bias(&imu_sensor, stored);
-			fprintf(stderr, "MPU9150: using the last good gyro bias %.3f %.3f %.3f deg/s from %s\n",
-				stored[0], stored[1], stored[2], name);
-		}
-		return;
-	}
-
-	for (k = 0; have && k < 3; k++)
-		diff = fmaxf(diff, fabsf(imu_sensor.gyro_bias[k] - stored[k]));
-
-	if (have && diff > BIAS_FILE_MAX_DIFF && imu_sensor.cal_spread > BIAS_STILL_SPREAD) {
-		// probably a slow steady turn: keep the stored value
-		mpu9150_set_gyro_bias(&imu_sensor, stored);
-		fprintf(stderr, "MPU9150: calibration differs %.1f deg/s from the last good gyro bias, using %s\n",
-			diff, name);
-		return;
-	}
-
-	if (!have || diff > 0.1f) {
-		fp = fopen(name, "w");
-		if (fp != NULL) {
-			fprintf(fp, "%.4f %.4f %.4f\n", imu_sensor.gyro_bias[0], imu_sensor.gyro_bias[1],
-				imu_sensor.gyro_bias[2]);
-			fclose(fp);
-		}
-	}
-}
-
-static void sighupHandler(int sig_num)
-{
-	(void)sig_num;
-	reload_requested = 1;
-}
-
-static void sigusrHandler(int sig_num)
-{
-	if (sig_num == SIGUSR1)
-		acc_cal_requested = 1;
-	else
-		mount_ground_requested = 1;
-}
-
-/*
- * Switch the vario sent to XCSoar without a restart (no new calibration,
- * no gap in flight): only "vario_fusion on|te" is taken from the file.
- * Called from the measurement loop, not from the signal handler.
- */
-static void reload_vario_source(void)
-{
-	FILE *fp;
-	char line[70], key[20], mode[8];
-	bool te = false;
-
-	reload_requested = 0;
-	fp = fopen(config_filename, "r");
-	if (fp == NULL) {
-		fprintf(stderr, "Reload: cannot open %s\n", config_filename);
-		return;
-	}
-	while (fgets(line, sizeof(line), fp) != NULL) {
-		if (sscanf(line, "%19s %7s", key, mode) == 2 && strcmp(key, "vario_fusion") == 0)
-			te = strcmp(mode, "te") == 0;
-	}
-	fclose(fp);
-
-	if (te && !fusion_active) {
-		fprintf(stderr, "Reload: vario fusion is not running (needs restart), vario stays Kalman\n");
-		te = false;
-	}
-	if (te != (bool)config.te_from_fusion)
-		fprintf(stderr, "Reload: vario source now %s\n", te ? "fusion" : "Kalman filter (TEK)");
-	config.te_from_fusion = te;
-}
-
 static void sigintHandler(int sig_num)
 {
 	(void)sig_num;
@@ -274,9 +94,6 @@ static void sigintHandler(int sig_num)
 	// if sensordata from file
 	if (fp_sensordata != NULL)
 		fclose(fp_sensordata);
-
-	if (fp_rawlog != NULL)
-		fclose(fp_rawlog);
 
 	fprintf(stderr, "Exiting ...\n");
 
@@ -321,39 +138,10 @@ static int NMEA_message_handler(int sock)
 		if ((sock_err = write(sock, s, strlen(s))) < 0) fprintf(stderr, "send failed %s\n",s);
 	}
 
-	// settings from XCSoar on this connection
-	fd_read_lines(sock, back_rx, &back_len, sizeof(back_rx), xcsoar_setting, NULL);
-
-	// LARUS: attitude and heading at 10 Hz, wind at 1 Hz
-	if (larus_link.connected && fusion_active && fusion.kf_init && !imu_trusted() && !imu_trusted_warned) {
-		imu_trusted_warned = true;
-		fprintf(stderr, "LARUS output: accelerometer not calibrated, attitude and wind not sent "
-			"(lay the device on each of its six sides, or imu_require_cal off)\n");
-	}
-	// attitude and wind also wait for the release: after an alignment in
-	// flight the attitude may be off by several degrees at first
-	if (larus_link.connected && fusion_active && fusion.kf_init && fusion.released && imu_trusted()) {
-		if (nmea_counter % 8 == 0) {
-			Compose_PLARA(s, fusion.roll * 57.29578f, fusion.pitch * 57.29578f,
-				      heading_wind.heading_valid, heading_wind.heading * 57.29578f);
-			link_send(&larus_link, s);
-		}
-		if (nmea_counter % 80 == 0 && heading_wind.wind_valid) {
-			float dir, speed;
-			hw_wind_from(&heading_wind, &dir, &speed);
-			Compose_PLARW(s, dir, speed);
-			link_send(&larus_link, s);
-		}
-	}
-
 	if ((nmea_counter++)%4==0)
 	{
 		// Compute Vario
 		vario = ComputeVario(vkf.x_abs_, vkf.x_vel_);
-
-		// the fusion vario is checked against this one (every 4th loop)
-		if (fusion_active && vf_supervise(&fusion, vario, 0.05f))
-			fusion_restart_why = "lasting difference to the classic vario";
 
 		if (config.output_POV_P_Q == 1)
 		{
@@ -374,11 +162,6 @@ static int NMEA_message_handler(int sock)
 
 		if (config.output_POV_E == 1)
 		{
-			// fusion result only when it is running (IMU and pressure data)
-			// and only after it agreed with the classic vario
-			if (config.te_from_fusion && fusion_active && fusion.kf_init && fusion.released)
-				vario = fusion.te_vario;
-
 			if (tep_sensor.valid != 1)
 			{
 				vario = 99;
@@ -395,35 +178,6 @@ static int NMEA_message_handler(int sock)
 			{
 				fprintf(stderr, "send failed\n");
 				return sock_err;
-			}
-		}
-
-		if (imu_sensor.present)
-		{
-			float acc[3], gyro[3];
-
-			// always drain the accumulators, output only if the
-			// mounting orientation is known (body frame sentences)
-			if (mpu9150_take_mean(&imu_sensor, acc, gyro) > 0 &&
-			    config.output_POV_A_G == 1 && imu_sensor.aligned)
-			{
-				result = Compose_Acceleration_POV(&s[0], 'A', acc);
-				if (result != 1)
-					fprintf(stderr, "POV acceleration NMEA Result = %d\n",result);
-				if ((sock_err = write(sock, s, strlen(s))) < 0)
-				{
-					fprintf(stderr, "send failed %s\n",s);
-					return sock_err;
-				}
-
-				result = Compose_Gyro_POV(&s[0], 'G', gyro);
-				if (result != 1)
-					fprintf(stderr, "POV gyro NMEA Result = %d\n",result);
-				if ((sock_err = write(sock, s, strlen(s))) < 0)
-				{
-					fprintf(stderr, "send failed %s\n",s);
-					return sock_err;
-				}
 			}
 		}
 
@@ -448,392 +202,6 @@ static int NMEA_message_handler(int sock)
 	}
 
 	return(sock_err);
-}
-
-/**
-* @brief One step of the inertial vario fusion
-*
-* Called once per measurement loop after the IMU FIFO was read: IMU
-* prediction, then the pressure that was read in this loop (static on odd
-* loops, TEK on even loops) and the dynamic pressure.
-*/
-/*
- * Sensorboard orientation: assembly orientation (standard OpenVario or
- * imu_orientation) turned by the rotation of the device in the panel, which
- * is detected from gravity after the startup calibration.
- */
-static void setup_imu_rotation(void)
-{
-	switch (imu_sensor.rotation_setting) {
-	case IMU_ROTATION_OFF:
-		mpu9150_set_rotation(&imu_sensor, 0, "off");
-		break;
-	case IMU_ROTATION_AUTO:
-		mpu9150_set_rotation(&imu_sensor, 0, "pending");
-		imu_sensor.aligned = false;
-		break;
-	default:
-		mpu9150_set_rotation(&imu_sensor, imu_sensor.rotation_setting, "config");
-		break;
-	}
-}
-
-static void gnss_line(const char *line, void *ctx)
-{
-	float vn, ve;
-
-	(void)ctx;
-	if (Parse_RMC(line, &vn, &ve)) {
-		gnss_vn = vn;
-		gnss_ve = ve;
-		gnss_new = true;
-		if (fusion_active && fusion.kf_init)
-			hw_update_gnss(&heading_wind, vn, ve);
-	}
-}
-
-static void discard_line(const char *line, void *ctx)
-{
-	(void)line;
-	(void)ctx;
-}
-
-/* settings XCSoar sends on the main connection (OpenVario driver) */
-static void xcsoar_setting(const char *line, void *ctx)
-{
-	char key[8];
-	float value;
-
-	(void)ctx;
-	if (!Parse_POV_C(line, key, sizeof(key), &value))
-		return;
-	if (strcmp(key, "WL") == 0 && value > 0.5f && value < 3.0f) {
-		// ballast overload: the angle of attack scales with the mass
-		if (fabsf(value - xcs_overload) > 0.001f)
-			fprintf(stderr, "XCSoar: ballast overload %.3f\n", value);
-		xcs_overload = value;
-		fusion.aoa_coeff = aoa_coeff_config * xcs_overload;
-	}
-}
-
-/*
- * Once per loop: magnetometer, GNSS and LARUS connections (non-blocking)
- */
-static void heading_wind_step(void)
-{
-	if (imu_sensor.mag_present && mpu9150_mag_poll(&imu_sensor) &&
-	    config.gnss_port > 0 && fusion_active && fusion.kf_init) {
-		float m[3];
-		if (mpu9150_mag_body(&imu_sensor, m))
-			hw_update_mag(&heading_wind, m);
-	}
-	imu_cal_save_if_new();
-
-	gnss_new = false;
-	link_poll(&gnss_link);
-	link_read_lines(&gnss_link, gnss_line, NULL);
-
-	// XCSoar sends settings ($PLARS) to the LARUS device: not used
-	link_poll(&larus_link);
-	link_read_lines(&larus_link, discard_line, NULL);
-}
-
-/*
- * Accelerometer calibration (six positions on the ground): independent of
- * the fusion, which does not run with the device lying on its side
- */
-/* names of the six positions (+X up .. -Z up of the sensor) as the
- * housing lies, for the status: from the assembly orientation (landscape) */
-static void imu_side_names(const char *side[6])
-{
-	static const char *const body_up[6] = {
-		"on the display (face down, use a soft cloth)", "on its back (display up)",
-		"on its left edge", "on its right edge",
-		"on its top edge (upside down)", "on its bottom edge (upright)",
-	};
-	int k, i;
-
-	for (k = 0; k < 3; k++)
-		for (i = 0; i < 3; i++)
-			if (imu_sensor.base_index[i] == k) {
-				int up = 2 * i + (imu_sensor.base_sign[i] > 0 ? 0 : 1);
-				side[2 * k] = body_up[up];
-				side[2 * k + 1] = body_up[up ^ 1];
-			}
-}
-
-/* results of the calibration on the ground: use them now, align again */
-static void imu_cal_use_now(void)
-{
-	if (!imu_cal_apply(&imu_cal))
-		return;
-	if (imu_cal.acc_valid) {
-		fusion.g_ref = 9.80665f;
-		imu_sensor.g_ref = 9.80665f;
-	}
-	imu_trusted_warned = false;
-	if (fusion_active) {
-		vf_restart(&fusion);
-		fusion_restart_why = "aligning with the new IMU calibration";
-	}
-	fprintf(stderr, "IMU calibration: in use now\n");
-	// six sides or ground measurement: into the sensorboard (on the ground,
-	// about 25 ms; the IMU FIFO holds 1 s). Learned values only go to the file.
-	if (imu_cal.board_dirty)
-		imu_eeprom_write(&imu_cal);
-	// store at once: the device may be switched off right after
-	if (imu_cal_name[0] != '\0' && imu_cal_save(&imu_cal, imu_cal_name) == 0)
-		fprintf(stderr, "IMU calibration: saved to %s\n", imu_cal_name);
-}
-
-/*
- * No IMU samples (I2C error, chip reset by a supply dip): without them the
- * fusion output would stay at its last value. Back to the classic vario
- * after 0.5 s, and a few attempts to set up the chip again.
- */
-static int imu_idle_loops = 0;
-
-static void imu_watchdog(void)
-{
-	if (imu_idle_loops < 1000000)
-		imu_idle_loops++;
-	if (imu_idle_loops == 40) {
-		fprintf(stderr, "IMU: no data for 0.5 s (%lu bus errors)\n", imu_sensor.errors);
-		if (fusion_active && (fusion.ahrs_init || fusion.kf_init)) {
-			vf_restart(&fusion);
-			fusion_restart_why = "no IMU data";
-		}
-	}
-	// after 5 s, 30 s and 2 min (each attempt stops the loop for 0.1 s)
-	if (imu_idle_loops == 400 || imu_idle_loops == 2400 || imu_idle_loops == 9600) {
-		fprintf(stderr, "IMU: setting up the chip again\n");
-		if (mpu9150_init(&imu_sensor) == 0)
-			mpu9150_mag_init(&imu_sensor);
-		// keep trying to read it in any case
-		imu_sensor.present = true;
-	}
-}
-
-static void imu_cal_acc_step(void)
-{
-	static int status_timer = 0;
-	bool ground = dynamic_sensor.p * 100.0f < IMU_CAL_GROUND_PA;
-	float gs[3], dt = (float)imu_sensor.samples / MPU9150_SAMPLE_RATE_HZ;
-	int k;
-
-	if (acc_cal_requested) {
-		acc_cal_requested = 0;
-		imu_cal_start_acc(&imu_cal);
-	}
-	if (mount_ground_requested) {
-		mount_ground_requested = 0;
-		imu_cal_start_mount_ground(&imu_cal);
-	}
-	for (k = 0; k < 3; k++)
-		gs[k] = imu_sensor.gyro[k] - imu_sensor.gyro_bias[k];
-	if (imu_cal_learn_acc(&imu_cal, imu_sensor.acc_raw, gs, dt, ground))
-		imu_cal_use_now();
-
-	if (imu_cal.gm_state == IMU_GM_MEASURING) {
-		// calibrated specific force in the body frame, without the trim
-		float a[3], f[3];
-		for (k = 0; k < 3; k++)
-			a[k] = imu_sensor.acc_raw[k];
-		imu_cal_acc(&imu_cal, a);
-		for (k = 0; k < 3; k++)
-			f[k] = imu_sensor.axis_sign[k] * a[imu_sensor.axis_index[k]];
-		if (!imu_sensor.aligned)
-			imu_cal.gm_state = IMU_GM_FAILED;
-		else if (imu_cal_learn_mount_ground(&imu_cal, imu_sensor.rotation, f, gs, dt, ground))
-			imu_cal_use_now();
-	}
-
-	// status for sensord-fusion-imucal, twice a second
-	if (++status_timer >= 40) {
-		const char *side[6];
-		status_timer = 0;
-		imu_side_names(side);
-		imu_cal_write_status(&imu_cal, IMU_CAL_STATUS, side, ground, true);
-	}
-}
-
-static void fusion_step(int static_updated, int reject)
-{
-	static bool was_init = false;
-	static unsigned long restarts = 0;
-
-	if (fusion.restarts != restarts) {
-		restarts = fusion.restarts;
-		fprintf(stderr, "Vario fusion: restarted, %s (classic vario until aligned and released)\n",
-			fusion_restart_why ? fusion_restart_why : "implausible values");
-		fusion_restart_why = NULL;
-	}
-	{
-		static bool was_released = false, was_off = false;
-		if (fusion.released != was_released) {
-			was_released = fusion.released;
-			if (was_released)
-				fprintf(stderr, "Vario fusion: agrees with the classic vario, released\n");
-		}
-		if (fusion.sup_off && !was_off) {
-			was_off = true;
-			fprintf(stderr, "Vario fusion: differed from the classic vario %d times, "
-				"classic vario until the next start\n", VF_SUP_MAX_TRIPS);
-		}
-	}
-	if (fusion.kf_init != was_init) {
-		was_init = fusion.kf_init;
-		if (was_init)
-			fprintf(stderr, "Vario fusion: aligned (waited %lu times for steady flight)\n", fusion.align_waits);
-	}
-
-	float f[3], w[3];
-	int n = mpu9150_last_body(&imu_sensor, f, w);
-
-	// dt = time covered by the FIFO samples, not the loop time
-	if (n > 0) {
-		float dt = (float)n / MPU9150_SAMPLE_RATE_HZ;
-
-		vf_predict(&fusion, f, w, dt);
-
-		// self calibration: 1 g reference at rest, mounting trim in
-		// straight flight
-		{
-			bool ground = dynamic_sensor.p * 100.0f < IMU_CAL_GROUND_PA;
-			float wc[3];
-			int k;
-
-			for (k = 0; k < 3; k++)
-				wc[k] = w[k] - fusion.gyro_bias[k];
-			if (ground && fusion.g_ref_time > 3.0f)
-				imu_cal_learn_gref(&imu_cal, imu_sensor.rotation, fusion.g_ref);
-			if (fusion.kf_init)
-				imu_cal_learn_mount(&imu_cal, imu_sensor.rotation, fusion.airspeed_valid,
-						    fusion.flight_state == VF_STRAIGHT, fusion.g_ref,
-						    fusion.roll, fusion.pitch, f, wc, dt);
-		}
-		if (config.gnss_port > 0 && fusion.kf_init) {
-			float wc[3];
-			int k;
-			for (k = 0; k < 3; k++)
-				wc[k] = w[k] - fusion.gyro_bias[k];
-			hw_predict(&heading_wind, fusion.roll, fusion.pitch, fusion.alpha + fusion.x[5],
-				   fusion.x[3], fusion.airspeed_valid, wc, dt);
-		}
-	}
-
-	if (!reject) {
-		if (static_updated)
-			vf_update_static(&fusion, static_sensor.p);
-		else
-			vf_update_tek(&fusion, tep_sensor.p);
-	}
-	// dynamic_sensor.p is in hPa
-	vf_update_dynamic(&fusion, dynamic_sensor.p * 100.0f);
-}
-
-/**
-* @brief Write one line of raw sensor data (config: raw_log)
-*
-* One line per measurement loop (12.5 ms). The two MS5611 are read
-* alternately: odd loops update the static pressure, even loops the TEK
-* pressure. The IMU values are the mean of the FIFO samples read in this
-* loop, in the sensor frame and without gyro bias correction.
-*/
-static void write_raw_log(int meas_counter, int reject)
-{
-	static int lines = 0;
-	struct timespec now;
-	const t_mpu9150 *imu = &imu_sensor;
-
-	clock_gettime(CLOCK_MONOTONIC, &now);
-	fprintf(fp_rawlog, "%ld.%06ld,%d,%d,%.2f,%.2f,%.3f,%.5f,%.5f",
-		(long)now.tv_sec, now.tv_nsec / 1000L,
-		meas_counter & 1, reject,
-		tep_sensor.p, static_sensor.p, dynamic_sensor.p * 100.0f,
-		vkf.x_abs_, vkf.x_vel_);
-	if (imu->samples > 0)
-		fprintf(fp_rawlog, ",%d,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f",
-			imu->samples, imu->acc_raw[0], imu->acc_raw[1], imu->acc_raw[2],
-			imu->gyro[0], imu->gyro[1], imu->gyro[2]);
-	else
-		fprintf(fp_rawlog, ",0,,,,,,");
-	if (fusion_active && fusion.kf_init)
-		fprintf(fp_rawlog, ",%.4f,%.4f,%.3f,%.2f,%.2f,%.3f",
-			fusion.te_vario, fusion.vz, fusion.airspeed_valid ? fusion.x[3] : 0.0,
-			fusion.roll * 57.29578f, fusion.pitch * 57.29578f, fusion.x[5] * 57.29578f);
-	else
-		fprintf(fp_rawlog, ",,,,,,");
-	if (imu->mag_new)
-		fprintf(fp_rawlog, ",%.2f,%.2f,%.2f", imu->mag[0], imu->mag[1], imu->mag[2]);
-	else
-		fprintf(fp_rawlog, ",,,");
-	if (gnss_new)
-		fprintf(fp_rawlog, ",%.2f,%.2f", gnss_vn, gnss_ve);
-	else
-		fprintf(fp_rawlog, ",,");
-	fprintf(fp_rawlog, ",%.3f", xcs_overload);
-	if (heading_wind.init)
-		fprintf(fp_rawlog, ",%.1f,%d,%.2f,%.2f,%d,%d\n", heading_wind.heading * 57.29578f,
-			heading_wind.heading_valid, heading_wind.wind_n, heading_wind.wind_e,
-			heading_wind.wind_valid, heading_wind.mag_state);
-	else
-		fprintf(fp_rawlog, ",,,,,,\n");
-
-	// flush about once per second
-	if (++lines >= 80) {
-		fflush(fp_rawlog);
-		lines = 0;
-	}
-}
-
-static void open_raw_log(void)
-{
-	char filename[128];
-	char stamp[32];
-	time_t t = time(NULL);
-	struct tm tm;
-
-	if (config.raw_log_dir[0] == '\0')
-		return;
-
-	localtime_r(&t, &tm);
-	strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
-	snprintf(filename, sizeof(filename), "%s/sensord-raw-%s.csv", config.raw_log_dir, stamp);
-
-	fp_rawlog = fopen(filename, "w");
-	if (fp_rawlog == NULL) {
-		fprintf(stderr, "Cannot open raw log %s: %s\n", filename, strerror(errno));
-		return;
-	}
-	setvbuf(fp_rawlog, NULL, _IOFBF, 65536);
-
-	fprintf(fp_rawlog, "# sensord raw log, version %s\n", VERSION_GIT);
-	fprintf(fp_rawlog, "# imu calibration (%s): accelerometer %s, mounting trim %s; "
-		"acc columns are uncalibrated, replay with fusion_replay -c\n",
-		imu_cal_name, imu_cal.acc_valid ? "yes" : "no", imu_cal.mount_valid ? "yes" : "no");
-	fprintf(fp_rawlog, "# imu: %s, gyro bias [deg/s] %.4f %.4f %.4f, orientation %s",
-		imu_sensor.present ? "MPU9150" : "none",
-		imu_sensor.gyro_bias[0], imu_sensor.gyro_bias[1], imu_sensor.gyro_bias[2],
-		imu_sensor.aligned ? "" : "not set\n");
-	if (imu_sensor.aligned) {
-		int k;
-		for (k = 0; k < 3; k++)
-			fprintf(fp_rawlog, "%c%c ", imu_sensor.axis_sign[k] > 0 ? '+' : '-',
-				'x' + imu_sensor.axis_index[k]);
-		fprintf(fp_rawlog, "(assembly %s %c%c %c%c %c%c, rotation %d from %s)\n",
-			imu_sensor.base_from_config ? "config" : "standard",
-			imu_sensor.base_sign[0] > 0 ? '+' : '-', 'x' + imu_sensor.base_index[0],
-			imu_sensor.base_sign[1] > 0 ? '+' : '-', 'x' + imu_sensor.base_index[1],
-			imu_sensor.base_sign[2] > 0 ? '+' : '-', 'x' + imu_sensor.base_index[2],
-			imu_sensor.rotation, imu_sensor.rotation_source);
-	}
-	fprintf(fp_rawlog, "t_mono_s,static_updated,reject,p_tek_pa,p_static_pa,p_dyn_pa,kf_p_hpa,kf_dp_hpa_s,"
-		"imu_n,ax_ms2,ay_ms2,az_ms2,gx_dps,gy_dps,gz_dps,"
-		"fus_te,fus_vz,fus_tas,fus_roll_deg,fus_pitch_deg,fus_aoa_offset_deg,"
-		"mx_ut,my_ut,mz_ut,gnss_vn,gnss_ve,overload,"
-		"hw_heading_deg,hw_heading_valid,hw_wind_n,hw_wind_e,hw_wind_valid,hw_mag_state\n");
-	fprintf(stderr, "Writing raw sensor log to %s\n", filename);
 }
 
 /**
@@ -979,21 +347,6 @@ static void pressure_measurement_handler(void)
 			ms5611_calculate_pressure(&tep_sensor);
 		}
 		ams5915_calculate(&dynamic_sensor);
-
-		// drain the IMU FIFO (after the MS5611 conversions were started,
-		// so the extra bus traffic does not shift their timing)
-		if (imu_sensor.present) {
-			if (mpu9150_read_fifo(&imu_sensor) > 0) {
-				imu_idle_loops = 0;
-				imu_cal_acc_step();
-			} else {
-				imu_watchdog();
-			}
-		}
-
-		if (fusion_active)
-			fusion_step(meas_counter & 1, reject);
-		heading_wind_step();
 	} else {
 
 		// read from sensor data from file if desired
@@ -1041,9 +394,6 @@ static void pressure_measurement_handler(void)
 			}
 		}
 	}
-	if (fp_rawlog != NULL)
-		write_raw_log(meas_counter, reject);
-
 	meas_counter++;
 }
 
@@ -1142,8 +492,6 @@ static void handle_connection(int sock)
 		pressure_measurement_handler();
 		temperature_measurement_handler();
 		sock_err = NMEA_message_handler(sock);
-		if (reload_requested)
-			reload_vario_source();
 		//debug_print("Sock_err: %d\n",sock_err);
 
 	}
@@ -1195,45 +543,17 @@ int main (int argc, char **argv) {
 	config.timing_mult       = 50;
 	config.timing_off        = 12;
 	config.output_POV_E      = config.output_POV_P_Q = config.output_POV_T = config.output_POV_H = 0;
-	config.xcsoar_port = 4353;
-	config.imu_autocal = 1;
-	config.imu_require_cal = 1;
-
-	vf_init(&fusion);
-	imu_sensor.fd = -1;
-	imu_sensor.address = MPU9150_DEFAULT_ADDRESS;
-	imu_sensor.bus = 1;
 
 	temp_sensor.rollover = temp_sensor.maxrollover = temp_sensor.databits = temp_sensor.sensor_type = temp_sensor.compensate = 0;
 
 	//parse command line arguments
 	cmdline_parser(argc, argv, &io_mode);
-	if (g_imu_eeprom_erase)
-		exit(imu_eeprom_erase() == 0 ? EXIT_SUCCESS : EXIT_FAILURE);
 
 	// get config file options
-	mpu9150_defaults(&imu_sensor);
 	if (fp_config != NULL) {
-		cfgfile_parser(fp_config, &static_sensor, &tep_sensor, &dynamic_sensor, &voltage_sensor, &temp_sensor, &imu_sensor, &fusion, &config);
+		cfgfile_parser(fp_config, &static_sensor, &tep_sensor, &dynamic_sensor, &voltage_sensor, &temp_sensor, &config);
 		fclose(fp_config);
 	}
-	setup_imu_rotation();
-	hw_init(&heading_wind);
-	if (config.gnss_latency > 0.0f)
-		heading_wind.gnss_latency = config.gnss_latency;
-	heading_wind.use_mag = imu_sensor.mag_enabled;
-	link_init(&larus_link, "LARUS output", config.larus_port);
-	link_init(&gnss_link, "GNSS input", config.gnss_port);
-	aoa_coeff_config = fusion.aoa_coeff;
-
-	// SIGHUP switches the vario source (sensord-vario-mode, XCSoar menu)
-	sigact.sa_handler = sighupHandler;
-	sigemptyset(&sigact.sa_mask);
-	sigact.sa_flags = SA_RESTART;
-	sigaction(SIGHUP, &sigact, NULL);
-	sigact.sa_handler = sigusrHandler;
-	sigaction(SIGUSR1, &sigact, NULL);
-	sigaction(SIGUSR2, &sigact, NULL);
 
 	// check if we are a daemon or stay in foreground
 	if (g_foreground)
@@ -1552,35 +872,6 @@ int main (int argc, char **argv) {
 		// if(voltage_sensor.present)
 		ads1110_init(&voltage_sensor);
 
-		// open IMU and initialize; sensord keeps running without it
-		if (imu_sensor.enabled)
-		{
-			if (mpu9150_open(&imu_sensor) != 0 || mpu9150_init(&imu_sensor) != 0)
-			{
-				fprintf(stderr, "IMU not available, continuing without it\n");
-				imu_sensor.present = false;
-			}
-			else
-			{
-				mpu9150_mag_init(&imu_sensor);
-				// self calibration: accelerometer now, trim and 1 g
-				// reference once the rotation is known
-				imu_cal_init(&imu_cal);
-				imu_cal.learn = config.imu_autocal;
-				config_derived_name(imu_cal_name, sizeof(imu_cal_name), ".cal");
-				if (imu_cal_name[0] != '\0')
-					imu_cal_load(&imu_cal, imu_cal_name, -1);
-				// six sides and ground measurement: the sensorboard has them
-				if (imu_eeprom_sync(&imu_cal) && imu_cal_name[0] != '\0' &&
-				    imu_cal_save(&imu_cal, imu_cal_name) == 0)
-					fprintf(stderr, "IMU calibration: saved to %s\n", imu_cal_name);
-				imu_sensor.cal = &imu_cal;
-				if (!imu_cal.acc_valid && imu_cal.gref_loaded)
-					imu_sensor.g_ref = imu_cal.gref;
-				mpu9150_calibration_start(&imu_sensor);
-			}
-		}
-
 		// poll sensors for offset compensation
 		tep_sensor.D2f=static_sensor.D2f=0;
 		for (i=0;i<120;++i)
@@ -1592,36 +883,6 @@ int main (int argc, char **argv) {
 			sensor_wait_mark();
 			ms5611_read_temp(&static_sensor,0);
 			ms5611_read_temp(&tep_sensor,0);
-
-			// the first samples after the IMU reset are skipped
-			if (imu_sensor.present && mpu9150_read_fifo(&imu_sensor) > 0 && i >= 20)
-				mpu9150_calibration_add(&imu_sensor);
-		}
-
-		if (imu_sensor.present) {
-			int cal_ok = mpu9150_calibration_finish(&imu_sensor) == 0;
-			if (!imu_sensor.gyro_bias_from_config)
-				gyro_bias_file(cal_ok);
-			if (imu_sensor.rotation_setting == IMU_ROTATION_AUTO)
-				mpu9150_detect_rotation(&imu_sensor);
-			imu_cal_set_rotation(&imu_cal, imu_sensor.rotation);
-			if (!imu_cal.acc_valid && imu_cal.gref_valid)
-				fusion.g_ref = imu_cal.gref;
-			if (!imu_cal.acc_valid)
-				fprintf(stderr, "IMU calibration: accelerometer not calibrated. On the ground lay the "
-					"device on each of its six sides for 5 s (automatic, see %s)%s\n",
-					imu_cal_name[0] ? imu_cal_name : "config",
-					config.imu_require_cal ? "; until then no attitude and wind to XCSoar" : "");
-		}
-
-		if (config.fusion_enabled) {
-			if (imu_sensor.present && imu_sensor.aligned) {
-				fusion_active = true;
-				fprintf(stderr, "Vario fusion running, $POV,E from %s\n",
-					config.te_from_fusion ? "fusion" : "Kalman filter (TEK)");
-			} else {
-				fprintf(stderr, "Vario fusion needs imu_sensor and a known mounting orientation, disabled\n");
-			}
 		}
 
 		ms5611_start_pressure(&static_sensor);
@@ -1662,8 +923,6 @@ int main (int argc, char **argv) {
 	for(i=0; i < 1000; i++)
 		KalmanFiler1d_update(&vkf, tep_sensor.p/100, 0.25, 25e-3);
 
-	open_raw_log();
-
 	if (g_inetd) {
 		handle_connection(STDIN_FILENO);
 		return EXIT_SUCCESS;
@@ -1680,7 +939,7 @@ int main (int argc, char **argv) {
 		if (sock == -1) fprintf(stderr, "could not create socket\n");
 		server.sin_addr.s_addr = inet_addr("127.0.0.1");
 		server.sin_family = AF_INET;
-		server.sin_port = htons(config.xcsoar_port);
+		server.sin_port = htons(4353);
 
 		// try to connect to XCSoar
 		while (connect(sock, (struct sockaddr *)&server, sizeof(server)) < 0)
@@ -1717,22 +976,7 @@ void print_runtime_config(void)
 	fprintf(stderr, "  Offset: \t%f\n",dynamic_sensor.offset);
 	fprintf(stderr, "  Address: \t0x%x\n", static_sensor.address);
 	fprintf(stderr, "  Bus: \t\t%u\n", static_sensor.bus);
-	fprintf(stderr, "IMU:\n");
-	fprintf(stderr, "  Enabled: \t%s\n", imu_sensor.enabled ? "yes" : "no");
-	fprintf(stderr, "  Address: \t0x%x\n", imu_sensor.address);
-	fprintf(stderr, "  Bus: \t\t%u\n", imu_sensor.bus);
-	fprintf(stderr, "  Assembly: \t%s %c%c %c%c %c%c\n", imu_sensor.base_from_config ? "config" : "standard",
-		imu_sensor.base_sign[0] > 0 ? '+' : '-', 'x' + imu_sensor.base_index[0],
-		imu_sensor.base_sign[1] > 0 ? '+' : '-', 'x' + imu_sensor.base_index[1],
-		imu_sensor.base_sign[2] > 0 ? '+' : '-', 'x' + imu_sensor.base_index[2]);
-	fprintf(stderr, "  Rotation: \t%d (%s)\n", imu_sensor.rotation, imu_sensor.rotation_source);
-	fprintf(stderr, "  Output A/G: \t%s\n", config.output_POV_A_G ? "yes" : "no");
-	fprintf(stderr, "Raw log dir: \t%s\n", config.raw_log_dir[0] ? config.raw_log_dir : "(off)");
-	fprintf(stderr, "Vario fusion: \t%s\n", !config.fusion_enabled ? "off" : config.te_from_fusion ? "te" : "on");
-	fprintf(stderr, "XCSoar port: \t%d (LARUS %d, GNSS %d)\n", config.xcsoar_port, config.larus_port, config.gnss_port);
-	if (config.fusion_enabled)
-		fprintf(stderr, "  AoA coeff %.2f, TEK %s %.3f, output tau %.2f s\n", fusion.aoa_coeff,
-			fusion.use_tek ? "on" : "off", fusion.tek_factor, fusion.out_tau);
+
 }
 
 

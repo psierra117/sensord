@@ -9,7 +9,7 @@
 #            raised to flight attitude (reference line of the weighing
 #            report level), nobody moving it for 10 s
 #   reset    delete the stored calibration (file and sensorboard EEPROM)
-#            and restart sensord_fusion
+#            and restart sensord
 #   menu     dialog menu (terminal)
 #
 # start and mount take --follow: print the progress (only lines that
@@ -17,29 +17,33 @@
 # (Config > Setup > System Tools) use this, as they show the output of a
 # tool without taking keyboard input.
 #
-# The dialog menu works with the SteFly remote stick in keyboard mode (Fn toggles mouse /
-# keyboard): joystick up/down, joystick press = Enter, X short = ESC (back).
+# The dialog menu works with the SteFly remote stick in keyboard mode (Fn
+# toggles mouse / keyboard): joystick up/down, joystick press = Enter,
+# X short = ESC (back).
 # Do not hold the joystick pressed for more than 1 s (resets the stick).
 #
-# The results are used at once (on the ground) and stored in
-# /opt/conf/sensord_fusion.cal. The six sides and the ground measurement
+# The results are used at once (on the ground) and stored in sensord.cal
+# next to the sensord configuration (on the data partition). The six sides and the ground measurement
 # also go to the EEPROM of the sensorboard (only when one of them is done),
 # so they stay with the board; the roll offset learned in flight only goes
 # to the file.
 
-UNIT=sensord-fusion.service
+UNIT=sensord.service
 STATUS=/run/sensord-fusion-imucal
-CALFILE=/opt/conf/sensord_fusion.cal
+CONF=$(readlink -f /opt/conf/sensord.conf)
+CALFILE=${CONF%.conf}.cal
 SENSORD=/opt/bin/sensord_fusion
+SELECT="Config > Setup > System Tools > Sensor daemon: sensord fusion"
 
+# sensord.service runs sensord_fusion (sensord_variant fusion)
 running() {
-	systemctl -q is-active "$UNIT"
+	systemctl -q is-active "$UNIT" && pidof sensord_fusion >/dev/null
 }
 
 show_status() {
 	if ! running; then
 		echo "sensord_fusion is not running."
-		echo "Select it in XCSoar: Config > Setup > System Tools > Sensor daemon: sensord fusion"
+		echo "Select it in XCSoar: $SELECT"
 		return 1
 	fi
 	if [ ! -f "$STATUS" ] || [ $(( $(date +%s) - $(stat -c %Y "$STATUS") )) -gt 5 ]; then
@@ -51,7 +55,7 @@ show_status() {
 
 signal() {
 	if ! running; then
-		echo "sensord_fusion is not running (select it in XCSoar first: System Tools > Sensor daemon: sensord fusion)"
+		echo "sensord_fusion is not running. Select it in XCSoar: $SELECT"
 		return 1
 	fi
 	systemctl kill -s "$1" "$UNIT"

@@ -3,13 +3,11 @@
 CFLAGS += -std=c11 -D_GNU_SOURCE
 CFLAGS += -g -Wall -Wextra
 EXECUTABLE = sensord sensorcal compdata
-_OBJ = wait.o ms5611.o ams5915.o ads1110.o main.o nmea.o KalmanFilter1d.o cmdline_parser.o configfile_parser.o vario.o AirDensity.o 24c16.o ds2482.o humidity.o log.o mpu9150.o vario_fusion.o heading_wind.o xcsoar_link.o imu_cal.o imu_eeprom.o
+_OBJ = wait.o ms5611.o ams5915.o ads1110.o main.o nmea.o KalmanFilter1d.o cmdline_parser.o configfile_parser.o vario.o AirDensity.o 24c16.o ds2482.o humidity.o log.o
 _OBJ_CAL = wait.o 24c16.o ams5915.o sensorcal.o log.o
-_OBJ_REPLAY = KalmanFilter1d.o vario.o vario_fusion.o heading_wind.o imu_cal.o
-_OBJ_COMPDATA = wait.o ms5611.o compdata.o cmdline_parser.o configfile_parser.o ds2482.o log.o mpu9150.o vario_fusion.o imu_cal.o
+_OBJ_COMPDATA = wait.o ms5611.o compdata.o cmdline_parser.o configfile_parser.o ds2482.o log.o
 OBJ = $(patsubst %,$(ODIR)/%,$(_OBJ))
 OBJ_CAL = $(patsubst %,$(ODIR)/%,$(_OBJ_CAL))
-OBJ_REPLAY = $(patsubst %,$(ODIR)/%,$(_OBJ_REPLAY))
 OBJ_COMPDATA = $(patsubst %,$(ODIR)/%,$(_OBJ_COMPDATA))
 LIBS = -lrt -lm
 ODIR = obj
@@ -22,7 +20,7 @@ $(ODIR)/%.o: %.c
 	mkdir -p $(ODIR)
 	$(CC) -DVERSION_GIT=\"$(GIT_VERSION)\" -c -o $@ $< $(CFLAGS)
 
-all: sensord sensorcal compdata
+all: sensord sensorcal compdata sensord_fusion
 
 version.h:
 	@echo Git version $(GIT_VERSION)
@@ -37,34 +35,47 @@ sensord: $(OBJ)
 sensorcal: $(OBJ_CAL)
 	$(CC) -g -o $@ $^
 
-# offline tool (host): run old and new vario filter on a raw log
-fusion_replay: tools/fusion_replay.c $(OBJ_REPLAY)
-	$(CC) $(CFLAGS) -o $@ $^ -lm
-
 compdata: $(OBJ_COMPDATA)
 	$(CC) -g -o $@ $^ $(LIBS)
 
-install: sensord sensorcal
-	install -D sensord $(BINDIR)/$(EXECUTABLE)
+# sensord_fusion: sensord with the MPU-9150 IMU (inertial vario, attitude,
+# heading and wind), built next to the classic sensord. Its sources are in
+# fusion/; the classic sources above are not changed by it. The drivers it
+# shares with the classic sensord are used as they are.
+FUSION_SHARED = wait.o ms5611.o ams5915.o ads1110.o KalmanFilter1d.o vario.o AirDensity.o ds2482.o humidity.o log.o
+_OBJ_FUSION = main.o nmea.o cmdline_parser.o configfile_parser.o 24c16.o mpu9150.o vario_fusion.o heading_wind.o xcsoar_link.o imu_cal.o imu_eeprom.o
+OBJ_FUSION = $(patsubst %,$(ODIR)/%,$(FUSION_SHARED)) $(patsubst %,$(ODIR)/fusion/%,$(_OBJ_FUSION))
+_OBJ_REPLAY = vario_fusion.o heading_wind.o imu_cal.o
+OBJ_REPLAY = $(ODIR)/KalmanFilter1d.o $(ODIR)/vario.o $(patsubst %,$(ODIR)/fusion/%,$(_OBJ_REPLAY))
 
-# sensord_fusion on the OpenVario, next to the classic sensord (package
-# sensord-fusion in meta-openvario): binary, config, systemd unit, helper
-# scripts, XCSoar system tools and the XCSoar menu Fusion.xci
+$(ODIR)/fusion/%.o: fusion/%.c
+	mkdir -p $(ODIR)/fusion
+	$(CC) -DVERSION_GIT=\"$(GIT_VERSION)\" -I. -c -o $@ $< $(CFLAGS)
+
+sensord_fusion: $(OBJ_FUSION)
+	$(CC) -g -o $@ $^ $(LIBS)
+
+# offline tool (host): run the classic and the fusion vario on a raw log
+fusion_replay: tools/fusion_replay.c $(OBJ_REPLAY)
+	$(CC) $(CFLAGS) -o $@ $^ -lm
+
+# Installation on the OpenVario (sensord recipe of meta-openvario), after
+# sensord, sensorcal and the config are installed: /opt/bin/sensord becomes
+# the start script that runs the classic sensord (/opt/bin/sensord_classic)
+# or sensord_fusion, as sensord_variant in the config says. Plus the helper
+# scripts, the XCSoar system tools and the XCSoar menu Fusion.xci.
 prefix ?= /usr
 bindir ?= $(prefix)/bin
 libexecdir ?= $(prefix)/libexec
-systemd_unitdir ?= /lib/systemd
 ROOT_HOME ?= /home/root
 TOOLDIR = $(DESTDIR)$(libexecdir)/xcsoar/system-tools
 
-install-fusion: sensord
-	install -D -m 0755 sensord $(DESTDIR)/opt/bin/sensord_fusion
-	install -D -m 0644 sensord.conf $(DESTDIR)/opt/conf/sensord_fusion.conf
-	install -D -m 0644 openvario/sensord-fusion.service \
-		$(DESTDIR)$(systemd_unitdir)/system/sensord-fusion.service
-	for s in imucal select vario-mode; do \
-		install -D -m 0755 openvario/sensord-fusion-$$s.sh \
-			$(DESTDIR)$(bindir)/sensord-fusion-$$s || exit 1; \
+install-openvario: sensord sensord_fusion
+	install -D -m 0755 sensord $(DESTDIR)/opt/bin/sensord_classic
+	install -D -m 0755 sensord_fusion $(DESTDIR)/opt/bin/sensord_fusion
+	install -D -m 0755 openvario/sensord-start.sh $(DESTDIR)/opt/bin/sensord
+	for s in sensord-variant sensord-fusion-imucal sensord-fusion-vario-mode; do \
+		install -D -m 0755 openvario/$$s.sh $(DESTDIR)$(bindir)/$$s || exit 1; \
 	done
 	install -d $(TOOLDIR)
 	for t in openvario/system-tools/*.tool; do \
@@ -74,6 +85,9 @@ install-fusion: sensord
 	done
 	install -D -m 0644 openvario/Fusion.xci $(DESTDIR)$(ROOT_HOME)/.xcsoar/Fusion.xci
 
+install: sensord sensorcal
+	install -D sensord $(BINDIR)/$(EXECUTABLE)
+
 test: test.o obj/nmea.o
 	$(CC) -g -o $@ $^ $(LIBS)
 
@@ -81,7 +95,8 @@ i2c_test: i2c_test.o ms5611.o
 	$(CC) $(LIBS) -g -o $@ $^
 
 clean:
-	rm -f $(ODIR)/*.o *~ core $(EXECUTABLE) fusion_replay
+	rm -f $(ODIR)/*.o *~ core $(EXECUTABLE)
+	rm -f $(ODIR)/fusion/*.o sensord_fusion fusion_replay
 	rm -fr doc
 
-.PHONY: clean all doc install-fusion
+.PHONY: clean all doc install-openvario

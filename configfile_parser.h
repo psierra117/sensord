@@ -23,8 +23,6 @@
 #include "ams5915.h"
 #include "ads1110.h"
 #include "ds2482.h"
-#include "mpu9150.h"
-#include "vario_fusion.h"
 
 #include <stdio.h>
 
@@ -34,20 +32,10 @@ typedef struct {
 	char output_POV_V;
 	char output_POV_T;
 	char output_POV_H;
-	char output_POV_A_G;
-	char raw_log_dir[48];
-	char fusion_enabled;
-	char te_from_fusion;
-	int xcsoar_port;        // main $POV connection to XCSoar (OpenVario driver)
-	int larus_port;         // LARUS sentences to XCSoar (0 = off)
-	int gnss_port;          // GNSS from XCSoar (NmeaOut device, 0 = off)
-	float gnss_latency;     // s, start value (adapted in flight)
-	char imu_autocal;       // IMU self calibration (imu_cal.h), default on
-	char imu_require_cal;   // attitude and wind to XCSoar only with a calibrated accelerometer
 	float vario_x_accel;
 	double timing_log;
 	double timing_mult;
 	double timing_off;
 } t_config;
 
-int cfgfile_parser(FILE *, t_ms5611 *, t_ms5611 *, t_ams5915 *, t_ads1110 *, t_ds2482 *, t_mpu9150 *, t_vario_fusion *, t_config *);
+int cfgfile_parser(FILE *, t_ms5611 *, t_ms5611 *, t_ams5915 *, t_ads1110 *, t_ds2482 *, t_config *);
