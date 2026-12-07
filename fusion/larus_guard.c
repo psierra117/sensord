@@ -32,6 +32,8 @@
 #define ATT_AGREE 5.0f          // deg, fast difference
 #define ATT_LIMIT 10.0f         // deg, slow difference
 #define ATT_HOLD 8.0f           // deg, fast difference: held back at once
+#define HDG_AGREE 3.0f          // deg, fast heading difference (one antenna)
+#define HDG_HOLD 6.0f           // deg: Larus not used
 
 #define DEG (float)(180.0 / M_PI)
 
@@ -68,6 +70,9 @@ static void reset_checks(t_larus_guard *g)
 	g->vario_fast = g->vario_slow = 0.0f;
 	g->roll_fast = g->roll_slow = g->pitch_fast = g->pitch_slow = 0.0f;
 	g->agree = 0.0f;
+	g->heading_ok = false;
+	g->heading_fast = 0.0f;
+	g->heading_agree = 0.0f;
 }
 
 void lg_started(t_larus_guard *g, int mode)
@@ -88,6 +93,41 @@ void lg_stop(t_larus_guard *g)
 static void lp(float *x, float v, float tau, float dt)
 {
 	*x += (v - *x) * dt / (tau + dt);
+}
+
+/*
+ * Heading and wind of Larus: with two antennas its heading is the
+ * reference. With one antenna the Larus heading (magnetometer) is used only
+ * while it agrees with ours (GNSS track, airspeed, magnetometer): in the
+ * simulator our heading was better in the first flights (Larus 4-5 deg,
+ * ours below 1 deg), and a heading error goes straight into the wind.
+ */
+static void check_heading(t_larus_guard *g, const t_larus_out *l, const t_lg_ours *o, float dt)
+{
+	float dh;
+
+	if (l->heading_dgnss) {
+		g->heading_ok = true;
+		g->heading_fast = 0.0f;
+		return;
+	}
+	if (!o->heading_valid || l->mag_source == LARUS_MAG_NONE || !isfinite(l->heading)) {
+		g->heading_ok = false;
+		g->heading_agree = 0.0f;
+		return;
+	}
+	dh = wrap(l->heading - o->heading) * DEG;
+	lp(&g->heading_fast, dh, FAST_TAU, dt);
+	if (g->heading_ok && fabsf(g->heading_fast) > HDG_HOLD) {
+		g->heading_ok = false;
+		g->heading_agree = 0.0f;
+		g->heading_holds++;
+	}
+	if (!g->heading_ok) {
+		g->heading_agree = fabsf(g->heading_fast) < HDG_AGREE ? g->heading_agree + dt : 0.0f;
+		if (g->heading_agree >= AGREE_TIME)
+			g->heading_ok = true;
+	}
 }
 
 int lg_check(t_larus_guard *g, const t_larus_out *l, float te_classic, const t_lg_ours *o, float dt)
@@ -117,6 +157,7 @@ int lg_check(t_larus_guard *g, const t_larus_out *l, float te_classic, const t_l
 		g->agree = 0.0f;
 		g->holds++;
 	}
+	check_heading(g, l, o, dt);
 	if (!g->released) {
 		// without our attitude no release: nothing to check the attitude with;
 		// one antenna: not without a magnetometer calibration (the heading

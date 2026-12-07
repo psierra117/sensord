@@ -43,6 +43,8 @@
 #define WIND_MAX 60.0f        // m/s, above: not sent
 #define WIND_GNSS_MAX_AGE 30.0  // s without GNSS (FLARM lost): wind not valid
 #define MAG_BIAS_KNOWN 3.0    // uT per horizontal axis
+#define MAG_PRIOR_SIG 1.5     // uT, cockpit field from the ground calibration
+#define MAG_PRIOR_DM (4.0 * DEG)  // heading offset with the ground calibration (mounting)
 
 // low pass time constants for the magnetometer health
 #define MAG_ERR_TAU 5.0f
@@ -474,8 +476,8 @@ static void mag_health(t_heading_wind *hw, double err, double ratio, float dt)
 
 	switch (hw->mag_state) {
 	case HW_MAG_LEARN:
-		// at least one full circle, then consistent
-		if (hw->mag_turn > 2 * M_PI && fabsf(hw->mag_err_lp) < hw->mag_on_deg * DEG &&
+		// at least one full circle (not with the ground calibration), then consistent
+		if ((hw->mag_turn > 2 * M_PI || hw->mag_prior) && fabsf(hw->mag_err_lp) < hw->mag_on_deg * DEG &&
 		    fabsf(hw->mag_norm_lp - 1.0f) < 0.5f * MAG_NORM_MAX)
 			set_mag_state(hw, HW_MAG_ON, "learned");
 		break;
@@ -554,8 +556,12 @@ int hw_update_mag(t_heading_wind *hw, const float m_body[3])
 
 	if (!hw->mag_init) {
 		// earth field from this sample with the current heading, cockpit
-		// field unknown: both are separated while the aircraft turns
+		// field unknown: both are separated while the aircraft turns.
+		// With the ground calibration the cockpit field is known.
 		double mb[3] = { m_body[0], m_body[1], m_body[2] };
+		if (hw->mag_prior)
+			for (k = 0; k < 3; k++)
+				mb[k] -= hw->mag_prior_bias[k];
 		double psi = hw->x[HW_PSI];
 		double cr = cos(hw->roll), sr = sin(hw->roll), cp = cos(hw->pitch), sp = sin(hw->pitch);
 		double x1 = mb[0], y1 = cr * mb[1] - sr * mb[2], z1 = sr * mb[1] + cr * mb[2];
@@ -569,6 +575,27 @@ int hw_update_mag(t_heading_wind *hw, const float m_body[3])
 			for (i = 0; i < HW_NX; i++)
 				hw->P[k][i] = hw->P[i][k] = 0;
 			hw->P[k][k] = 20.0 * 20.0;
+		}
+		if (hw->mag_prior) {
+			for (k = 0; k < 3; k++)
+				hw->x[HW_BX + k] = hw->mag_prior_bias[k];
+			hw->P[HW_BX][HW_BX] = hw->P[HW_BY][HW_BY] = MAG_PRIOR_SIG * MAG_PRIOR_SIG;
+			hw->P[HW_BZ][HW_BZ] = hw->mag_prior_vertical ? MAG_PRIOR_SIG * MAG_PRIOR_SIG : 20.0 * 20.0;
+			for (k = HW_MN; k <= HW_MD; k++)
+				hw->P[k][k] = 3.0 * 3.0;
+		}
+		if (hw->mag_prior && hw->mag_prior_earth) {
+			// absolute: the magnetometer gives the heading at once, the
+			// check against the GNSS heading switches it off if wrong
+			for (k = 0; k < 3; k++) {
+				hw->x[HW_MN + k] = hw->mag_prior_ned[k];
+				hw->P[HW_MN + k][HW_MN + k] = 2.0 * 2.0;
+			}
+			hw->x[HW_DM] = 0;
+			hw->P[HW_DM][HW_DM] = MAG_PRIOR_DM * MAG_PRIOR_DM;
+			hw->mag_init = true;
+			set_mag_state(hw, HW_MAG_ON, "ground calibration");
+			return 0;
 		}
 		hw->P[HW_DM][HW_DM] = M_PI * M_PI;
 		hw->mag_init = true;
@@ -613,4 +640,17 @@ int hw_update_mag(t_heading_wind *hw, const float m_body[3])
 	}
 	update_outputs(hw);
 	return 1;
+}
+
+void hw_set_mag_prior(t_heading_wind *hw, const float bias[3], bool vertical, const float earth_ned[3])
+{
+	int k;
+
+	hw->mag_prior = true;
+	hw->mag_prior_vertical = vertical;
+	hw->mag_prior_earth = earth_ned != NULL;
+	for (k = 0; k < 3; k++) {
+		hw->mag_prior_bias[k] = bias[k];
+		hw->mag_prior_ned[k] = earth_ned ? earth_ned[k] : 0.0f;
+	}
 }

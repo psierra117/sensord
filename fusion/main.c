@@ -34,6 +34,7 @@
 #include "usb_gnss.h"
 #include "larus_nav.h"
 #include "larus_guard.h"
+#include "mag_ground.h"
 #include "configfile_parser.h"
 #include "vario.h"
 #include "AirDensity.h"
@@ -121,8 +122,15 @@ static int vario_stage(void);
 // SIGHUP: re-read the vario source (vario_fusion on|te) from the config file
 static volatile sig_atomic_t reload_requested = 0;
 // SIGUSR1: start the six position accelerometer calibration,
-// SIGUSR2: measure the mounting on the ground (sensord-fusion-imucal)
-static volatile sig_atomic_t acc_cal_requested = 0, mount_ground_requested = 0;
+// SIGUSR2: measure the mounting on the ground,
+// SIGRTMIN+1: magnetometer ground calibration (sensord-fusion-imucal)
+static volatile sig_atomic_t acc_cal_requested = 0, mount_ground_requested = 0, mag_cal_requested = 0;
+static t_mag_ground mag_ground;
+// last GNSS position (FLARM RMC or USB receiver): earth field model
+static double pos_lat, pos_lon;
+static bool pos_have;
+// ground calibration given to our heading filter (with the earth field)
+static bool mag_prior_set, mag_prior_earth;
 #define IMU_CAL_STATUS "/run/sensord-fusion-imucal"
 // why the fusion was restarted from here (NULL: by its own safety net)
 static const char *fusion_restart_why;
@@ -265,8 +273,10 @@ static void sigusrHandler(int sig_num)
 {
 	if (sig_num == SIGUSR1)
 		acc_cal_requested = 1;
-	else
+	else if (sig_num == SIGUSR2)
 		mount_ground_requested = 1;
+	else
+		mag_cal_requested = 1;
 }
 
 /*
@@ -420,9 +430,9 @@ static void larus_output(void)
 	// flight the attitude may be off by several degrees at first
 	if (larus_link.connected && larus_in_use()) {
 		// own GNSS: the Larus navigator
+		// in use: its heading is checked (two antennas, or agreeing with ours)
 		if (nmea_counter % 8 == 0) {
-			Compose_PLARA(s, larus_out.roll * 57.29578f, larus_out.pitch * 57.29578f,
-				      larus_out.heading_dgnss || larus_out.mag_source != LARUS_MAG_NONE,
+			Compose_PLARA(s, larus_out.roll * 57.29578f, larus_out.pitch * 57.29578f, 1,
 				      larus_out.heading * 57.29578f);
 			link_send(&larus_link, s);
 		}
@@ -522,6 +532,70 @@ static void setup_imu_rotation(void)
 	}
 }
 
+/*
+ * Magnetometer ground calibration (mag_ground.h) as the start value of our
+ * heading filter: with a position also the earth field from the model,
+ * then the magnetometer gives the heading from the start.
+ */
+static void mag_prior_apply(void)
+{
+	float b[3], field, decl, incl, ned[3];
+	bool vertical, earth;
+
+	if (!imu_cal_mag(&imu_cal, b, &vertical, &field))
+		return;
+	earth = vertical && pos_have && larus_earth_field(pos_lat, pos_lon, &decl, &incl);
+	if (mag_prior_set && (mag_prior_earth || !earth))
+		return;
+	if (earth) {
+		ned[0] = field * cosf(incl) * cosf(decl);
+		ned[1] = field * cosf(incl) * sinf(decl);
+		ned[2] = field * sinf(incl);
+	}
+	hw_set_mag_prior(&heading_wind, b, vertical, earth ? ned : NULL);
+	mag_prior_set = true;
+	mag_prior_earth = earth;
+	fprintf(stderr, "Magnetometer: ground calibration used (cockpit field %.1f %.1f %.1f uT%s)\n",
+		b[0], b[1], b[2], earth ? ", earth field from the model" : "");
+}
+
+/* position from the FLARM or the own receiver */
+static void gnss_position(double lat, double lon)
+{
+	float decl, incl;
+
+	if (fabs(lat) > 90.0 || fabs(lon) > 180.0 || (lat == 0.0 && lon == 0.0))
+		return;
+	pos_lat = lat;
+	pos_lon = lon;
+	pos_have = true;
+	if (mag_ground.state == MG_MEASURING && !isfinite(mag_ground.incl) &&
+	    larus_earth_field(lat, lon, &decl, &incl))
+		mg_set_inclination(&mag_ground, incl);
+}
+
+/* magnetometer ground calibration: one magnetometer sample */
+static void mag_ground_sample(const float m[3])
+{
+	char d[200];
+
+	if (mag_ground.state != MG_MEASURING)
+		return;
+	if (mg_mag(&mag_ground, m) == MG_MEASURING)
+		return;
+	mg_describe(&mag_ground, d, sizeof(d));
+	fprintf(stderr, "%s\n", d);
+	snprintf(imu_cal.msg, sizeof(imu_cal.msg), "%s", d);
+	if (mag_ground.state != MG_DONE)
+		return;
+	imu_cal_set_mag(&imu_cal, mag_ground.bias, mag_ground.bias_vertical,
+			mag_ground.bias_vertical ? mag_ground.field : mag_ground.field_h);
+	// our heading filter starts its magnetometer model again from it
+	mag_prior_set = false;
+	heading_wind.mag_init = false;
+	mag_prior_apply();
+}
+
 static void gnss_line(const char *line, void *ctx)
 {
 	float vn, ve;
@@ -533,6 +607,9 @@ static void gnss_line(const char *line, void *ctx)
 	if (usb_gnss.active || gnss_now < gnss_ignore_until)
 		return;
 	if (Parse_RMC(line, &vn, &ve)) {
+		double lat, lon;
+		if (Parse_RMC_position(line, &lat, &lon))
+			gnss_position(lat, lon);
 		gnss_vn = vn;
 		gnss_ve = ve;
 		gnss_new = true;
@@ -675,7 +752,7 @@ static void larus_supervise(float te_classic, float dt)
 // Larus results go to XCSoar (attitude, heading, wind; vario if selected)
 static bool larus_in_use(void)
 {
-	return larus_guard.running && larus_guard.released && imu_trusted();
+	return lg_in_use(&larus_guard) && imu_trusted();
 }
 
 // every IMU read: the samples at 100 Hz, every 10th sample the 10 Hz step
@@ -688,6 +765,15 @@ static void larus_imu(const float f[3], const float w[3], int n)
 	if (!larus_guard.running)
 		return;
 	// no Larus calibration yet: start from our magnetometer model once it is good
+	{
+		float b[3], field;
+		bool vertical;
+		// Larus needs the total field: ground calibration with the vertical part
+		if (!larus_seed_tried && imu_cal_mag(&imu_cal, b, &vertical, &field) && vertical) {
+			larus_seed_tried = true;
+			larus_nav_seed_mag(b, field);
+		}
+	}
 	if (!larus_seed_tried && heading_wind.mag_state == HW_MAG_ON) {
 		float b[3] = { heading_wind.x[HW_BX], heading_wind.x[HW_BY], heading_wind.x[HW_BZ] };
 		larus_seed_tried = true;
@@ -726,6 +812,7 @@ static void usb_gnss_step(void)
 	if (!usb_gnss.active)
 		return;
 	larus_gnss();
+	gnss_position(usb_gnss.fix.lat, usb_gnss.fix.lon);
 	gnss_compose_rmc(s, &usb_gnss.fix, true);
 	link_send(&larus_link, s);
 	gnss_compose_gga(s, &usb_gnss.fix, true);
@@ -758,11 +845,13 @@ static void heading_wind_step(void)
 		float m[3];
 		if (mpu9150_mag_body(&imu_sensor, m)) {
 			memcpy(mag_body, m, sizeof(mag_body));
+			mag_ground_sample(m);
 			if (config.gnss_port > 0 && fusion_active && fusion.kf_init)
 				hw_update_mag(&heading_wind, m);
 		}
 	}
 	imu_cal_save_if_new();
+	mag_prior_apply();
 
 	gnss_new = false;
 	{
@@ -946,6 +1035,8 @@ static void fusion_status_step(void)
 		else if (!larus_guard.released)
 			fprintf(f, "Larus: running, checking against classic vario and our attitude%s\n",
 				larus_guard.trips ? " (restarted)" : "");
+		else if (!larus_guard.heading_ok)
+			fprintf(f, "Larus: running, not used: one antenna and its heading differs from ours\n");
 		else if (!imu_trusted())
 			fprintf(f, "Larus: running, not used (accelerometer not calibrated)\n");
 		else
@@ -955,8 +1046,7 @@ static void fusion_status_step(void)
 	}
 	if (larus_in_use())
 		fprintf(f, "Heading: %s\n", larus_out.heading_dgnss ? "Larus, two antennas" :
-			larus_out.mag_source != LARUS_MAG_NONE ? "Larus, GNSS + magnetometer" :
-			"not sent (Larus magnetometer not calibrated yet)");
+			"Larus, GNSS + magnetometer (agrees with ours)");
 	else
 		fprintf(f, "Heading: %s\n", !attitude_sent ? "not sent" :
 			!heading_wind.heading_valid ? "not yet (needs GPS and airspeed)" :
@@ -1001,6 +1091,31 @@ static void imu_cal_acc_step(void)
 		mount_ground_requested = 0;
 		imu_cal_start_mount_ground(&imu_cal);
 	}
+	if (mag_cal_requested) {
+		const char *why = !imu_sensor.mag_present ? "no magnetometer" :
+				  !imu_sensor.aligned ? "panel rotation not known yet" :
+				  !imu_cal.acc_valid ? "accelerometer not calibrated (six sides first)" :
+				  !ground ? "not on the ground" : NULL;
+		mag_cal_requested = 0;
+		if (why) {
+			mag_ground.state = MG_FAILED;
+			mag_ground.why = why;
+			snprintf(imu_cal.msg, sizeof(imu_cal.msg), "magnetometer ground calibration: not started (%s)", why);
+			fprintf(stderr, "%s\n", imu_cal.msg);
+		} else {
+			float decl, incl;
+			mg_start(&mag_ground);
+			if (pos_have && larus_earth_field(pos_lat, pos_lon, &decl, &incl))
+				mg_set_inclination(&mag_ground, incl);
+			fprintf(stderr, "Magnetometer ground calibration started%s\n",
+				pos_have ? "" : " (no GNSS position yet: vertical part learned in flight)");
+		}
+	}
+	if (mag_ground.state == MG_MEASURING) {
+		float f[3], w[3];
+		if (mpu9150_last_body(&imu_sensor, f, w))
+			mg_imu(&mag_ground, f, w, dt, ground);
+	}
 	for (k = 0; k < 3; k++)
 		gs[k] = imu_sensor.gyro[k] - imu_sensor.gyro_bias[k];
 	if (imu_cal_learn_acc(&imu_cal, imu_sensor.acc_raw, gs, dt, ground))
@@ -1025,6 +1140,8 @@ static void imu_cal_acc_step(void)
 		const char *side[6];
 		status_timer = 0;
 		imu_side_names(side);
+		if (mag_ground.state == MG_MEASURING)
+			mg_describe(&mag_ground, imu_cal.msg, sizeof(imu_cal.msg));
 		imu_cal_write_status(&imu_cal, IMU_CAL_STATUS, side, ground, true);
 	}
 }
@@ -1622,6 +1739,7 @@ int main (int argc, char **argv) {
 	sigact.sa_handler = sigusrHandler;
 	sigaction(SIGUSR1, &sigact, NULL);
 	sigaction(SIGUSR2, &sigact, NULL);
+	sigaction(SIGRTMIN + 1, &sigact, NULL);
 
 	// check if we are a daemon or stay in foreground
 	if (g_foreground)

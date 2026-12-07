@@ -8,11 +8,16 @@
 #   mount    measure the mounting on the ground: aircraft wings level, tail
 #            raised to flight attitude (reference line of the weighing
 #            report level), nobody moving it for 10 s
-#   reset    delete the stored calibration (file and sensorboard EEPROM)
-#            and restart sensord
+#   compass  magnetometer ground calibration ("compass swing"): all
+#            instruments and radios on as in flight (radio not transmitting),
+#            away from hangars, cars and steel, push the aircraft slowly
+#            around once (more than a full turn); GNSS position from the
+#            FLARM or the USB receiver for the earth field model
+#   reset    delete the stored calibration (file, Larus magnetometer
+#            calibration and sensorboard EEPROM) and restart sensord
 #   menu     dialog menu (terminal)
 #
-# start and mount take --follow: print the progress (only lines that
+# start, mount and compass take --follow: print the progress (only lines that
 # changed) until the measurement is complete. The XCSoar system tools
 # (Config > Setup > System Tools) use this, as they show the output of a
 # tool without taking keyboard input.
@@ -32,6 +37,7 @@ UNIT=sensord.service
 STATUS=/run/sensord-fusion-imucal
 CONF=$(readlink -f /opt/conf/sensord.conf)
 CALFILE=${CONF%.conf}.cal
+LARUSFILE=${CONF%.conf}.larus
 SENSORD=/opt/bin/sensord_fusion
 SELECT="Config > Setup > System Tools > Sensor daemon: sensord fusion"
 
@@ -69,7 +75,7 @@ do_reset() {
 		was_running=1
 		systemctl stop "$UNIT"
 	fi
-	rm -f "$CALFILE" "$CALFILE.tmp"
+	rm -f "$CALFILE" "$CALFILE.tmp" "$LARUSFILE" "$LARUSFILE.tmp"
 	sync
 	# the block after the data of the classic sensord (0x80..0xbf)
 	if ! "$SENSORD" -E >/dev/null 2>&1; then
@@ -86,6 +92,7 @@ follow() {
 	local what=$1 t0=$2 limit pattern sel key last="" i=0
 	case "$what" in
 		sides) limit=600; pattern='^(Six sides:|  now:|Last message:)' ;;
+		compass) limit=420; pattern='^(Magnetometer:|Last message:)' ;;
 		*)     limit=90;  pattern='^(Mounting:|  ground measurement:|Last message:)' ;;
 	esac
 	while [ "$i" -lt "$limit" ]; do
@@ -109,6 +116,13 @@ follow() {
 				if grep -q '^Six sides: complete' "$STATUS"; then
 					grep -A1 '^Accelerometer:' "$STATUS"
 					return 0
+				fi ;;
+			compass)
+				if grep -q '^Last message: magnetometer ground calibration: done' "$STATUS"; then
+					return 0
+				fi
+				if grep -Eq '^Last message: magnetometer ground calibration: (failed|not started)' "$STATUS"; then
+					return 1
 				fi ;;
 			*)
 				if grep -q '^  ground measurement: done' "$STATUS"; then
@@ -151,10 +165,11 @@ menu() {
 	trap 'rm -f "$tmp"' RETURN
 	while true; do
 		dialog --backtitle "OpenVario" --title "[ IMU calibration (sensord fusion) ]" \
-			--menu "Accelerometer: once per device, six sides on a table.\nMounting: in the aircraft, wings level, tail up to flight attitude.\nStick: up/down, press = select, X = back" 0 0 5 \
+			--menu "Accelerometer: once per device, six sides on a table.\nMounting: in the aircraft, wings level, tail up to flight attitude.\nMagnetometer: push the aircraft around once.\nStick: up/down, press = select, X = back" 0 0 6 \
 			Status "Show the calibration live" \
 			Sides  "Start six side calibration (device on each side 5 s)" \
 			Mount  "Measure the mounting on the ground (10 s at rest)" \
+			Compass "Magnetometer: push the aircraft around once" \
 			Reset  "Delete the calibration, start over" \
 			Back   "Back" 2>"$tmp" || return 0
 		choice=$(cat "$tmp")
@@ -162,8 +177,9 @@ menu() {
 			Status) watch_status ;;
 			Sides)  signal USR1; watch_status ;;
 			Mount)  signal USR2; watch_status ;;
+			Compass) signal RTMIN+1; watch_status ;;
 			Reset)
-				dialog --backtitle "OpenVario" --defaultno --yesno "Delete the IMU calibration (accelerometer and mounting)?" 0 0 &&
+				dialog --backtitle "OpenVario" --defaultno --yesno "Delete the IMU calibration (accelerometer, mounting, magnetometer)?" 0 0 &&
 					dialog --backtitle "OpenVario" --infobox "$(do_reset 2>&1)" 0 0 && sleep 3 ;;
 			*) return 0 ;;
 		esac
@@ -183,7 +199,12 @@ case "$1" in
 		signal USR2 || exit 1
 		echo "Mounting measurement started: keep the aircraft at rest for 10 s"
 		if [ "$2" = "--follow" ]; then follow mount "$t0"; fi ;;
+	compass)
+		t0=$(date +%s)
+		signal RTMIN+1 || exit 1
+		echo "Magnetometer ground calibration started: push the aircraft slowly around once"
+		if [ "$2" = "--follow" ]; then follow compass "$t0"; fi ;;
 	reset) do_reset ;;
 	menu) menu ;;
-	*) echo "usage: $0 status|watch|start [--follow]|mount [--follow]|reset|menu" >&2; exit 2 ;;
+	*) echo "usage: $0 status|watch|start [--follow]|mount [--follow]|compass [--follow]|reset|menu" >&2; exit 2 ;;
 esac

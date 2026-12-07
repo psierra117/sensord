@@ -8,7 +8,9 @@ REPLAY.csv comes from fusion_replay -G OUT_PREFIX.gnss.csv (simulate.py
 TE vario RMS against the true TE vario smoothed over 1 s and against the
 air mass (as evaluate.py "air1s"), wind vector RMS error (m/s); all after
 SKIP seconds while Larus is in use (released). "ours" is the fusion as it
-runs with FLARM GPS at 1 Hz. Also: "use" = share of the airborne time after
+runs with FLARM-GNSS; "sent" is what XCSoar gets while Larus is in use
+(Larus attitude and vario; heading and average wind from Larus only while
+its heading is checked, else ours). Also: "use" = share of the airborne time after
 SKIP in which Larus is in use, "rmax"/"pmax" = largest roll/pitch error
 while in use (what XCSoar would show), "first" = first time in use (s).
 """
@@ -22,6 +24,17 @@ from evaluate import load, smooth
 
 def wrap(a):
     return (a + 180.0) % 360.0 - 180.0
+
+
+def _with(arr, cols):
+    """structured array with extra float columns"""
+    dt = arr.dtype.descr + [(k, "f8") for k in cols]
+    out = np.empty(arr.shape, dtype=dt)
+    for k in arr.dtype.names:
+        out[k] = arr[k]
+    for k, v in cols.items():
+        out[k] = v
+    return out
 
 
 def rms(x):
@@ -53,11 +66,18 @@ def main():
     first = t[in_use][0] if np.any(in_use) else float("nan")
     k &= airborne
 
+    # what XCSoar gets while Larus is in use: the Larus heading and average
+    # wind only while its heading is checked (l_hdg_ok), else ours
+    hok = rp["l_hdg_ok"] > 0 if "l_hdg_ok" in rp.dtype.names else np.ones(len(t), bool)
+    rp = _with(rp, {"s_heading_deg": np.where(hok, rp["l_heading_deg"], rp["heading_deg"]),
+                    "s_wind_n": np.where(hok, rp["l_wind_avg_n"], rp["wind_n"]),
+                    "s_wind_e": np.where(hok, rp["l_wind_avg_e"], rp["wind_e"])})
     rows = []
     for name, roll, pitch, hdg, vario, wn, we in (
             ("ours", "roll_deg", "pitch_deg", "heading_deg", "te_new", "wind_n", "wind_e"),
             ("larus", "l_roll_deg", "l_pitch_deg", "l_heading_deg", "l_vario", "l_wind_n", "l_wind_e"),
-            ("larus_avg", None, None, None, "l_vario_avg", "l_wind_avg_n", "l_wind_avg_e")):
+            ("larus_avg", None, None, None, "l_vario_avg", "l_wind_avg_n", "l_wind_avg_e"),
+            ("sent", "l_roll_deg", "l_pitch_deg", "s_heading_deg", "l_vario", "s_wind_n", "s_wind_e")):
         r = dict(name=name)
         r["roll"] = rms(rp[roll][k] - tr["roll_deg"][k]) if roll else float("nan")
         r["pitch"] = rms(rp[pitch][k] - tr["pitch_deg"][k]) if pitch else float("nan")

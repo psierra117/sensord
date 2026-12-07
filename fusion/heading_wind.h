@@ -102,6 +102,13 @@ typedef struct {
 	} hist[HW_HIST];
 	int hist_pos, hist_n;
 
+	// magnetometer ground calibration (hw_set_mag_prior)
+	bool mag_prior;
+	bool mag_prior_vertical;
+	float mag_prior_bias[3];
+	bool mag_prior_earth;    // earth field (model at the position) known
+	float mag_prior_ned[3];  // uT
+
 	// magnetometer health
 	int mag_state;
 	float mag_err;           // last heading deviation (rad)
@@ -133,6 +140,14 @@ void hw_predict(t_heading_wind *hw, float roll, float pitch, float aoa,
 
 // GNSS ground velocity north/east (m/s). Returns 1 if used.
 int hw_update_gnss(t_heading_wind *hw, float vn, float ve);
+
+// cockpit field from the ground calibration (uT, body frame), before the
+// first magnetometer sample: the field model starts from it and the
+// magnetometer is used without a full circle first. vertical: the vertical
+// part is known (else learned in flight). earth_ned: earth field at the
+// position (uT, from the earth field model and the measured strength) or
+// NULL; with it the magnetometer gives the heading from the start.
+void hw_set_mag_prior(t_heading_wind *hw, const float bias[3], bool vertical, const float earth_ned[3]);
 
 // magnetometer in the body frame (uT). Returns 1 if used.
 int hw_update_mag(t_heading_wind *hw, const float m_body[3]);

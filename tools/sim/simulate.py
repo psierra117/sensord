@@ -217,10 +217,15 @@ def scenario(name):
             return (0.0, 110.0)
         th = [(-600.0, 900.0, 160.0, 2.5)]
         return 300.0, dict(thermals=th, turb_w=0.25, turb_u=0.3, tau=1.2), pilot
+    if name == "swing":
+        # magnetometer ground calibration: standing, then the aircraft is
+        # pushed around slowly on the ground (see swing_state)
+        return SWING_T, dict(thermals=[], turb_w=0.0, turb_u=0.0, tau=1.2), lambda t: (0.0, 100.0)
     raise SystemExit("unknown scenario " + name)
 
 
 WINCH_T = 52.0       # s, end of the kinematic launch
+SWING_T = 160.0      # s, ground calibration of the magnetometer
 WINCH_H0 = 300.0     # m, airfield elevation
 
 
@@ -244,6 +249,16 @@ def winch_state(t):
     roll = d(-4.0) * (1.0 - _ss((t - 20.0) / 1.5))
     return v, gam, gam + aoa, roll
 
+
+
+def swing_state(t):
+    """Magnetometer ground calibration: heading (rad), pitch and roll (rad).
+    10 s standing, then pushed around twice in about 140 s, not evenly
+    (the pushing pauses), tail down 7 deg, one wing down 4 deg."""
+    d = math.radians
+    u = max(0.0, min(1.0, (t - 10.0) / 140.0))
+    psi = d(40.0) + 2.0 * 2.0 * math.pi * (u + 0.03 * math.sin(6.0 * math.pi * u))
+    return psi, d(7.0), d(-4.0)
 
 
 def tilt_pitch(v, deg):
@@ -292,7 +307,7 @@ def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_no
     pos = [0.0, 0.0, -h0]
     gam = -0.03
     vel = [v0 * math.cos(gam), 0.0, -v0 * math.sin(gam)]
-    if name == "winch":
+    if name in ("winch", "swing"):
         pos = [0.0, 0.0, -WINCH_H0]
         vel = [0.0, 0.0, 0.0]
     n_load = 1.0
@@ -351,7 +366,26 @@ def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_no
         phi = math.radians(bank)
 
         kin = name == "winch" and t < WINCH_T
-        if kin:
+        if name == "swing":
+            psi, thk, rok = swing_state(t)
+            vel = [0.0, 0.0, 0.0]
+            acc = [0.0, 0.0, 0.0]
+            w = (0.0, 0.0, 0.0)
+            v = 0.0
+            h = -pos[2]
+            rho = isa_density(h)
+            qdyn = 0.0
+            cp, sp = math.cos(psi), math.sin(psi)
+            ct, st, cr, sr = math.cos(thk), math.sin(thk), math.cos(rok), math.sin(rok)
+            # body axes in NED: Rz(psi) Ry(theta) Rx(phi)
+            xb = (cp * ct, sp * ct, -st)
+            yb = (cp * st * sr - sp * cr, sp * st * sr + cp * cr, ct * sr)
+            zb = (cp * st * cr + sp * sr, sp * st * cr - cp * sr, ct * cr)
+            cols = (xb, yb, zb)
+            n_load = 1.0
+            drag = 0.0
+            bank = 0.0
+        elif kin:
             # prescribed motion, calm air
             vk, gk, thk, rok = winch_state(t)
             v1, g1, _, _ = winch_state(t + DT)

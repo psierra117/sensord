@@ -137,6 +137,16 @@ int imu_cal_load(t_imu_cal *cal, const char *path, int rotation)
 				cal->acc_valid = true;
 				found++;
 			}
+		} else if (sscanf(line, "magground %d %f %f %f %f %f", &r, &v[0], &v[1], &v[2], &v[3], &v[4]) == 6) {
+			if (fabsf(v[0]) < 200.0f && fabsf(v[1]) < 200.0f && fabsf(v[2]) < 200.0f && v[4] > 5.0f && v[4] < 100.0f) {
+				cal->mag_loaded = true;
+				cal->mag_rotation = r;
+				for (k = 0; k < 3; k++)
+					cal->mag_bias[k] = v[k];
+				cal->mag_vertical = v[3] > 0.5f;
+				cal->mag_field = v[4];
+				found++;
+			}
 		} else if (sscanf(line, "gref %d %f", &r, &v[0]) == 2) {
 			if (fabsf(v[0] - (float)G) < 0.25f * (float)G) {
 				cal->gref_loaded = true;
@@ -219,6 +229,7 @@ void imu_cal_forget(t_imu_cal *cal)
 
 	cal->acc_valid = cal->gnd_loaded = cal->ofs_loaded = false;
 	cal->gref_loaded = cal->gref_valid = false;
+	cal->mag_loaded = false;
 	for (k = 0; k < 3; k++) {
 		cal->acc_off[k] = 0;
 		cal->acc_gain[k] = 1.0f;
@@ -264,6 +275,12 @@ int imu_cal_save(t_imu_cal *cal, const char *path)
 			cal->next_mount_roll / DEG, cal->next_mount_pitch / DEG);
 	else if (cal->gnd_loaded)
 		fprintf(fp, "mount %d %.2f %.2f ground\n", cal->gnd_rotation, cal->gnd_roll / DEG, cal->gnd_pitch / DEG);
+	if (cal->mag_loaded) {
+		fprintf(fp, "# magnetometer ground calibration: panel rotation, cockpit field (uT, body frame),\n"
+			"# vertical part known (1/0), earth field (uT; horizontal only if 0)\n");
+		fprintf(fp, "magground %d %.2f %.2f %.2f %d %.2f\n", cal->mag_rotation, cal->mag_bias[0],
+			cal->mag_bias[1], cal->mag_bias[2], cal->mag_vertical ? 1 : 0, cal->mag_field);
+	}
 	// the offset belongs to the ground measurement it was learned on
 	if (!gnd_new && (cal->new_ofs || cal->ofs_loaded)) {
 		fprintf(fp, "# roll offset learned in flight on the ground measurement: panel rotation, deg\n");
@@ -834,6 +851,14 @@ int imu_cal_write_status(const t_imu_cal *cal, const char *path, const char *con
 		fprintf(fp, "Mounting: stored for another panel rotation, not used\n");
 	else
 		fprintf(fp, "Mounting: not set\n");
+	if (cal->mag_loaded && cal->mag_rotation == cal->rotation)
+		fprintf(fp, "Magnetometer: ground calibration, cockpit field %.1f %.1f %.1f uT%s\n",
+			cal->mag_bias[0], cal->mag_bias[1], cal->mag_bias[2],
+			cal->mag_vertical ? "" : " (vertical learned in flight)");
+	else if (cal->mag_loaded)
+		fprintf(fp, "Magnetometer: ground calibration for another panel rotation, not used\n");
+	else
+		fprintf(fp, "Magnetometer: no ground calibration (learned in flight)\n");
 	if (cal->mount_valid && cal->mount_ground)
 		fprintf(fp, "  roll offset from flight: %+.1f deg (at most 2), pitch as measured\n",
 			cal->mount_ofs / DEG);
@@ -860,4 +885,32 @@ int imu_cal_write_status(const t_imu_cal *cal, const char *path, const char *con
 	fprintf(fp, "%s\n", running ? "" : "(sensord_fusion not measuring)");
 	fclose(fp);
 	return rename(tmp, path);
+}
+
+/* ------------------------------------------- magnetometer on the ground -- */
+
+void imu_cal_set_mag(t_imu_cal *cal, const float bias[3], bool vertical, float field)
+{
+	int k;
+
+	cal->mag_loaded = true;
+	cal->mag_rotation = cal->rotation;
+	for (k = 0; k < 3; k++)
+		cal->mag_bias[k] = bias[k];
+	cal->mag_vertical = vertical;
+	cal->mag_field = field;
+	cal->dirty = true;
+}
+
+bool imu_cal_mag(const t_imu_cal *cal, float bias[3], bool *vertical, float *field)
+{
+	int k;
+
+	if (!cal->mag_loaded || cal->rotation < 0 || cal->mag_rotation != cal->rotation)
+		return false;
+	for (k = 0; k < 3; k++)
+		bias[k] = cal->mag_bias[k];
+	*vertical = cal->mag_vertical;
+	*field = cal->mag_field;
+	return true;
 }

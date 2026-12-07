@@ -37,6 +37,7 @@ int Compose_PLARB(char *sentence, float voltage, int temp_valid, float temp_c,
 int Compose_PLARD(char *sentence, float density, char kind);
 int NMEA_verify(const char *line);
 int Parse_RMC(const char *line, float *vn, float *ve);
+int Parse_RMC_position(const char *line, double *lat, double *lon);
 int Parse_PLARS(const char *line, char *key, int key_size, float *value);
 
 #endif

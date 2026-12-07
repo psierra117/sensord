@@ -101,6 +101,13 @@ typedef struct {
 	bool gref_loaded;
 	int gref_rotation;
 	float gref;             // m/s^2
+	// magnetometer ground calibration (mag_ground.h), for one panel rotation;
+	// only in the file: the cockpit field belongs to the aircraft
+	bool mag_loaded;
+	bool mag_vertical;      // vertical part known (position known)
+	int mag_rotation;
+	float mag_bias[3];      // uT, body frame
+	float mag_field;        // uT, earth field (mag_vertical) or horizontal field
 
 	// --- sensorboard (EEPROM) ---
 	bool board_present;     // EEPROM block can be used (read and written)
@@ -113,7 +120,7 @@ typedef struct {
 
 	// --- learners ---
 	bool learn;             // automatic calibration enabled
-	char msg[160];          // last message (status)
+	char msg[240];          // last message (status)
 	// accelerometer, six positions
 	bool acc_armed;         // started by command (also without learn)
 	bool acc_complete;      // six positions done in this session
@@ -162,6 +169,9 @@ void imu_cal_eeprom_encode(const t_imu_cal *cal, uint8_t buf[IMU_CAL_EEPROM_SIZE
 int imu_cal_eeprom_decode(t_imu_cal *cal, const uint8_t buf[IMU_CAL_EEPROM_SIZE]);
 // forget everything that came from the file (it belongs to another board)
 void imu_cal_forget(t_imu_cal *cal);
+// magnetometer ground calibration for the panel rotation in use
+void imu_cal_set_mag(t_imu_cal *cal, const float bias[3], bool vertical, float field);
+bool imu_cal_mag(const t_imu_cal *cal, float bias[3], bool *vertical, float *field);
 
 // apply the results of this session now (on the ground): acc / mount.
 // Returns true if something changed (the fusion must align again); sets

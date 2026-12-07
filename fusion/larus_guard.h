@@ -38,6 +38,12 @@
  * Hold back: released, a fast attitude difference (8 deg over 3 s) sends
  * our values at once until Larus agrees for 5 s again. With one antenna
  * Larus is not released without a magnetometer calibration.
+ * Heading (heading_ok): with two antennas Larus is the reference; with one
+ * antenna Larus is used only while its heading agrees with ours (3 deg for
+ * 5 s, ours again above 6 deg). Its GNSS/INS vario uses its wind for the
+ * speed compensation, so a heading error also spoils the vario: in the
+ * simulator one antenna gave 4-5 deg heading error in the first flights
+ * and the vario got worse (air1s 0.74 against 0.37 m/s of ours).
  */
 
 #pragma once
@@ -71,6 +77,11 @@ typedef struct {
 	float roll_fast, roll_slow, pitch_fast, pitch_slow;
 	float agree;            // s of agreement
 	unsigned long holds;    // released, then held back (fast attitude difference)
+	// heading and wind (one antenna: only while the heading agrees with ours)
+	bool heading_ok;
+	float heading_fast;     // deg
+	float heading_agree;    // s
+	unsigned long heading_holds;
 	const char *why;        // last stop or restart reason, for the log
 } t_larus_guard;
 
@@ -85,6 +96,13 @@ void lg_started(t_larus_guard *g, int mode);
 
 // USB GNSS no longer in use
 void lg_stop(t_larus_guard *g);
+
+// Larus results may be used (vario, attitude, heading, wind): released and,
+// with one antenna, its heading agrees with ours
+static inline bool lg_in_use(const t_larus_guard *g)
+{
+	return g->running && g->released && g->heading_ok;
+}
 
 // every dt seconds with the classic vario: returns 1 if Larus was stopped
 // and starts again through lg_start_mode(), 2 if it is off now (lasting

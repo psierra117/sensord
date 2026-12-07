@@ -59,11 +59,15 @@ enum { LARUS_MAG_NONE, LARUS_MAG_SEED, LARUS_MAG_STORED, LARUS_MAG_LEARNED };
 // store: file for the magnetometer calibration ("" = none); loads it
 void larus_nav_init(const char *store);
 
-// No Larus calibration stored yet: start from the magnetometer model of
-// our 1 Hz fusion (cockpit field in the body frame and earth field
-// strength, uT) instead of the identity. Larus then treats it as an old
-// calibration (circling both ways, averaged with the new result).
-// Returns false if a stored Larus calibration is in use.
+// earth field model of Larus (from the World Magnetic Model, worldwide):
+// declination (east) and inclination (down in the north), rad
+bool larus_earth_field(double latitude, double longitude, float *declination, float *inclination);
+
+// No Larus calibration stored yet: start from our magnetometer model
+// (ground calibration or our heading filter: cockpit field in the body
+// frame and earth field strength, uT) instead of the identity. Larus then
+// treats it as an old calibration (circling both ways, averaged with the
+// new result). Returns false if a stored Larus calibration is in use.
 bool larus_nav_seed_mag(const float bias_ut[3], float field_ut);
 
 // first data after the receiver delivers a fix, as the firmware (on the

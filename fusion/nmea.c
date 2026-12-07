@@ -499,6 +499,36 @@ static int nmea_field(const char *line, int n, char *buf, int size)
 }
 
 /**
+* @brief Position from $GPRMC / $GNRMC with a fix (deg, north and east positive)
+* @return 1 if parsed
+*/
+int Parse_RMC_position(const char *line, double *lat, double *lon)
+{
+	char status[4], la[20], ns[4], lo[20], ew[4];
+	double v;
+
+	if (strlen(line) < 7 || line[0] != '$' || strncmp(line + 3, "RMC,", 4) != 0)
+		return 0;
+	if (!NMEA_verify(line))
+		return 0;
+	if (!nmea_field(line, 2, status, sizeof(status)) || status[0] != 'A')
+		return 0;
+	if (!nmea_field(line, 3, la, sizeof(la)) || !nmea_field(line, 4, ns, sizeof(ns)) ||
+	    !nmea_field(line, 5, lo, sizeof(lo)) || !nmea_field(line, 6, ew, sizeof(ew)) ||
+	    la[0] == '\0' || lo[0] == '\0')
+		return 0;
+	v = atof(la);
+	*lat = floor(v / 100.0) + fmod(v, 100.0) / 60.0;
+	if (ns[0] == 'S')
+		*lat = -*lat;
+	v = atof(lo);
+	*lon = floor(v / 100.0) + fmod(v, 100.0) / 60.0;
+	if (ew[0] == 'W')
+		*lon = -*lon;
+	return 1;
+}
+
+/**
 * @brief Ground velocity from $GPRMC / $GNRMC (any talker)
 * @return 1 if the sentence is a valid RMC with a fix, 0 otherwise
 */

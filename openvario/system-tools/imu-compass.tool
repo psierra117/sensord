@@ -1,0 +1,9 @@
+name=IMU calibration: magnetometer
+name[de]=IMU-Kalibrierung: Magnetometer
+description=Compass swing on the ground: push the aircraft around once
+description[de]=Kompass am Boden kompensieren: Flugzeug einmal im Kreis schieben
+instructions=Sensord Fusion must be running and the accelerometer calibrated. All instruments and radios on as in flight (do not transmit), GPS position from the FLARM or USB receiver. Away from hangars, cars and steel, push the aircraft slowly around once (more than a full turn, about 1 min).
+instructions[de]=Sensord Fusion muss laufen, der Beschleunigungssensor muss kalibriert sein. Alle Geräte und Funk wie im Flug an (nicht senden), GPS-Position vom FLARM oder USB-Empfänger. Abseits von Hallen, Autos und Stahl das Flugzeug langsam einmal im Kreis schieben (etwas mehr als eine volle Drehung, etwa 1 min).
+mode=job
+input=none
+confirmation=required

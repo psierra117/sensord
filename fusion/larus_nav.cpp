@@ -183,6 +183,18 @@ static void fill_coordinates(D_GNSS_coordinates_t &c, const t_gnss_fix *f, const
 	}
 }
 
+bool larus_earth_field(double latitude, double longitude, float *declination, float *inclination)
+{
+	induction_values v = earth_induction_model.get_induction_data_at(latitude, longitude);
+
+	if (!v.valid)
+		return false;
+	// the model gives degrees
+	*declination = v.declination * (M_PI_F / 180.0f);
+	*inclination = v.inclination * (M_PI_F / 180.0f);
+	return true;
+}
+
 static void update_magnetic_induction_data(double latitude, double longitude)
 {
 	induction_values v = earth_induction_model.get_induction_data_at(latitude, longitude);

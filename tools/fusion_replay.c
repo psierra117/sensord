@@ -33,6 +33,9 @@
  *   -c file     IMU self calibration to apply (imu_cal.h), as sensord at start
  *   -C file     write the calibration learned during the replay to this file
  *   -L          no self calibration learning
+ *   -m          magnetometer ground calibration from the start of the log
+ *               (tools/sim/simulate.py swing), stored with -C
+ *   -P lat,lon  position for the earth field model (ground calibration)
  */
 
 #include "../KalmanFilter1d.h"
@@ -42,6 +45,7 @@
 #include "../fusion/imu_cal.h"
 #include "../fusion/larus_nav.h"
 #include "../fusion/larus_guard.h"
+#include "../fusion/mag_ground.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -57,6 +61,11 @@ static float axis_sign[3] = { 1, 1, 1 };
 static float gyro_bias[3] = { 0, 0, 0 };
 static int have_orientation = 0;
 static t_imu_cal cal;
+static t_mag_ground mg;
+static bool mg_run;
+// ground calibration of the magnetometer from -c: start value of the models
+static bool mag_prior;
+static float mag_prior_bias[3], mag_prior_field;
 
 static int parse_orientation(const char *s)
 {
@@ -154,12 +163,14 @@ static t_gnss_relpos gnss_next_rel;
 static t_gnss_fix larus_fix;
 static t_larus_guard lg;
 static t_vario_fusion *vfp;
-static double plug_t = -1e9, unplug_t = 1e9;   // receiver in the 10 Hz mode between
+static double plug_t = -1e9, unplug_t = 1e9;   // receiver in use (Single-/Dual-GNSS) between
 static bool mode_on;
 static int larus_samples;
 static t_larus_out larus_out;
 static bool larus_seed_tried;
 static bool no_seed;
+static double pos_lat, pos_lon;
+static bool pos_have;
 
 static bool gnss_read_row(void)
 {
@@ -263,6 +274,10 @@ static void larus_step(double t, const float f_body[3], const float w_body[3], c
 	if (!lg.running)
 		return;
 	// as sensord_fusion: start the Larus magnetometer from our model once
+	if (!larus_seed_tried && !no_seed && mag_prior) {
+		larus_seed_tried = true;
+		larus_nav_seed_mag(mag_prior_bias, mag_prior_field);
+	}
 	if (!larus_seed_tried && !no_seed && hw.mag_state == HW_MAG_ON) {
 		float b[3] = { hw.x[HW_BX], hw.x[HW_BY], hw.x[HW_BZ] };
 		larus_seed_tried = true;
@@ -333,7 +348,7 @@ int main(int argc, char **argv)
 	for (i = 0; i < C_N; i++)
 		col_index[i] = i < C_IMUN ? i : (i < C_MX ? i + 2 : -1);   // old logs without header
 
-	while ((c = getopt(argc, argv, "k:nt:o:p:c:C:LG:M:Sg:u:")) != -1) {
+	while ((c = getopt(argc, argv, "k:nt:o:p:c:C:LG:M:Sg:u:mP:")) != -1) {
 		switch (c) {
 		case 'k': vf.tek_factor = atof(optarg); break;
 		case 'n': vf.use_tek = false; break;
@@ -347,6 +362,14 @@ int main(int argc, char **argv)
 		case 'S': no_seed = true; break;
 		case 'g': plug_t = atof(optarg); break;
 		case 'u': unplug_t = atof(optarg); break;
+		case 'm': mg_run = true; break;
+		case 'P':
+			if (sscanf(optarg, "%lf,%lf", &pos_lat, &pos_lon) != 2) {
+				fprintf(stderr, "-P lat,lon\n");
+				return 1;
+			}
+			pos_have = true;
+			break;
 		case 'p':
 			if (set_param(&vf, optarg) < 0) {
 				fprintf(stderr, "unknown parameter %s\n", optarg);
@@ -355,7 +378,8 @@ int main(int argc, char **argv)
 			break;
 		default:
 			fprintf(stderr, "usage: %s [-k factor] [-n] [-t tau] [-o orientation] [-p name=value]\n"
-				"       [-G receiver.gnss.csv [-M larus_mag_store] [-S] [-g t_plug] [-u t_unplug]] raw.csv\n", argv[0]);
+				"       [-G receiver.gnss.csv [-M larus_mag_store] [-S] [-g t_plug] [-u t_unplug]]\n"
+				"       [-c cal] [-C cal] [-L] [-m] [-P lat,lon] raw.csv\n", argv[0]);
 			return 1;
 		}
 	}
@@ -375,8 +399,35 @@ int main(int argc, char **argv)
 
 	if (cal_in && imu_cal_load(&cal, cal_in, 0) < 0)
 		fprintf(stderr, "no calibration file %s\n", cal_in);
+	if (cal.rotation < 0)
+		imu_cal_set_rotation(&cal, 0);   // one panel rotation in the replay
 	if (!cal.acc_valid && cal.gref_valid)
 		vf.g_ref = cal.gref;
+	{
+		bool vertical;
+		if (imu_cal_mag(&cal, mag_prior_bias, &vertical, &mag_prior_field)) {
+			float decl, incl, ned[3];
+			// as sensord_fusion with a position (FLARM RMC): earth field
+			// from the model, its strength from the ground calibration
+			bool earth = vertical && pos_have && larus_earth_field(pos_lat, pos_lon, &decl, &incl);
+			if (earth) {
+				ned[0] = mag_prior_field * cosf(incl) * cosf(decl);
+				ned[1] = mag_prior_field * cosf(incl) * sinf(decl);
+				ned[2] = mag_prior_field * sinf(incl);
+			}
+			hw_set_mag_prior(&hw, mag_prior_bias, vertical, earth ? ned : NULL);
+			// Larus needs the total field: only with the vertical part
+			mag_prior = vertical;
+			fprintf(stderr, "magnetometer: ground calibration %.1f %.1f %.1f uT%s\n", mag_prior_bias[0],
+				mag_prior_bias[1], mag_prior_bias[2], vertical ? "" : " (vertical learned in flight)");
+		}
+	}
+	if (mg_run) {
+		float decl, incl;
+		mg_start(&mg);
+		if (pos_have && larus_earth_field(pos_lat, pos_lon, &decl, &incl))
+			mg_set_inclination(&mg, incl);
+	}
 
 	if (gnss_in) {
 		gnss_fp = fopen(gnss_in, "r");
@@ -395,7 +446,7 @@ int main(int argc, char **argv)
 	       "heading_deg,heading_valid,wind_n,wind_e,wind_valid,mag_state,mag_err_deg,fus_ok,te_sent,flight_state,released");
 	if (gnss_fp)
 		printf(",l_run,l_ok,l_roll_deg,l_pitch_deg,l_heading_deg,l_vario,l_vario_avg,l_wind_n,l_wind_e,"
-		       "l_wind_avg_n,l_wind_avg_e,l_circling,l_mag_dist,l_mag_src");
+		       "l_wind_avg_n,l_wind_avg_e,l_circling,l_mag_dist,l_mag_src,l_hdg_ok");
 	printf("\n");
 
 	while (fgets(line, sizeof(line), fp)) {
@@ -482,6 +533,7 @@ int main(int argc, char **argv)
 			imu_cal_mount(&cal, f_body);
 			imu_cal_mount(&cal, w_body);
 			vf_predict(&vf, f_body, w_body, dt);
+			mg_imu(&mg, f_body, w_body, dt, p_dyn < IMU_CAL_GROUND_PA);
 			if (p_dyn < IMU_CAL_GROUND_PA && vf.g_ref_time > 3.0f)
 				imu_cal_learn_gref(&cal, 0, vf.g_ref);
 			if (vf.kf_init) {
@@ -532,6 +584,17 @@ int main(int argc, char **argv)
 				for (k = 0; k < 3; k++)
 					mb[k] = axis_sign[k] * ms[axis_index[k]];
 				imu_cal_mount(&cal, mb);
+				if (mg.state == MG_MEASURING) {
+					char d[200];
+					mg_mag(&mg, mb);
+					if (mg.state != MG_MEASURING) {
+						mg_describe(&mg, d, sizeof(d));
+						fprintf(stderr, "t=%.1f s: %s\n", t, d);
+						if (mg.state == MG_DONE)
+							imu_cal_set_mag(&cal, mg.bias, mg.bias_vertical,
+									mg.bias_vertical ? mg.field : mg.field_h);
+					}
+				}
 				hw_update_mag(&hw, mb);
 				memcpy(mag_last, mb, sizeof(mag_last));
 			}
@@ -549,11 +612,12 @@ int main(int argc, char **argv)
 		       hw.mag_state, hw.mag_err * 180 / M_PI,
 		       vf.kf_init, vf.released ? vf.te_vario : vario_old, vf.flight_state, vf.released);
 		if (gnss_fp)
-			printf(",%d,%d,%.2f,%.2f,%.2f,%.4f,%.4f,%.3f,%.3f,%.3f,%.3f,%d,%.3f,%d",
-			       lg.running, lg.running && lg.released, larus_out.roll * 180 / M_PI, larus_out.pitch * 180 / M_PI,
+			printf(",%d,%d,%.2f,%.2f,%.2f,%.4f,%.4f,%.3f,%.3f,%.3f,%.3f,%d,%.3f,%d,%d",
+			       lg.running, lg_in_use(&lg), larus_out.roll * 180 / M_PI, larus_out.pitch * 180 / M_PI,
 			       larus_out.heading * 180 / M_PI, larus_out.vario, larus_out.vario_average,
 			       larus_out.wind_n, larus_out.wind_e, larus_out.wind_avg_n, larus_out.wind_avg_e,
-			       larus_out.circling, larus_out.magnetic_disturbance, larus_out.mag_source);
+			       larus_out.circling, larus_out.magnetic_disturbance, larus_out.mag_source,
+			       lg.running && lg.heading_ok);
 		printf("\n");
 		rows++;
 	}
@@ -565,8 +629,8 @@ int main(int argc, char **argv)
 		fprintf(stderr, "warning: no IMU orientation in the log and no -o option, fusion did not run\n");
 	fclose(fp);
 	if (gnss_fp) {
-		fprintf(stderr, "Larus: %d restarts, held back %lu times%s\n", lg.trips, lg.holds,
-			lg.off ? ", off" : "");
+		fprintf(stderr, "Larus: %d restarts, held back %lu times, heading held back %lu times%s\n",
+			lg.trips, lg.holds, lg.heading_holds, lg.off ? ", off" : "");
 		larus_nav_save();   // sensord_fusion saves after landing and at exit
 		fclose(gnss_fp);
 	}
