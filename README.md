@@ -13,7 +13,8 @@ see [docs/sensord_fusion.md](docs/sensord_fusion.md) (German).
 sources in the top directory are the classic sensord, unchanged by
 sensord_fusion; its own sources are in `fusion/`, the OpenVario integration
 (start script, switch, calibration scripts, XCSoar system tools) in
-`openvario/`. On the OpenVario `make install-openvario` installs both; the
+`openvario/`. On the OpenVario (meta-openvario recipe
+`sensord-fusion_0.1.0.bb`) `make install-openvario` installs both; the
 line `sensord_variant classic|fusion` in `sensord.conf` selects which one
 `sensord.service` runs (default: classic).
 

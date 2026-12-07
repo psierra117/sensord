@@ -50,6 +50,7 @@ show_status() {
 		echo "No status from sensord_fusion yet (IMU missing, or just started)."
 		return 1
 	fi
+	echo "Vario mode: $(/usr/bin/sensord-fusion-vario-mode status)"
 	cat "$STATUS"
 }
 

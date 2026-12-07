@@ -102,8 +102,9 @@ Ergebnisse im Simulator (Mittel über mehrere Flüge):
 
 ## 4. Installation
 
-Das sensord-Rezept von meta-openvario baut beide Programme (`make`) und
-installiert sie mit `make install-openvario`. Es gibt **einen Dienst**
+Das Rezept `sensord-fusion_0.1.0.bb` von meta-openvario (Paket
+`sensord-fusion`, ersetzt im Image das Paket `sensord`) baut beide Programme
+(`make`) und installiert sie mit `make install-openvario`. Es gibt **einen Dienst**
 (`sensord.service`) und **eine Konfiguration** (`/opt/conf/sensord.conf`):
 
 | | klassischer sensord | sensord_fusion |
@@ -130,23 +131,24 @@ Dazu gehören:
 - `/usr/bin/sensord-variant classic|fusion|status`: wählt das Programm
   und startet sensord neu.
 - `/usr/bin/sensord-fusion-vario-mode`: schaltet das Vario von
-  sensord_fusion um (6.1).
+  sensord_fusion um (6.2).
 - `/usr/bin/sensord-fusion-imucal`: IMU-Kalibrierung (7.1, 7.2).
 - sechs Einträge in den XCSoar *System Tools*
   (`/usr/libexec/xcsoar/system-tools`): sensord wählen und
   IMU-Kalibrierung.
-- die XCSoar-Menüdatei `Fusion.xci`. Das OpenVario-Menü kopiert sie beim
-  nächsten Start nach `data/XCSoarData/input/`.
+- die XCSoar-Menüdatei `Fusion.xci` mit dem Knopf Vario Cls/Enh (6.2).
+  Das OpenVario-Menü kopiert sie beim nächsten Start nach
+  `data/XCSoarData/input/`.
 
 Das XCSoar-Profil, das OpenVario-Menü, `sensord.service` und XCSoar selbst
 bleiben unverändert.
 
 **variod:** sensord_fusion ist nicht für variod gemacht. `sensord-variant
 fusion` schaltet variod ab (wie das OpenVario-Menü es tut, wenn XCSoar
-gewählt ist). `sensord-variant classic` schaltet variod wieder ein, wenn
-OpenSoar die gewählte Anwendung ist. Wer mit sensord_fusion später im
-OpenVario-Menü auf OpenSoar wechselt, bekommt variod vom Menü wieder
-eingeschaltet; diese Kombination wird nicht unterstützt.
+gewählt ist). Für OpenSoar bleibt alles wie bisher: der klassische sensord
+mit variod. `sensord-variant classic` schaltet variod deshalb wieder ein,
+wenn OpenSoar die gewählte Anwendung ist. sensord_fusion zusammen mit
+OpenSoar wird nicht unterstützt.
 
 **Alte Konfiguration:** Eine `sensord.conf` von vor sensord_fusion hat keine
 IMU-Zeilen. `sensord-variant fusion` ergänzt dann die Standardwerte
@@ -201,39 +203,50 @@ Unter *Konfiguration → System → Language, Input → Events* wählt man
 
 ## 6. Bedienung
 
-### 6.1 Menü SENSORD (mit `Fusion.xci`)
+### 6.1 Welcher sensord läuft (nur am Boden)
 
-Im Quickmenü unter **Vario → SENSORD** gibt es vier Knöpfe:
+Umgeschaltet wird nur unter *Konfiguration → Setup → System Tools*:
 
-| Knopf | Wirkung |
+| Eintrag | Wirkung |
 |---|---|
-| **Sensord Original** | startet sensord als klassischen sensord neu |
-| **Sensord Fusion** | startet sensord als sensord_fusion neu, schaltet variod ab |
-| **Vario Classic** | sensord_fusion sendet das Vario wie das Original |
-| **Vario Enhanced** | sensord_fusion sendet das Vario mit IMU |
+| **Sensor daemon: sensord fusion** | startet sensord als sensord_fusion neu, schaltet variod ab |
+| **Sensor daemon: classic sensord** | startet sensord als klassischen sensord neu; mit OpenSoar wieder mit variod |
 
-- **Vario Classic/Enhanced** schaltet sofort um, ohne Neustart, und geht auch
-  im Flug.
-- **Sensord Original/Fusion** startet sensord neu. Das Vario fehlt dabei
-  1–2 s.
+- Im Flug sperrt XCSoar die System Tools. Absichtlich gibt es dafür keinen
+  Knopf im Quickmenü, damit niemand im Flug aus Versehen den Dienst wechselt.
+- Beim Umschalten fehlt das Vario 1–2 s.
 - Die Wahl steht in `sensord.conf` und bleibt nach dem Ausschalten und nach
   einem Systemupdate erhalten.
 
-Ohne `Fusion.xci` geht das Umschalten unter *Konfiguration → Setup →
-System Tools* mit **„Sensor daemon: sensord fusion“** und **„Sensor daemon:
-classic sensord“**. Im Flug sperrt XCSoar die System Tools.
+### 6.2 Vario Classic/Enhanced (Knopf, auch im Flug)
 
-### 6.2 Notfall
+Mit `Fusion.xci` gibt es im Quickmenü unter **Vario** den Knopf
+**Vario Cls/Enh** (Taste F). Er schaltet das Vario von sensord_fusion um:
 
-Verhält sich sensord_fusion nicht wie erwartet, drückt man
-**Sensord Original** (am Boden auch *System Tools* > „Sensor daemon: classic
-sensord“). Damit läuft wieder das unveränderte klassische sensord.
-Neu flashen ist dafür nicht nötig.
+| Modus | XCSoar bekommt |
+|---|---|
+| **Classic** | das Vario wie vom klassischen sensord (nur Drücke) |
+| **Enhanced** | das Vario mit IMU (schneller, ruhiger in Turbulenz) |
+
+- Jeder Druck wechselt den Modus, sofort und ohne Neustart; das geht auch
+  im Flug. Lage, Kurs und Wind laufen in beiden Modi weiter.
+- Ab Werk ist **Classic** eingestellt. Den aktuellen Modus zeigt *System
+  Tools* > **IMU calibration: status** (Zeile `Vario mode`); in XCSoar
+  selbst kann der Knopf ihn nicht anzeigen.
+- Läuft der klassische sensord, ändert der Knopf nur die Einstellung für
+  später.
+
+### 6.3 Notfall
+
+Verhält sich das Vario mit IMU im Flug nicht wie erwartet: **Vario Cls/Enh**
+drücken, bis wieder Classic läuft. Am Boden schaltet *System Tools* >
+„Sensor daemon: classic sensord“ zurück auf das unveränderte klassische
+sensord. Neu flashen ist dafür nicht nötig.
 
 ## 7. Erster Test am Boden
 
-1. **Sensord Fusion** wählen (Vario > SENSORD oder *System Tools* >
-   „Sensor daemon: sensord fusion“).
+1. **sensord fusion** wählen (*System Tools* > „Sensor daemon: sensord
+   fusion“).
 2. Ein paar Sekunden **stillhalten**: sensord_fusion kalibriert den Gyro und
    erkennt die Einbaulage. Eine Fläche am Boden oder ein tiefes Heck stören
    nicht.
@@ -277,14 +290,12 @@ Windfehler damit 3- bis 6-mal so groß. Deshalb gilt:
   Jeder Eintrag fragt vorher nach und zeigt dabei die Anleitung. Im Flug
   sperrt XCSoar die System Tools. Die Anzeige endet von selbst, wenn die
   Messung fertig ist; „Cancel“ bricht nur die Anzeige ab, nicht die Messung.
-- Schneller Weg in XCSoar: Vario > SENSORD > **IMU cal 6 sides** bzw.
-  **Mount ground** (Fusion.xci). Dieser Weg zeigt keinen Fortschritt.
 - Auf der Shell geht dasselbe mit
   `sensord-fusion-imucal status|watch|start|mount|reset|menu`.
 
 **Ablauf** (Verfahren aus der Larus-Firmware):
 
-1. **Sensord Fusion** muss laufen. Das Gerät ausbauen, die Kabel können
+1. **sensord fusion** muss laufen. Das Gerät ausbauen, die Kabel können
    dranbleiben. Ein Tisch genügt, er muss nicht exakt waagerecht sein.
 2. In XCSoar *System Tools* > **IMU calibration: six sides** wählen. Die
    Anzeige bleibt offen, bis alle Seiten gemessen sind.
@@ -342,15 +353,14 @@ Beschleunigungssensor voraus (7.1).
 
 **a) Am Boden messen (empfohlen, auch für Windenstart-Flugplätze):**
 
-1. Gerät eingebaut, Sensord Fusion läuft.
+1. Gerät eingebaut, sensord fusion läuft.
 2. **Flächen waagerecht** stellen. Am einfachsten auf ebenem Boden beide
    Flächenspitzen auf gleiche Höhe bringen. Bei 15 m Spannweite entspricht
    1 cm Höhenunterschied 0,08°; 5 cm ergeben also 0,4°.
 3. **Heck anheben**, bis das Flugzeug in Fluglage steht: Die Bezugslinie aus
    dem Wägebericht bzw. Flughandbuch soll waagerecht sein (z. B. Keil auf dem
    Rumpfrücken). Das ist die Lage, in der der Horizont später 0° zeigen soll.
-4. *System Tools* > **IMU calibration: mounting** wählen (oder
-   Vario > SENSORD > Mount ground).
+4. *System Tools* > **IMU calibration: mounting** wählen.
    Danach 10 s niemand anfassen und nicht im Cockpit bewegen. Bewegung
    startet die 10 s neu; nach 60 s ohne Ruhe bricht die Messung ab.
 5. Ergebnis: `Mounting: roll +0.4 pitch +11.2 deg (ground measurement)`. Es
@@ -459,8 +469,8 @@ Schlüssel:
 | `imu_gyro_bias x y z` | gemessen | fester Gyro-Nullpunkt in °/s |
 | `output_POV_A_G` | aus | `$POV,A`/`$POV,G` (Beschleunigung, Drehrate) an XCSoar |
 
-Nach Änderungen: `systemctl restart sensord-fusion`. Nur `vario_fusion` wird
-auch ohne Neustart übernommen (`systemctl kill -s HUP sensord-fusion`).
+Nach Änderungen: `systemctl restart sensord`. Nur `vario_fusion` wird
+auch ohne Neustart übernommen (`systemctl kill -s HUP sensord`).
 
 ## 10. Entwicklung und Auswertung
 
@@ -508,9 +518,6 @@ Einzelheiten zu Algorithmen und Ergebnissen stehen in `tools/sim/README.md`.
   in der Nähe (Funkgerät beim Senden) können stören; dann schaltet es sich ab.
   Prüfen lässt sich das am Boden mit `raw_log` (Spalten `mx_ut…`): 360°
   drehen, die Feldstärke sollte konstant bleiben.
-- **Drucksensor-Kalibrierung:** Die *System Tools* > „Sensor calibration“
-  stoppt nur den klassischen sensord, nicht sensord_fusion. Vorher auf den
-  klassischen sensord wechseln.
 - **Start im Kreis:** Bis zum nächsten ruhigen Geradeausflug kommt das
   klassische Vario. Das Magnetometer braucht nach jedem Start wieder einen
   Vollkreis.
@@ -550,7 +557,5 @@ Einzelheiten zu Algorithmen und Ergebnissen stehen in `tools/sim/README.md`.
   Wind) sind eigene Implementierungen.
   „Larus“ ist der Name eines Produkts des larus-breeze-Projekts.
   sensord_fusion ist **kein Larus** und steht in keiner Verbindung dazu.
-- **XCSoar-Patch** (`0003-SystemdServiceList-add-sensord-fusion.patch`):
-  eigene Änderung an XCSoar, GPL-2.0-or-later wie XCSoar.
 - **OpenVario-Protokoll** `$POV` und der Rückkanal `$POV,C`: wie im
   XCSoar-Treiber „OpenVario“ definiert.

@@ -1,7 +1,14 @@
 # -------------
-# OpenVario XCI overlay with sensord fusion menu
-# = openvario.xci + Vario menu > SENSORD (Sensord Original / Fusion,
-#   Vario Classic / Enhanced)
+# OpenVario XCI overlay for sensord fusion
+# = openvario.xci + Vario menu > "Vario Cls/Enh" (key F): switches the
+#   vario of sensord_fusion between Classic (pressure only, as the classic
+#   sensord) and Enhanced (with IMU). Instant, no restart, also in flight;
+#   the current mode is shown by System Tools > "IMU calibration: status".
+#   While the classic sensord runs, only the setting changes.
+# Choosing the sensor daemon and the IMU calibration are only in
+# Config > Setup > System Tools, which XCSoar blocks in flight.
+# The key F is never sent by the SteFly stick (it sends arrows, RETURN,
+# ESCAPE, F1, M, Q, X, E, V, S).
 # Select in XCSoar: Config > System > Language, Input > Events = Fusion.xci
 # Loaded after default.xci
 # -------------
@@ -81,8 +88,10 @@ location=6
 mode=Vario_menu
 type=key
 data=F
-event=Mode Sensord_menu
-label=SENSORD
+event=Run /usr/bin/sensord-fusion-vario-mode toggle
+event=StatusMessage Vario mode switched (Classic <-> Enhanced)
+event=Mode default
+label=Vario\nCls/Enh
 location=4
 
 mode=Vario_menu
@@ -134,81 +143,3 @@ mode=default RemoteStick
 type=key
 data=M
 event=Mode Vario_menu
-
-
-# -------------
-# Sensord_menu
-# Sensor daemon (only one runs, the choice survives a reboot):
-#   Original = original sensord, XCSoar device TCP port 4353
-#   Fusion   = sensord_fusion, XCSoar device TCP port 4353 as well (+ Larus
-#             8880, NMEA output 8881)
-# Vario of sensord_fusion (instant, also in flight):
-#   Classic  = vario as the original sensord (TEK pressure only)
-#   Enhanced = vario with IMU (faster, calmer in turbulence)
-# IMU calibration (sensord_fusion, sensord-fusion-imucal), keys A and G:
-# never sent by the SteFly stick (it sends arrows, RETURN, ESCAPE, F1, M,
-# Q, X, E, V, S)
-#   IMU cal 6 sides = start the six side accelerometer calibration
-#   Mount ground    = measure the mounting, aircraft in flight attitude
-# -------------
-
-mode=Sensord_menu
-type=key
-data=C
-event=Run /usr/bin/sensord-variant classic
-event=StatusMessage Sensord Original (port 4353)
-event=Mode default
-label=Sensord\nOriginal
-location=1
-
-mode=Sensord_menu
-type=key
-data=F
-event=Run /usr/bin/sensord-variant fusion
-event=StatusMessage Sensord Fusion (port 4353, Larus 8880)
-event=Mode default
-label=Sensord\nFusion
-location=2
-
-mode=Sensord_menu
-type=key
-data=A
-event=Run /usr/bin/sensord-fusion-imucal start
-event=StatusMessage IMU: lay the device on each of its 6 sides for 5 s. Progress: Config > System Tools
-event=Mode default
-label=IMU cal\n6 sides
-location=3
-
-mode=Sensord_menu
-type=key
-data=G
-event=Run /usr/bin/sensord-fusion-imucal mount
-event=StatusMessage IMU mounting: wings level, tail up to flight attitude, keep still 10 s
-event=Mode default
-label=Mount\nground
-location=4
-
-mode=Sensord_menu
-type=key
-data=K
-event=Run /usr/bin/sensord-fusion-vario-mode classic
-event=StatusMessage Vario Classic
-event=Mode default
-label=Vario\nClassic
-location=5
-
-mode=Sensord_menu
-type=key
-data=I
-event=Run /usr/bin/sensord-fusion-vario-mode enhanced
-event=StatusMessage Vario Enhanced
-event=Mode default
-label=Vario\nEnhanced
-location=6
-
-mode=Sensord_menu
-type=key
-data=ESCAPE
-event=Mode Vario_menu
-label=BACK (ESC)
-location=9
