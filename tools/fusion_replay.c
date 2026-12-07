@@ -40,6 +40,7 @@
 #include "../fusion/vario_fusion.h"
 #include "../fusion/heading_wind.h"
 #include "../fusion/imu_cal.h"
+#include "../fusion/larus_nav.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -139,6 +140,102 @@ static int set_hw_param(t_heading_wind *hw, const char *name, float value)
 
 static t_heading_wind hw;
 
+/*
+ * Larus navigator (10 Hz mode) on the receiver file of the simulator
+ * (simulate.py --gnss10): columns t_mono_s,lat,lon,h_msl,h_ell,vn,ve,vd,
+ * sacc,hacc,num_sv,fix,dgnss_heading
+ */
+static FILE *gnss_fp;
+static bool gnss_have;           // gnss_next holds the next row
+static double gnss_next_t;
+static t_gnss_fix gnss_next;
+static t_gnss_relpos gnss_next_rel;
+static t_gnss_fix larus_fix;
+static bool larus_started;
+static int larus_samples;
+static t_larus_out larus_out;
+static bool larus_seed_tried;
+static bool no_seed;
+
+static bool gnss_read_row(void)
+{
+	char line[512];
+	char *f[16];
+	int n;
+
+	while (fgets(line, sizeof(line), gnss_fp)) {
+		double t;
+		if (line[0] == 't' || line[0] == '#')
+			continue;
+		n = split_csv(line, f, 16);
+		if (n < 12)
+			continue;
+		t = atof(f[0]);
+		memset(&gnss_next, 0, sizeof(gnss_next));
+		memset(&gnss_next_rel, 0, sizeof(gnss_next_rel));
+		gnss_next_t = t;
+		gnss_next.lat = atof(f[1]);
+		gnss_next.lon = atof(f[2]);
+		gnss_next.h_msl = atof(f[3]);
+		gnss_next.h_ell = atof(f[4]);
+		gnss_next.vn = atof(f[5]);
+		gnss_next.ve = atof(f[6]);
+		gnss_next.vd = atof(f[7]);
+		gnss_next.sacc = atof(f[8]);
+		gnss_next.hacc = atof(f[9]);
+		gnss_next.num_sv = atoi(f[10]);
+		gnss_next.fix_type = atoi(f[11]);
+		gnss_next.fix_ok = gnss_next.fix_type >= 3;
+		gnss_next.pdop = 1.2f;
+		gnss_next.year = 2026; gnss_next.month = 7; gnss_next.day = 1;
+		t += 10 * 3600.0;   // some time of the day
+		gnss_next.hour = (int)(t / 3600);
+		gnss_next.min = (int)(fmod(t, 3600.0) / 60);
+		gnss_next.sec = fmod(t, 60.0);
+		if (n > 12 && f[12][0]) {
+			gnss_next_rel.valid = true;
+			gnss_next_rel.heading = atof(f[12]);
+		}
+		return true;
+	}
+	return false;
+}
+
+// every IMU row: imu_n samples at 100 Hz with the mean of the row
+static void larus_step(double t, const float f_body[3], const float w_body[3], const float mag[3],
+		       int imu_n, float p_static, float p_dyn)
+{
+	int k;
+
+	while (gnss_have && gnss_next_t <= t) {
+		if (!larus_started && p_static > 10000) {
+			larus_nav_start(&gnss_next, &gnss_next_rel, f_body, mag, p_static);
+			larus_started = true;
+		} else if (larus_started) {
+			larus_nav_gnss(&gnss_next, &gnss_next_rel);
+		}
+		larus_fix = gnss_next;
+		gnss_have = gnss_read_row();
+	}
+	if (!larus_started)
+		return;
+	// as sensord_fusion: start the Larus magnetometer from our model once
+	if (!larus_seed_tried && !no_seed && hw.mag_state == HW_MAG_ON) {
+		float b[3] = { hw.x[HW_BX], hw.x[HW_BY], hw.x[HW_BZ] };
+		larus_seed_tried = true;
+		larus_nav_seed_mag(b, sqrt(hw.x[HW_MN] * hw.x[HW_MN] + hw.x[HW_ME] * hw.x[HW_ME] +
+					     hw.x[HW_MD] * hw.x[HW_MD]));
+	}
+	for (k = 0; k < imu_n; k++) {
+		larus_nav_100hz(f_body, w_body, mag, p_static, p_dyn < 0 ? 0 : p_dyn);
+		if (++larus_samples % 10 == 0) {
+			if (larus_nav_10hz(&larus_fix, p_static))
+				fprintf(stderr, "t=%.1f s: Larus: landing detected\n", t);
+			larus_nav_output(&larus_out);
+		}
+	}
+}
+
 static int set_param(t_vario_fusion *vf, const char *arg)
 {
 	char name[32];
@@ -166,6 +263,8 @@ int main(int argc, char **argv)
 	float vario_old = 0;
 
 	char *cal_in = NULL, *cal_out = NULL;
+	char *gnss_in = NULL, *larus_store = NULL;
+	float mag_last[3] = { 0, 0, 0 }, p_static_last = 0;
 
 	vf_init(&vf);
 	hw_init(&hw);
@@ -173,7 +272,7 @@ int main(int argc, char **argv)
 	for (i = 0; i < C_N; i++)
 		col_index[i] = i < C_IMUN ? i : (i < C_MX ? i + 2 : -1);   // old logs without header
 
-	while ((c = getopt(argc, argv, "k:nt:o:p:c:C:L")) != -1) {
+	while ((c = getopt(argc, argv, "k:nt:o:p:c:C:LG:M:S")) != -1) {
 		switch (c) {
 		case 'k': vf.tek_factor = atof(optarg); break;
 		case 'n': vf.use_tek = false; break;
@@ -182,6 +281,9 @@ int main(int argc, char **argv)
 		case 'c': cal_in = optarg; break;
 		case 'C': cal_out = optarg; break;
 		case 'L': cal.learn = false; break;
+		case 'G': gnss_in = optarg; break;
+		case 'M': larus_store = optarg; break;
+		case 'S': no_seed = true; break;
 		case 'p':
 			if (set_param(&vf, optarg) < 0) {
 				fprintf(stderr, "unknown parameter %s\n", optarg);
@@ -189,7 +291,8 @@ int main(int argc, char **argv)
 			}
 			break;
 		default:
-			fprintf(stderr, "usage: %s [-k factor] [-n] [-t tau] [-o orientation] [-p name=value] raw.csv\n", argv[0]);
+			fprintf(stderr, "usage: %s [-k factor] [-n] [-t tau] [-o orientation] [-p name=value]\n"
+				"       [-G receiver.gnss.csv [-M larus_mag_store] [-S]] raw.csv\n", argv[0]);
 			return 1;
 		}
 	}
@@ -212,11 +315,25 @@ int main(int argc, char **argv)
 	if (!cal.acc_valid && cal.gref_valid)
 		vf.g_ref = cal.gref;
 
+	if (gnss_in) {
+		gnss_fp = fopen(gnss_in, "r");
+		if (!gnss_fp) {
+			perror(gnss_in);
+			return 1;
+		}
+		gnss_have = gnss_read_row();
+		larus_nav_init(larus_store ? larus_store : "");
+	}
+
 	KalmanFilter1d_reset(&kf);
 	kf.var_x_accel_ = 0.3f;
 
 	printf("t,te_old,te_new,te_new_raw,vz_new,tas,roll_deg,pitch_deg,bz,bx,acc_path,alpha_deg,acc_up,da_deg,acc_n,"
-	       "heading_deg,heading_valid,wind_n,wind_e,wind_valid,mag_state,mag_err_deg,fus_ok,te_sent,flight_state,released\n");
+	       "heading_deg,heading_valid,wind_n,wind_e,wind_valid,mag_state,mag_err_deg,fus_ok,te_sent,flight_state,released");
+	if (gnss_fp)
+		printf(",l_ok,l_roll_deg,l_pitch_deg,l_heading_deg,l_vario,l_vario_avg,l_wind_n,l_wind_e,"
+		       "l_wind_avg_n,l_wind_avg_e,l_circling,l_mag_dist,l_mag_src");
+	printf("\n");
 
 	while (fgets(line, sizeof(line), fp)) {
 		double t, v;
@@ -318,6 +435,21 @@ int main(int argc, char **argv)
 				hw_predict(&hw, vf.roll, vf.pitch, vf.alpha + vf.x[5], vf.x[3], vf.airspeed_valid, w, dt);
 			}
 		}
+		if (static_updated && !reject && p_static > 10000)
+			p_static_last = p_static;
+		if (gnss_fp && imu_n > 0 && have_orientation) {
+			float fb[3], wb[3];
+			int k;
+			// as in sensord_fusion: calibrated, mounted body frame
+			for (k = 0; k < 3; k++) {
+				int s = axis_index[k];
+				fb[k] = axis_sign[k] * a[s];
+				wb[k] = axis_sign[k] * (g[s] - gyro_bias[s]) * (float)(M_PI / 180.0);
+			}
+			imu_cal_mount(&cal, fb);
+			imu_cal_mount(&cal, wb);
+			larus_step(t, fb, wb, mag_last, imu_n, p_static_last, p_dyn);
+		}
 		if (!reject) {
 			if (static_updated)
 				vf_update_static(&vf, p_static);
@@ -336,13 +468,14 @@ int main(int argc, char **argv)
 					mb[k] = axis_sign[k] * ms[axis_index[k]];
 				imu_cal_mount(&cal, mb);
 				hw_update_mag(&hw, mb);
+				memcpy(mag_last, mb, sizeof(mag_last));
 			}
 			if (col(field, n, C_GVN, &gvn) && col(field, n, C_GVE, &gve))
 				hw_update_gnss(&hw, gvn, gve);
 		}
 
 		printf("%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.2f,%.2f,%.4f,%.4f,%.4f,%.3f,%.4f,%.3f,%.4f,"
-		       "%.2f,%d,%.3f,%.3f,%d,%d,%.2f,%d,%.4f,%d,%d\n",
+		       "%.2f,%d,%.3f,%.3f,%d,%d,%.2f,%d,%.4f,%d,%d",
 		       t, vario_old, vf.te_vario, vf.te_vario_raw, vf.vz,
 		       vf.airspeed_valid ? vf.x[3] : 0.0,
 		       vf.roll * 180 / M_PI, vf.pitch * 180 / M_PI, vf.x[2], vf.x[4],
@@ -350,6 +483,13 @@ int main(int argc, char **argv)
 		       hw.heading * 180 / M_PI, hw.heading_valid, hw.wind_n, hw.wind_e, hw.wind_valid,
 		       hw.mag_state, hw.mag_err * 180 / M_PI,
 		       vf.kf_init, vf.released ? vf.te_vario : vario_old, vf.flight_state, vf.released);
+		if (gnss_fp)
+			printf(",%d,%.2f,%.2f,%.2f,%.4f,%.4f,%.3f,%.3f,%.3f,%.3f,%d,%.3f,%d",
+			       larus_started, larus_out.roll * 180 / M_PI, larus_out.pitch * 180 / M_PI,
+			       larus_out.heading * 180 / M_PI, larus_out.vario, larus_out.vario_average,
+			       larus_out.wind_n, larus_out.wind_e, larus_out.wind_avg_n, larus_out.wind_avg_e,
+			       larus_out.circling, larus_out.magnetic_disturbance, larus_out.mag_source);
+		printf("\n");
 		rows++;
 	}
 
@@ -359,6 +499,10 @@ int main(int argc, char **argv)
 	if (!have_orientation)
 		fprintf(stderr, "warning: no IMU orientation in the log and no -o option, fusion did not run\n");
 	fclose(fp);
+	if (gnss_fp) {
+		larus_nav_save();   // sensord_fusion saves after landing and at exit
+		fclose(gnss_fp);
+	}
 	if (cal_out) {
 		if (cal.dirty)
 			imu_cal_save(&cal, cal_out);

@@ -64,6 +64,18 @@ GNSS_DT = 1.0         # s
 GNSS_LATENCY = 0.3    # s
 SIG_GNSS = 0.1        # m/s per component
 
+# own receiver (u-blox, USB) in the 10 Hz mode: NAV-PVT with position,
+# height and 3D velocity; D-GNSS heading with two antennas (F9P)
+GNSS10_DT = 0.1       # s
+GNSS10_LATENCY = 0.05 # s
+SIG_GNSS10_V = 0.05   # m/s per horizontal component
+SIG_GNSS10_VD = 0.08  # m/s down
+SIG_GNSS10_H = 1.5    # m horizontal position, slowly varying
+SIG_GNSS10_Z = 3.0    # m height, slowly varying
+TAU_GNSS10_POS = 60.0 # s
+SIG_DGNSS_HDG = 0.3   # deg
+LAT0, LON0 = 50.0, 8.5
+
 
 def isa_pressure(h):
     return 101325.0 * (1.0 - 2.25577e-5 * h) ** 5.25588
@@ -257,7 +269,8 @@ def mount_matrix(spec):
 
 def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_noise=SIG_ACC, cla=CL_ALPHA,
         vib_freq=0.0, vib_acc=0.0, vib_rot=0.0, flex=0.0,
-        mag_disturb=None, gnss_dt=GNSS_DT, gnss_latency=GNSS_LATENCY, no_mag=False, acc_bias_sig=0.15, device=None):
+        mag_disturb=None, gnss_dt=GNSS_DT, gnss_latency=GNSS_LATENCY, no_mag=False, acc_bias_sig=0.15, device=None,
+        gnss10=False, dgnss=False):
     rng = random.Random(seed)
     duration, air_cfg, pilot = scenario(name)
     air = Air(rng, **air_cfg)
@@ -310,6 +323,13 @@ def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_no
     next_gnss = 2.0
     gnss_new = None
     vel_hist = []
+    gnss10_file = None
+    if gnss10:
+        gnss10_file = open(prefix + ".gnss.csv", "w")
+        gnss10_file.write("t_mono_s,lat,lon,h_msl,h_ell,vn,ve,vd,sacc,hacc,num_sv,fix,dgnss_heading\n")
+    next_gnss10 = 1.0
+    pos_err = [0.0, 0.0, 0.0]
+    hist10 = []
 
     raw = open(prefix + ".csv", "w")
     truth = open(prefix + ".truth.csv", "w")
@@ -462,6 +482,31 @@ def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_no
             trk = math.radians(round(math.degrees(math.atan2(ve, vn)), 1))
             gnss_new = (spd * math.cos(trk), spd * math.sin(trk))
 
+        # own receiver at 10 Hz (truth delayed by its latency)
+        if gnss10_file is not None:
+            hist10.append((t, pos[0], pos[1], -pos[2], vel[0], vel[1], vel[2],
+                           math.degrees(math.atan2(cols[0][1], cols[0][0]))))
+            while hist10 and hist10[0][0] < t - 1.0:
+                hist10.pop(0)
+            if t >= next_gnss10:
+                next_gnss10 += GNSS10_DT
+                old = min(hist10, key=lambda e: abs(e[0] - (t - GNSS10_LATENCY)))
+                a_ = math.exp(-GNSS10_DT / TAU_GNSS10_POS)
+                sig = (SIG_GNSS10_H, SIG_GNSS10_H, SIG_GNSS10_Z)
+                for i in range(3):
+                    pos_err[i] = a_ * pos_err[i] + math.sqrt(1 - a_ * a_) * sig[i] * rng.gauss(0, 1)
+                north = old[1] + pos_err[0]
+                east = old[2] + pos_err[1]
+                lat = LAT0 + north / 111195.0
+                lon = LON0 + east / (111195.0 * math.cos(math.radians(LAT0)))
+                hmsl = old[3] + pos_err[2]
+                hdg = ""
+                if dgnss:
+                    hdg = "%.2f" % ((old[7] + rng.gauss(0, SIG_DGNSS_HDG)) % 360.0)
+                gnss10_file.write("%.6f,%.8f,%.8f,%.2f,%.2f,%.3f,%.3f,%.3f,0.15,1.2,18,3,%s\n" % (
+                    t, lat, lon, hmsl, hmsl + 47.5, old[4] + rng.gauss(0, SIG_GNSS10_V),
+                    old[5] + rng.gauss(0, SIG_GNSS10_V), old[6] + rng.gauss(0, SIG_GNSS10_VD), hdg))
+
         # magnetometer
         if t >= next_mag and not no_mag:
             next_mag += MAG_DT
@@ -513,6 +558,8 @@ def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_no
 
     raw.close()
     truth.close()
+    if gnss10_file is not None:
+        gnss10_file.close()
 
 
 def main():
@@ -536,9 +583,12 @@ def main():
     ap.add_argument("--no-mag", action="store_true", help="no magnetometer data")
     ap.add_argument("--acc-bias", type=float, default=0.15, help="accelerometer offset sigma per axis (m/s^2)")
     ap.add_argument("--device", type=int, default=None, help="device number: accelerometer offset independent of the seed")
+    ap.add_argument("--gnss10", action="store_true", help="own receiver at 10 Hz: also write OUT_PREFIX.gnss.csv")
+    ap.add_argument("--dgnss", action="store_true", help="with --gnss10: heading from two antennas")
     a = ap.parse_args()
     run(a.scenario, a.prefix, a.seed, a.tilt, math.radians(a.aoa0), a.tek_factor, a.acc_noise, a.cla,
-        a.vib_freq, a.vib_acc, a.vib_rot, a.flex, a.mag_disturb, a.gnss_dt, a.gnss_latency, a.no_mag, a.acc_bias, a.device)
+        a.vib_freq, a.vib_acc, a.vib_rot, a.flex, a.mag_disturb, a.gnss_dt, a.gnss_latency, a.no_mag, a.acc_bias, a.device,
+        a.gnss10 or a.dgnss, a.dgnss)
 
 
 if __name__ == "__main__":

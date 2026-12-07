@@ -30,7 +30,11 @@ Third party code:
   accelerometer calibration and the mounting trim (`fusion/imu_cal.c`, from
   `organizer.cpp`/`organizer.h`) and the circling state of the AHRS
   (`fusion/vario_fusion.c`, from `AHRS.cpp` and `NAV_tuning_parameters.h`), ported
-  to C and adapted. sensord_fusion is not a Larus product and not affiliated
+  to C and adapted. The folder `larus/` holds the Larus navigator for the
+  10 Hz mode with an own GNSS receiver, unchanged (see `larus/README.md`),
+  with matrix functions of ARM CMSIS-DSP (Copyright ARM Limited,
+  Apache-2.0, `larus/ARM_math/LICENSE-Apache-2.0`).
+  sensord_fusion is not a Larus product and not affiliated
   with the larus-breeze project; the name is used to describe the
   compatibility of the NMEA output (`$PLARA`, `$PLARW`, see
   [doc_larus](https://github.com/larus-breeze/doc_larus), CC-BY-SA-4.0).

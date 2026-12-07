@@ -68,6 +68,9 @@ stören.
 | `fusion/heading_wind.c` | erweitertes Kalman-Filter (12 Zustände) für Kurs, Wind, Magnetometer-Kalibrierung und GPS-Verzögerung |
 | `fusion/imu_cal.c` | Selbstkalibrierung nach Larus: Beschleunigungssensor (6 Lagen), Einbaulage, Speicherung in `<config>.cal` |
 | `fusion/imu_eeprom.c` | Kalibrierung im EEPROM des Sensorboards |
+| `fusion/usb_gnss.c` | eigener u-blox-Empfänger am USB, 10-Hz-Modus (5.4) |
+| `fusion/larus_nav.cpp` | bindet den Larus-Navigator für den 10-Hz-Modus an (5.4) |
+| `larus/` | Quellen des Larus-Navigators, **unverändert** aus sw_algorithms_lib (siehe `larus/README.md`) |
 | `fusion/xcsoar_link.c` | nicht blockierende TCP-Verbindungen zu XCSoar |
 | `fusion/nmea.c` | `$POV`-, `$PLARA`- und `$PLARW`-Sätze; liest `$GPRMC` und `$POV,C` |
 | `fusion/main.c` | Messschleife (12,5 ms), Konfiguration, Logs, Umschaltung per SIGHUP |
@@ -248,11 +251,41 @@ Gerät des FLARM-Kabels eintragen.
 NAV-RELPOSNED, zeigt der Status den Kurs aus beiden Antennen an. Die
 Empfänger müssen dafür vorher eingerichtet sein (wie bei Larus).
 
-**Stand der Algorithmen:** Bisher nutzt die Fusion vom USB-Empfänger nur
-die Geschwindigkeit, einmal pro Sekunde, wie vom FLARM; der Kurs-/Windfilter
-ist auf 1 Hz abgestimmt. Die Larus-Verfahren für den 10-Hz-Modus (Lage mit
-GNSS-Beschleunigung, 3D-Magnetometer-Modell, Kurs aus zwei Antennen) sind
-der nächste Schritt.
+**Algorithmen im 10-Hz-Modus: der Larus-Navigator.** Mit dem eigenen
+Empfänger rechnet sensord_fusion mit den Verfahren der Larus-Firmware. Die
+Quellen liegen unverändert in `larus/`:
+
+| Größe | Verfahren (Larus) |
+|---|---|
+| Lage | AHRS mit GNSS-Beschleunigung (10 Hz); mit zwei Antennen zusätzlich der Kurs aus D-GNSS |
+| Kurs | zwei Antennen: D-GNSS; eine Antenne: Magnetometer mit 3D-Kalibrierung und Erdfeld-Modell (Deklination und Inklination aus der Position) |
+| Vario | GNSS/INS-Vario (3D-Geschwindigkeit des Empfängers, Beschleunigung, Druckhöhe), fahrtkompensiert |
+| Wind | Larus-Windbeobachter, Momentanwert und Mittel |
+
+- Larus startet mit dem ersten Fix im 10-Hz-Modus. Wie unser Vario wird es
+  erst genutzt, wenn sein Vario 5 s mit dem klassischen übereinstimmt.
+  Weicht es dauerhaft ab (30-s-Mittel über 3 m/s), ist es bis zum nächsten
+  10-Hz-Modus aus.
+- Dann gehen Lage, Kurs und Wind (Mittel und Momentanwert, `$PLARW` mit
+  `A` und `I`) von Larus an XCSoar. Ist **Vario Enhanced** gewählt, kommt
+  auch das Vario von Larus. Lage und Wind gehen wie immer nur mit
+  kalibriertem Beschleunigungssensor hinaus.
+- Unsere Filter laufen daneben weiter. Endet der 10-Hz-Modus, übernehmen
+  sie sofort, mit dem FLARM-GPS (1 Hz).
+- **Magnetometer (nur mit einer Antenne wichtig):** Larus lernt die
+  3D-Kalibrierung beim Kreisen. Die erste Kalibrierung braucht Kreise in
+  beide Richtungen und startet von unserem Magnetometer-Modell, sobald
+  dieses eingeschaltet ist. Das Ergebnis wird nach jeder neuen Berechnung
+  in `<config>.larus` neben `sensord.conf` gespeichert und beim nächsten
+  Start geladen. Bis dahin meldet die Kurszeile von Larus „nicht
+  kalibriert“, und der Kurs geht ohne Gültig-Kennung hinaus.
+- **Zwei Antennen:** Die zweite Antenne muss auf der Längsachse sitzen (vor
+  oder hinter der ersten); Versatz nach rechts oder unten ist noch nicht
+  einstellbar.
+- Abschalten (nur USB-GPS für XCSoar, unsere Filter): `larus_nav off`.
+
+Simulator-Ergebnisse und Unterschiede zur Larus-Firmware: Abschnitt 11 und
+`tools/sim/README.md`.
 
 ## 6. Bedienung
 
@@ -302,13 +335,14 @@ Das Fenster schließt man mit Enter (OK).
 
 | Zeile | Mögliche Werte |
 |---|---|
-| `Vario` | Classic · Enhanced · Enhanced gewählt, aber Classic gesendet (mit Grund: IMU ohne Daten, wartet auf ruhigen Flug, Vergleich mit dem klassischen Vario läuft, wich ab – bis zum Neustart klassisch) |
+| `Vario` | Classic · Enhanced (im 10-Hz-Modus „Larus GNSS/INS“) · Enhanced gewählt, aber Classic gesendet (mit Grund: IMU ohne Daten, wartet auf ruhigen Flug, Vergleich mit dem klassischen Vario läuft, wich ab – bis zum Neustart klassisch) |
 | `IMU` | ok · keine Daten · Lage im Panel noch nicht erkannt |
 | `Accelerometer` | kalibriert (6 Seiten) · nicht kalibriert |
 | `Mounting` | Bodenmessung · im Flug gelernt · nicht gemessen |
 | `Attitude` | gesendet · nicht gesendet (Port 8880 nicht verbunden, nicht kalibriert, wartet …) |
 | `Heading` | GPS + IMU (+ Magnetometer) · noch nicht (braucht GPS und Fahrt) |
-| `Wind` | gesendet · nicht gesendet |
+| `Wind` | gesendet · nicht gesendet; im 10-Hz-Modus „Larus, average and instant“ |
+| `Larus` | nur im 10-Hz-Modus: in Gebrauch (Kurs aus zwei Antennen oder GNSS + Magnetometer; Magnetometer nicht kalibriert · aus unserem Modell · gespeichert · in diesem Flug kalibriert) · läuft, Vergleich mit dem klassischen Vario · wartet auf IMU · aus (`larus_nav off` oder wich ab) |
 | `USB GNSS` | Empfänger, Fix, Satelliten, Rate, Geschwindigkeitsgenauigkeit; „in use (10 Hz mode)“ · „good, waiting 10 s“ · „not good enough“ · nicht angeschlossen (nur mit `gnss_usb`) |
 | `GPS` | USB-Empfänger mit 10 Hz an XCSoar (Port 8880) · FLARM-RMC über XCSoar-Port 8881 mit Alter in s · Port nicht verbunden · noch kein RMC |
 
@@ -544,6 +578,7 @@ Schlüssel:
 | `larus_output [port]` | 8880 | Lage, Kurs und Wind im Larus-Format |
 | `gnss_input [port]` | 8881 | GPS-Daten von XCSoar |
 | `gnss_usb auto\|off\|<gerät>` | `auto` | eigener u-blox-Empfänger (5.4); `auto` = `/dev/gnss-ublox` |
+| `larus_nav on\|off` | `on` | im 10-Hz-Modus den Larus-Navigator nutzen (5.4) |
 | `imu_mag on\|off` | on | Magnetometer verwenden |
 | `imu_autocal on\|off` | on | Selbstkalibrierung ohne Befehl (sechs Seiten, Einbaulage im Flug); die Befehle aus 7.1/7.2 gehen immer |
 | `imu_require_cal on\|off` | on | Lage und Wind erst nach der Kalibrierung des Beschleunigungssensors senden |
@@ -572,6 +607,9 @@ prüfen lassen:
 | `tools/sim/evaluate_wind.py` | Kurs, Wind und Magnetometer gegen die Wahrheit |
 | `tools/sim/sixpos.py` | Werkstatt-Log: Gerät auf sechs Seiten (Kalibrierung des Beschleunigungssensors) |
 | `simulate.py winch` | Windenstart vom Boden (20 s Stand, Anrollen, Steigflug 42°, Ausklinken) und anschließender Flug |
+| `simulate.py --gnss10 [--dgnss]` | zusätzlich eigener Empfänger mit 10 Hz (`<prefix>.gnss.csv`), mit `--dgnss` Kurs aus zwei Antennen |
+| `fusion_replay -G <prefix>.gnss.csv [-M datei] [-S]` | rechnet zusätzlich den Larus-Navigator (Spalten `l_…`); `-M` lädt und speichert die Magnetometer-Kalibrierung, `-S` ohne Start aus unserem Modell |
+| `tools/sim/evaluate_larus.py` | Lage, Kurs, Vario und Wind: Larus (10 Hz) gegen unsere Fusion (1 Hz) |
 
 Ein Gerät mit festem Sensorfehler über mehrere Flüge: `simulate.py --device N
 --acc-bias 1.0`. `fusion_replay -c datei` wendet eine Kalibrierung an, wie
@@ -598,10 +636,11 @@ Einzelheiten zu Algorithmen und Ergebnissen stehen in `tools/sim/README.md`.
   zunächst **Vario Classic** machen, dann Logs auswerten.
 - **Magnetometer:** Das Filter lernt Verschiebung und Kursversatz, aber keine
   richtungsabhängige Verzerrung durch Eisen direkt am Board. Die
-  3D-Magnetometer-Kalibrierung von Larus wurde getestet und **nicht**
+  3D-Magnetometer-Kalibrierung von Larus ist für den 1-Hz-Modus **nicht**
   übernommen: Sie braucht einen genauen Kurs als Bezug (Larus: eigenes GPS mit
   10 Hz oder zwei Antennen). Mit dem 1-Hz-GPS des FLARM wurden Kurs und Wind
-  damit im Simulator schlechter. Wechselnde Ströme
+  damit im Simulator schlechter. Im 10-Hz-Modus nutzt sensord_fusion sie
+  über den Larus-Navigator (5.4). Wechselnde Ströme
   in der Nähe (Funkgerät beim Senden) können stören; dann schaltet es sich ab.
   Prüfen lässt sich das am Boden mit `raw_log` (Spalten `mx_ut…`): 360°
   drehen, die Feldstärke sollte konstant bleiben.
@@ -611,7 +650,14 @@ Einzelheiten zu Algorithmen und Ergebnissen stehen in `tools/sim/README.md`.
 - **GPS-Rate:** FLARM, PowerFLARM und LX PowerMouse geben GPS mit 1 Hz aus
   (FLARM Data Port ICD FTD-012: „Sent once per second“, nicht einstellbar).
   Die schnellen Larus-Algorithmen (Lage aus GPS-Beschleunigung, GNSS/INS-Vario)
-  bräuchten einen eigenen GNSS-Empfänger mit 10 Hz und mehr.
+  laufen deshalb nur mit eigenem Empfänger im 10-Hz-Modus (5.4).
+- **10-Hz-Modus mit Larus:** nur im Simulator geprüft. Mit zwei Antennen ist
+  Larus dort etwa so gut wie unsere Fusion, in Turbulenz beim Kurs deutlich
+  besser. Mit einer Antenne hängt alles an der Magnetometer-Kalibrierung:
+  Im ersten Flug (ohne gespeicherte Kalibrierung) sind Kurs und Lage
+  anfangs mehrere Grad falsch, in sehr gleichmäßigen Kreisen auch viel mehr.
+  Mit gespeicherter Kalibrierung ist Larus ähnlich gut wie unsere Fusion.
+  Ob XCSoar den Momentanwind (`$PLARW,…,I`) anzeigt, ist nicht geprüft.
 
 ## 12. Herkunft und Lizenzen
 
@@ -642,7 +688,17 @@ Einzelheiten zu Algorithmen und Ergebnissen stehen in `tools/sim/README.md`.
   Lagen, Speicherung in einer Datei, Plausibilitätsprüfungen.
   Die übrigen Algorithmen (Mahony-Filter, Kalman-Filter für Vario, Kurs und
   Wind) sind eigene Implementierungen.
-  „Larus“ ist der Name eines Produkts des larus-breeze-Projekts.
+- **Larus-Navigator (10-Hz-Modus):** Die Quellen in `larus/` stammen
+  **unverändert** aus sw_algorithms_lib (Stand ff3db42, Copyright Dr. Klaus
+  Schaefer und Larus-Mitwirkende, GPL-3.0-or-later; Liste in
+  `larus/README.md`). Darin enthalten sind Matrixfunktionen aus ARM
+  CMSIS-DSP (Copyright ARM Limited, **Apache-2.0**, Lizenztext in
+  `larus/ARM_math/LICENSE-Apache-2.0`). `fusion/larus_nav.cpp` ruft sie so
+  auf wie `organizer_t` der Larus-Firmware. Die Unterschiede zur Firmware
+  stehen im Kopf dieser Datei (Magnetometer-Speicherung in einer Datei,
+  Start der Kalibrierung aus unserem Modell, Berechnung im 10-Hz-Schritt,
+  Larus-Standardwerte als Konfiguration).
+- „Larus“ ist der Name eines Produkts des larus-breeze-Projekts.
   sensord_fusion ist **kein Larus** und steht in keiner Verbindung dazu.
 - **OpenVario-Protokoll** `$POV` und der Rückkanal `$POV,C`: wie im
   XCSoar-Treiber „OpenVario“ definiert.

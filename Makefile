@@ -48,16 +48,42 @@ OBJ_FUSION = $(patsubst %,$(ODIR)/%,$(FUSION_SHARED)) $(patsubst %,$(ODIR)/fusio
 _OBJ_REPLAY = vario_fusion.o heading_wind.o imu_cal.o
 OBJ_REPLAY = $(ODIR)/KalmanFilter1d.o $(ODIR)/vario.o $(patsubst %,$(ODIR)/fusion/%,$(_OBJ_REPLAY))
 
+# The navigator of the Larus flight sensor for the 10 Hz mode with an own
+# GNSS receiver: larus/ holds the needed sources of
+# larus-breeze/sw_algorithms_lib unchanged (see larus/README.md),
+# fusion/larus_nav.cpp connects it.
+LARUS_DIRS = stubs Generic_Algorithms NAV_Algorithms Output_Formatter Persistent_Data ARM_math
+LARUS_INC = $(patsubst %,-Ilarus/%,$(LARUS_DIRS))
+LARUS_CXXFLAGS = -std=gnu++14 -fno-exceptions -fno-rtti -O2 -g $(LARUS_INC)
+LARUS_SRC = $(wildcard larus/NAV_Algorithms/*.cpp) larus/Persistent_Data/CRC16_table.cpp
+LARUS_CSRC = $(wildcard larus/ARM_math/*.c)
+OBJ_LARUS = $(patsubst %.cpp,$(ODIR)/%.o,$(LARUS_SRC)) $(patsubst %.c,$(ODIR)/%.o,$(LARUS_CSRC)) \
+	$(ODIR)/fusion/larus_nav.o
+
+# the Larus sources as they are: their warnings are not ours
+$(ODIR)/larus/%.o: larus/%.cpp
+	mkdir -p $(dir $@)
+	$(CXX) -c -o $@ $< $(CXXFLAGS) $(LARUS_CXXFLAGS) -w
+
+$(ODIR)/larus/%.o: larus/%.c
+	mkdir -p $(dir $@)
+	$(CC) -c -o $@ $< $(CFLAGS) -O2 $(LARUS_INC) -w
+
+$(ODIR)/fusion/larus_nav.o: fusion/larus_nav.cpp fusion/larus_nav.h fusion/usb_gnss.h
+	mkdir -p $(ODIR)/fusion
+	$(CXX) -c -o $@ $< $(CXXFLAGS) $(LARUS_CXXFLAGS) $(patsubst -I%,-isystem %,$(LARUS_INC)) -Wall -Wextra
+
 $(ODIR)/fusion/%.o: fusion/%.c
 	mkdir -p $(ODIR)/fusion
 	$(CC) -DVERSION_GIT=\"$(GIT_VERSION)\" -I. -c -o $@ $< $(CFLAGS)
 
-sensord_fusion: $(OBJ_FUSION)
-	$(CC) -g -o $@ $^ $(LIBS)
+sensord_fusion: $(OBJ_FUSION) $(OBJ_LARUS)
+	$(CXX) -g -o $@ $^ $(LIBS) $(LDFLAGS)
 
 # offline tool (host): run the classic and the fusion vario on a raw log
-fusion_replay: tools/fusion_replay.c $(OBJ_REPLAY)
-	$(CC) $(CFLAGS) -o $@ $^ -lm
+fusion_replay: tools/fusion_replay.c $(OBJ_REPLAY) $(OBJ_LARUS)
+	$(CC) $(CFLAGS) -c -o $(ODIR)/fusion_replay.o tools/fusion_replay.c
+	$(CXX) -o $@ $(ODIR)/fusion_replay.o $(OBJ_REPLAY) $(OBJ_LARUS) -lm
 
 # Installation on the OpenVario (sensord recipe of meta-openvario), after
 # sensord, sensorcal and the config are installed: /opt/bin/sensord becomes
@@ -105,6 +131,7 @@ i2c_test: i2c_test.o ms5611.o
 clean:
 	rm -f $(ODIR)/*.o *~ core $(EXECUTABLE)
 	rm -f $(ODIR)/fusion/*.o sensord_fusion fusion_replay test_usb_gnss
+	rm -rf $(ODIR)/larus
 	rm -fr doc
 
 test_usb_gnss: tools/test_usb_gnss.c fusion/usb_gnss.c fusion/usb_gnss.h

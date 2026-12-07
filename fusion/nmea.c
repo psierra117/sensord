@@ -394,7 +394,15 @@ int Compose_PLARA(char *sentence, float roll, float pitch, int heading_valid, fl
 */
 int Compose_PLARW(char *sentence, float direction, float speed_kmh)
 {
-	int length = sprintf(sentence, "$PLARW,%.0f,%.1f,A,A", direction, speed_kmh);
+	return Compose_PLARW_kind(sentence, direction, speed_kmh, 'A');
+}
+
+/**
+* @brief $PLARW with the kind of wind: 'A' average, 'I' instantaneous
+*/
+int Compose_PLARW_kind(char *sentence, float direction, float speed_kmh, char kind)
+{
+	int length = sprintf(sentence, "$PLARW,%.0f,%.1f,%c,A", direction, speed_kmh, kind);
 
 	sprintf(sentence + length, "*%02X\r\n", NMEA_checksum(sentence));
 	return 1;

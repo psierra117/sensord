@@ -257,3 +257,85 @@ Tried and dropped: the attitude residual between gyro and accelerometer as
 a fault signal (0.17 with 8 Hz panel vibration, 0.20 with the gyro fault)
 and the rms of the vario difference (4 during a winch launch, 6 to 8 with
 the gyro fault, not earlier than the slow supervision).
+
+## Larus navigator in the 10 Hz mode (2026-12-07)
+
+With an own receiver (u-blox on USB, 10 Hz) sensord_fusion runs the
+navigator of the Larus flight sensor (`larus/`, unchanged sources of
+sw_algorithms_lib ff3db42; adapter `fusion/larus_nav.cpp`). The simulator
+writes the receiver with `--gnss10` (NAV-PVT: position with a slowly
+varying error of 1.5 m horizontal and 3 m vertical, velocity noise 0.05 m/s
+horizontal and 0.08 m/s down, 50 ms latency); `--dgnss` adds the heading
+of two antennas (0.3 deg noise, second antenna on the longitudinal axis).
+
+```
+python3 tools/sim/simulate.py xc /tmp/l/xc --seed 1 --gnss10 --dgnss
+./fusion_replay -L -G /tmp/l/xc.gnss.csv /tmp/l/xc.csv > /tmp/l/xc.r.csv
+python3 tools/sim/evaluate_larus.py /tmp/l/xc.truth.csv /tmp/l/xc.r.csv
+```
+
+`evaluate_larus.py` compares after 60 s while airborne: rms of roll,
+pitch, heading (deg), TE vario against the true TE vario over 1 s and
+against the air mass over 1 s (m/s, as `evaluate.py`), wind vector (m/s).
+"ours" is the fusion as it runs with the FLARM GPS (1 Hz) in the same run.
+
+Seed 1, `-L`, two antennas:
+
+| run | method | roll | pitch | heading | te1s | air1s | wind |
+|---|---|---|---|---|---|---|---|
+| xc | ours | 1.22 | 1.06 | 1.16 | 1.025 | 0.423 | 0.49 |
+| xc | Larus | 1.24 | 1.15 | 1.64 | 0.960 | 0.354 | 0.63 |
+| mixed | ours | 1.09 | 0.96 | 2.16 | 1.045 | 0.438 | 1.04 |
+| mixed | Larus | 1.51 | 1.02 | 2.45 | 1.138 | 0.618 | 1.13 |
+| turbulence | ours | 1.58 | 1.25 | 12.07 | 2.599 | 0.719 | 6.42 |
+| turbulence | Larus | 1.19 | 1.33 | 0.13 | 2.338 | 0.337 | 1.00 |
+| winch | ours | 0.99 | 1.04 | 1.82 | 0.553 | 0.254 | 0.84 |
+| winch | Larus | 1.12 | 1.39 | 1.71 | 0.596 | 0.354 | 0.61 |
+
+One antenna: the heading comes from the magnetometer with the Larus 3D
+calibration, which is learned while circling. Without a stored
+calibration Larus starts with the identity; the cockpit field of the
+simulator (17 uT, a third of the earth field) then gives 15 to 30 deg
+heading error and, at the first circle, up to 30 deg roll error. The
+first calibration after one steady circle was useless (heading off by 120
+deg): in a perfectly steady circle the field in the body frame lies on a
+circle in a plane, and the least squares fit of the 3D calibration is
+nearly singular. Real circles vary more, but this can also happen in
+flight. Therefore the adapter starts the Larus calibration from our
+magnetometer model as soon as that is on (`larus_nav_seed_mag`); Larus
+then treats it as an old calibration, needs circles in both directions and
+averages (lethargy 0.75), as in the firmware.
+
+One antenna, first flight (seed 1, no stored calibration, start from our
+model):
+
+| run | method | roll | pitch | heading | te1s | air1s | wind |
+|---|---|---|---|---|---|---|---|
+| xc | ours | 1.27 | 1.04 | 0.94 | 0.961 | 0.404 | 0.45 |
+| xc | Larus | 5.48 | 4.04 | 8.50 | 1.176 | 0.827 | 4.03 |
+| winch | ours | 1.03 | 1.01 | 1.46 | 0.655 | 0.276 | 0.72 |
+| winch | Larus | 4.35 | 4.87 | 12.56 | 1.380 | 1.217 | 4.73 |
+
+One antenna, second flight (seed 2) with the calibration stored by the
+first (`-M file`, `-S`):
+
+| run | method | roll | pitch | heading | te1s | air1s | wind |
+|---|---|---|---|---|---|---|---|
+| xc | ours | 0.89 | 1.76 | 0.92 | 0.994 | 0.399 | 0.58 |
+| xc | Larus | 0.91 | 1.88 | 2.66 | 0.951 | 0.379 | 1.00 |
+| mixed | ours | 1.06 | 2.16 | 4.64 | 1.106 | 0.606 | 2.16 |
+| mixed | Larus | 2.10 | 1.85 | 3.17 | 1.071 | 0.678 | 1.13 |
+| turbulence | ours | 1.36 | 2.07 | 9.44 | 2.182 | 0.919 | 4.48 |
+| turbulence | Larus | 0.67 | 2.14 | 5.33 | 2.144 | 0.407 | 3.47 |
+| winch | ours | 1.00 | 1.52 | 1.79 | 0.593 | 0.304 | 0.48 |
+| winch | Larus | 1.16 | 1.57 | 4.02 | 0.716 | 0.489 | 1.47 |
+
+Summary: with two antennas Larus is as good as ours and much better in
+turbulence (heading and wind). With one antenna and a stored calibration
+it is similar (better in turbulence and mixed, worse in the winch
+scenario); in the first flight with one antenna it is clearly worse until
+its magnetometer is calibrated. In sensord_fusion Larus results are sent
+only after its vario agreed with the classic vario for 5 s (as ours), and
+our filters keep running as the fallback. Only the simulator: the
+simulator has no magnetic disturbances in turns and circles very
+steadily.

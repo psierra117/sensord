@@ -281,9 +281,9 @@ static void handle_relpos(t_gnss_usb *g, const unsigned char *p, int len, double
 	g->relpos.heading = i32(p + 24) * 1e-5f;
 	g->relpos.length = i32(p + 20) * 0.01f;
 	g->relpos.heading_acc = u32(p + 52) * 1e-5f;
-	// gnssFixOK, relPosValid, relPosHeadingValid
-	g->relpos.valid = (flags & 0x001) && (flags & 0x004) && (flags & 0x100) &&
-			  g->relpos.heading_acc < 2.0f;
+	// as Larus (sw_sensor GNSS.cpp): gnssFixOK, diffSoln, relPosValid,
+	// fixed carrier solution, isMoving and relPosHeadingValid
+	g->relpos.valid = (flags & 0x1ff) == 0x137;
 	g->relpos.time = now;
 }
 

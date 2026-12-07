@@ -1,0 +1,104 @@
+/***********************************************************************//**
+ * @file		NAV_tuning_parameters.h
+ * @brief		Tuning parameters for navigation, wind an variometer
+ * @author		Dr. Klaus Schaefer
+ * @copyright 		Copyright 2021 Dr. Klaus Schaefer. All rights reserved.
+ * @license 		This project is released under the GNU Public License GPL-3.0
+
+    <Larus Flight Sensor Firmware>
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+ **************************************************************************/
+
+#ifndef NAV_ALGORITHMS_NAV_TUNING_PARAMETERS_H_
+#define NAV_ALGORITHMS_NAV_TUNING_PARAMETERS_H_
+
+#define LEAST_SQUARE_FIT_MIN_X_AC_POWER 1
+
+#define OMEGA_EARTH 7.2921150e-5f
+#define MAGNETIC_UPDATE_TIME_TENTH_SECS 9000
+
+#define MAGNETIC_DISTURBANCE_LIMIT 	0.1f 	// warning flag
+#define MAGNETIC_DISTURBANCE_ACCEPTABLE	0.04f 	// immediately complete re-calibration required
+
+#define D_GNSS_GNSS_DELAY		8
+#define D_GNSS_HEADING_DELAY		8
+#define SINGLE_GNSS_DELAY		30
+#define MAX_GNSS_DELAY			30
+#define MINIMUM_HORIZONTAL_ACCELERATION_AHRS 1.5f
+
+#define MAG_CALIBRATION_LETHARGY	0.75f
+#define MAX_EXPECTED_INDUCTION_SLOPE	1.1f
+#define MAX_VELOCITY_ERROR_GNSS_M9N 	0.35f	// A M9N-GNSS shall be < 0.35m/s with a good reception
+#define MAX_VELOCITY_ERROR_GNSS_F9X	0.15f  	// A F9P-GNSS shall be < 0.15m/s with a good reception
+#define SYSTEM_ERROR_DELAY_TENTH_SECS	100	// error must persist this long in flight to raise SYSTEM_ERROR
+
+#define ACCELERATION_CALIBRATION_COUNT	100 // number of measurements
+#define ACCELERATION_CALIBRATION_WAIT	100 // delay time in 10ms units
+#define ACCELERATION_CALIBRATION_TIMEOUT 2000 // activity time at system start in 10ms units
+#define MAX_ACCELERATION_BIAS		0.2f // plausibility limit / g
+#define MIN_ACCELERATION_SENSITIVITY	0.9f // plausibility limit
+#define MAX_ACCELERATION_SENSITIVITY	1.1f // plausibility limit
+
+#define CIRCLE_LIMIT (10 * 100) //!< 10 * 1/100 s delay into / out of circling state
+
+// filters for CAN information (turn-coordinator, G-load ...)
+#define ANGLE_F_BY_FS  ( 1.0f / 0.5f / 100.0f) 			// 0.5s
+#define G_LOAD_F_BY_FS ( 1.0f / 0.25f / 100.0f) 		// 0.25s
+
+// variometer tuning parameters, will be written into EEPROM as defaults if no config-file is given
+#define DEFAULT_VARIO_TC       	2.0f
+#define DEFAULT_AVG_VARIO_TC 	30.0f
+#define DEFAULT_WIND_TC 	5.0f
+#define DEFAULT_WIND_AVG_TC 	30.0f
+#define NEGLECTABLE_WIND	0.5f
+#define GNSS_FIX_EVALUATION_DELAY 200 // 2s
+#define GNSS_FIX_USAGE_DELAY 	1000 // 10s
+
+// AHRS tuning parameters:
+// These parameters have been tuned for the flight-dynamics of gliders
+// and the use of the MTI high-precision IMU
+#define P_GAIN 			0.03f			//!< Attitude controller: proportional gain
+#define BLIND_GAIN 		0.06f			//!< Attitude controller: proportional gain
+#define I_GAIN 			0.00006f 		//!< Attitude controller: integral gain
+#define H_GAIN 			38.0f			//!< Attitude controller: horizontal gain
+#define M_H_GAIN 		6.0f			//!< Attitude controller: horizontal gain magnetic
+#define CROSS_GAIN 		0.05f		//!< Attitude controller: cross-product gain
+#define HIGH_TURN_RATE 		4.0f*M_PI_F/180.0f	//!< turn rate high limit
+#define LOW_TURN_RATE  		0.5f*M_PI_F/180.0f	//!< turn rate low limit
+
+#define SPEED_COMPENSATION_FUSIONER_FEEDBACK 	0.9995f // empirically tuned alpha
+#define USE_OLD_FASHIONED_PRESSURE_VARIO 	1 // for vario comparison tests (offline)
+
+#define USE_ACCELERATION_CROSS_GAIN_ALONE_WHEN_CIRCLING 1 //!< if 1: do not use induction to control attitude while circling
+#define DISABLE_CIRCLING_STATE		0	//!< for tests only: never use circling AHRS algorithm
+#define SAVE_AND_RESTORE_GYRO_OFFSETS_WHILE_CIRCLING 0 //!< more precision while circling
+#define USE_ONLY_DGNSS_HEADING		0
+
+#define AIRBORNE_TRIGGER_SPEED_COMP	0.5f //!< speed-compensator vario value m/s
+#define AIRBORNE_TRIGGER_SPEED		15.0f //!< ground speed / m/s
+
+#define FAST_SAMPLING_REQUENCY 		100.0f
+#define FAST_SAMPLING_TIME 		0.01f
+#define SLOW_SAMPLING_REQUENCY 		10.0f
+#define SLOW_SAMPLING_TIME 		0.1f
+
+#define GRAVITY				9.81f
+#define ONE_DIV_BY_GRAVITY_TIMES_2 0.0509684f
+#define RECIP_GRAVITY 0.1019368f
+
+#define VECTOR_AVERAGE_COUNT_SETUP	100 //!< average count for sensor orientation setup
+
+#endif /* NAV_ALGORITHMS_NAV_TUNING_PARAMETERS_H_ */

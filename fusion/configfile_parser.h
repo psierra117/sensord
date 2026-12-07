@@ -43,6 +43,7 @@ typedef struct {
 	int gnss_port;          // GNSS from XCSoar (NmeaOut device, 0 = off)
 	float gnss_latency;     // s, start value (adapted in flight)
 	char gnss_usb[48];      // own u-blox receiver: device, "auto" or "off"
+	char larus_nav;         // 10 Hz mode: Larus navigator for attitude, heading, wind, vario
 	char imu_autocal;       // IMU self calibration (imu_cal.h), default on
 	char imu_require_cal;   // attitude and wind to XCSoar only with a calibrated accelerometer
 	float vario_x_accel;

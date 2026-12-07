@@ -32,6 +32,7 @@
 #include "imu_eeprom.h"
 #include "xcsoar_link.h"
 #include "usb_gnss.h"
+#include "larus_nav.h"
 #include "configfile_parser.h"
 #include "vario.h"
 #include "AirDensity.h"
@@ -87,6 +88,22 @@ static int fusion_status_timer = 0;       // loops since the status was written
 static t_gnss_usb usb_gnss;
 static double gnss_now;                   // monotonic s, this loop
 static double gnss_ignore_until;          // XCSoar NmeaOut still echoes our position
+
+/* 10 Hz mode: the Larus navigator (larus_nav.h) for attitude, heading, wind
+ * and the vario; our filters keep running beside it and take over when the
+ * mode ends. Its vario is checked against the classic vario like ours. */
+static bool larus_running;                // started with the receiver in the 10 Hz mode
+static unsigned long larus_samples;
+static t_larus_out larus_out;
+static bool larus_released, larus_off;
+static float larus_sup_fast, larus_sup_slow, larus_sup_agree;
+static bool larus_seed_tried;
+static char larus_store[PATH_MAX];
+static float imu_f_last[3];               // last specific force, body frame
+static float mag_body[3];                 // last magnetometer sample, body frame (uT)
+static bool imu_f_have;
+static bool larus_in_use(void);
+static void larus_supervise(float te_classic, float dt);
 
 // settings from XCSoar ($POV,C on the main connection)
 static float xcs_overload = 1.0f;
@@ -312,6 +329,16 @@ static void sigintHandler(int sig_num)
 * @date 17.04.2014 born
 *
 */
+// $PLARW from a wind vector (m/s, the direction the air moves to)
+static void larus_wind_sentence(char *s, float wn, float we, char kind)
+{
+	float dir = atan2f(-we, -wn) * 57.29578f;
+
+	if (dir < 0.0f)
+		dir += 360.0f;
+	Compose_PLARW_kind(s, dir, sqrtf(wn * wn + we * we) * 3.6f, kind);
+}
+
 static int NMEA_message_handler(int sock)
 {
 	// some local variables
@@ -351,7 +378,21 @@ static int NMEA_message_handler(int sock)
 	}
 	// attitude and wind also wait for the release: after an alignment in
 	// flight the attitude may be off by several degrees at first
-	if (larus_link.connected && fusion_active && fusion.kf_init && fusion.released && imu_trusted()) {
+	if (larus_link.connected && larus_in_use()) {
+		// 10 Hz mode: the Larus navigator, wind average and instant at 1 Hz
+		if (nmea_counter % 8 == 0) {
+			Compose_PLARA(s, larus_out.roll * 57.29578f, larus_out.pitch * 57.29578f,
+				      larus_out.heading_dgnss || larus_out.mag_source != LARUS_MAG_NONE,
+				      larus_out.heading * 57.29578f);
+			link_send(&larus_link, s);
+		}
+		if (nmea_counter % 80 == 0 && larus_out.airborne) {
+			larus_wind_sentence(s, larus_out.wind_avg_n, larus_out.wind_avg_e, 'A');
+			link_send(&larus_link, s);
+			larus_wind_sentence(s, larus_out.wind_n, larus_out.wind_e, 'I');
+			link_send(&larus_link, s);
+		}
+	} else if (larus_link.connected && fusion_active && fusion.kf_init && fusion.released && imu_trusted()) {
 		if (nmea_counter % 8 == 0) {
 			Compose_PLARA(s, fusion.roll * 57.29578f, fusion.pitch * 57.29578f,
 				      heading_wind.heading_valid, heading_wind.heading * 57.29578f);
@@ -373,6 +414,7 @@ static int NMEA_message_handler(int sock)
 		// the fusion vario is checked against this one (every 4th loop)
 		if (fusion_active && vf_supervise(&fusion, vario, 0.05f))
 			fusion_restart_why = "lasting difference to the classic vario";
+		larus_supervise(vario, 0.05f);
 
 		if (config.output_POV_P_Q == 1)
 		{
@@ -395,7 +437,9 @@ static int NMEA_message_handler(int sock)
 		{
 			// fusion result only when it is running (IMU and pressure data)
 			// and only after it agreed with the classic vario
-			if (config.te_from_fusion && fusion_active && fusion.kf_init && fusion.released)
+			if (config.te_from_fusion && larus_in_use())
+				vario = larus_out.vario;
+			else if (config.te_from_fusion && fusion_active && fusion.kf_init && fusion.released)
 				vario = fusion.te_vario;
 
 			if (tep_sensor.valid != 1)
@@ -548,6 +592,108 @@ static void xcsoar_setting(const char *line, void *ctx)
  * Leaving the mode sends "no fix" once, so XCSoar takes the FLARM at once
  * instead of keeping the last position for 10 s.
  */
+static void larus_stop(void)
+{
+	if (!larus_running)
+		return;
+	larus_running = false;
+	larus_released = false;
+	larus_nav_save();
+	fprintf(stderr, "Larus navigator: stopped (10 Hz mode ended), our filters take over\n");
+}
+
+// receiver data of this message for Larus: the D-GNSS heading only if fresh
+static void larus_gnss(void)
+{
+	t_gnss_relpos r = usb_gnss.relpos;
+
+	if (gnss_now - r.time > 0.5)
+		r.valid = false;
+	if (larus_running) {
+		larus_nav_gnss(&usb_gnss.fix, &r);
+		return;
+	}
+	// start: the IMU has to run (attitude from acceleration and magnetometer)
+	if (!config.larus_nav || larus_off || !imu_f_have || static_sensor.p < 10000.0f)
+		return;
+	larus_nav_start(&usb_gnss.fix, &r, imu_f_last, mag_body, static_sensor.p);
+	larus_running = true;
+	larus_released = false;
+	larus_sup_fast = larus_sup_slow = larus_sup_agree = 0.0f;
+	fprintf(stderr, "Larus navigator: started (10 Hz mode%s)\n",
+		r.valid ? ", heading from two antennas" : "");
+}
+
+/* as vf_supervise(): Larus is used only after its vario agreed with the
+ * classic vario for 5 s; a lasting difference stops it until the 10 Hz
+ * mode starts again (our filters take over) */
+#define LARUS_SUP_FAST_TAU 3.0f
+#define LARUS_SUP_AGREE_MS 1.0f
+#define LARUS_SUP_AGREE_TIME 5.0f
+#define LARUS_SUP_SLOW_TAU 30.0f
+#define LARUS_SUP_LIMIT_MS 3.0f
+
+static void larus_supervise(float te_classic, float dt)
+{
+	float d;
+
+	if (!larus_running || !isfinite(te_classic) || !isfinite(larus_out.vario))
+		return;
+	d = larus_out.vario - te_classic;
+	larus_sup_fast += (d - larus_sup_fast) * dt / (LARUS_SUP_FAST_TAU + dt);
+	larus_sup_slow += (d - larus_sup_slow) * dt / (LARUS_SUP_SLOW_TAU + dt);
+	if (!larus_released) {
+		larus_sup_agree = fabsf(larus_sup_fast) < LARUS_SUP_AGREE_MS ? larus_sup_agree + dt : 0.0f;
+		if (larus_sup_agree >= LARUS_SUP_AGREE_TIME) {
+			larus_released = true;
+			larus_sup_slow = larus_sup_fast;
+			fprintf(stderr, "Larus navigator: agrees with the classic vario, released\n");
+		}
+		return;
+	}
+	if (fabsf(larus_sup_slow) > LARUS_SUP_LIMIT_MS) {
+		fprintf(stderr, "Larus navigator: lasting difference to the classic vario, "
+			"off until the 10 Hz mode starts again\n");
+		larus_stop();
+		larus_off = true;
+	}
+}
+
+// Larus results go to XCSoar (attitude, heading, wind; vario if selected)
+static bool larus_in_use(void)
+{
+	return larus_running && larus_released && imu_trusted();
+}
+
+// every IMU read: the samples at 100 Hz, every 10th sample the 10 Hz step
+static void larus_imu(const float f[3], const float w[3], int n)
+{
+	int k;
+
+	memcpy(imu_f_last, f, sizeof(imu_f_last));
+	imu_f_have = true;
+	if (!larus_running)
+		return;
+	// no Larus calibration yet: start from our magnetometer model once it is good
+	if (!larus_seed_tried && heading_wind.mag_state == HW_MAG_ON) {
+		float b[3] = { heading_wind.x[HW_BX], heading_wind.x[HW_BY], heading_wind.x[HW_BZ] };
+		larus_seed_tried = true;
+		larus_nav_seed_mag(b, sqrt(heading_wind.x[HW_MN] * heading_wind.x[HW_MN] +
+					   heading_wind.x[HW_ME] * heading_wind.x[HW_ME] +
+					   heading_wind.x[HW_MD] * heading_wind.x[HW_MD]));
+	}
+	for (k = 0; k < n; k++) {
+		// dynamic_sensor.p is in hPa
+		larus_nav_100hz(f, w, mag_body, static_sensor.p,
+				dynamic_sensor.p > 0.0f ? dynamic_sensor.p * 100.0f : 0.0f);
+		if (++larus_samples % 10 == 0) {
+			if (larus_nav_10hz(&usb_gnss.fix, static_sensor.p))
+				fprintf(stderr, "Larus navigator: landing detected\n");
+			larus_nav_output(&larus_out);
+		}
+	}
+}
+
 static void usb_gnss_step(void)
 {
 	char s[128];
@@ -559,20 +705,22 @@ static void usb_gnss_step(void)
 		gnss_compose_gga(s, &usb_gnss.fix, false);
 		link_send(&larus_link, s);
 		gnss_ignore_until = gnss_now + 3.0;
+		larus_stop();
+		larus_off = false;
 	}
 	if (!usb_gnss.fix_new)
 		return;
 	usb_gnss.fix_new = false;
 	if (!usb_gnss.active)
 		return;
+	larus_gnss();
 	gnss_compose_rmc(s, &usb_gnss.fix, true);
 	link_send(&larus_link, s);
 	gnss_compose_gga(s, &usb_gnss.fix, true);
 	link_send(&larus_link, s);
 
-	/* heading and wind: the filter is tuned to 1 Hz, so it gets one
-	 * velocity per second as from the FLARM (the 10 Hz algorithms after
-	 * Larus are the next step) */
+	/* our heading and wind filter (fallback beside Larus) is tuned to
+	 * 1 Hz, so it gets one velocity per second as from the FLARM */
 	{
 		static int last_sec = -1;
 		int sec = (int)usb_gnss.fix.sec;
@@ -594,11 +742,13 @@ static void usb_gnss_step(void)
  */
 static void heading_wind_step(void)
 {
-	if (imu_sensor.mag_present && mpu9150_mag_poll(&imu_sensor) &&
-	    config.gnss_port > 0 && fusion_active && fusion.kf_init) {
+	if (imu_sensor.mag_present && mpu9150_mag_poll(&imu_sensor)) {
 		float m[3];
-		if (mpu9150_mag_body(&imu_sensor, m))
-			hw_update_mag(&heading_wind, m);
+		if (mpu9150_mag_body(&imu_sensor, m)) {
+			memcpy(mag_body, m, sizeof(mag_body));
+			if (config.gnss_port > 0 && fusion_active && fusion.kf_init)
+				hw_update_mag(&heading_wind, m);
+		}
 	}
 	imu_cal_save_if_new();
 
@@ -711,9 +861,10 @@ static void fusion_status_step(void)
 		return;
 	fusion_status_timer = 0;
 
-	vario_sent = config.te_from_fusion && fusion_active && fusion.kf_init && fusion.released;
-	attitude_sent = larus_link.connected && fusion_active && fusion.kf_init &&
-			fusion.released && imu_trusted();
+	vario_sent = config.te_from_fusion &&
+		     (larus_in_use() || (fusion_active && fusion.kf_init && fusion.released));
+	attitude_sent = larus_link.connected && (larus_in_use() ||
+			(fusion_active && fusion.kf_init && fusion.released && imu_trusted()));
 
 	f = fopen(FUSION_STATUS ".tmp", "w");
 	if (f == NULL)
@@ -722,7 +873,7 @@ static void fusion_status_step(void)
 	if (!config.te_from_fusion)
 		fprintf(f, "Vario: Classic\n");
 	else if (vario_sent)
-		fprintf(f, "Vario: Enhanced\n");
+		fprintf(f, "Vario: Enhanced%s\n", larus_in_use() ? " (Larus GNSS/INS)" : "");
 	else {
 		if (!imu_sensor.present || imu_idle_loops >= 40)
 			why = "IMU without data";
@@ -746,17 +897,44 @@ static void fusion_status_step(void)
 		imu_cal.mount_ground ? "ground measurement" : "learned in flight");
 	// attitude, heading, wind (LARUS output)
 	if (attitude_sent)
-		fprintf(f, "Attitude: sent\n");
+		fprintf(f, "Attitude: sent%s\n", larus_in_use() ? " (Larus)" : "");
 	else
 		fprintf(f, "Attitude: not sent (%s)\n",
 			!larus_link.connected ? "port 8880 not connected" :
 			!imu_trusted() ? "accelerometer not calibrated" :
 			!(fusion_active && fusion.kf_init) ? "waiting for steady flight" :
 			"checking against classic");
-	fprintf(f, "Heading: %s\n", !attitude_sent ? "not sent" :
-		!heading_wind.heading_valid ? "not yet (needs GPS and airspeed)" :
-		heading_wind.mag_state == HW_MAG_ON ? "GPS + IMU + magnetometer" : "GPS + IMU");
-	fprintf(f, "Wind: %s\n", attitude_sent && heading_wind.wind_valid ? "sent" : "not sent");
+	// 10 Hz mode: Larus navigator
+	if (usb_gnss.active || larus_running) {
+		const char *mag[] = { "not calibrated yet (circle both ways)", "from our model",
+				      "stored calibration", "calibrated in this flight" };
+		if (!config.larus_nav)
+			fprintf(f, "Larus: off (larus_nav)\n");
+		else if (larus_off)
+			fprintf(f, "Larus: off, differed from classic (until the 10 Hz mode restarts)\n");
+		else if (!larus_running)
+			fprintf(f, "Larus: waiting for IMU data\n");
+		else if (!larus_released)
+			fprintf(f, "Larus: running, checking against classic\n");
+		else if (!imu_trusted())
+			fprintf(f, "Larus: running, not used (accelerometer not calibrated)\n");
+		else
+			fprintf(f, "Larus: in use, heading %s, magnetometer %s\n",
+				larus_out.heading_dgnss ? "two antennas (D-GNSS)" : "GNSS + magnetometer",
+				mag[larus_out.mag_source]);
+	}
+	if (larus_in_use())
+		fprintf(f, "Heading: %s\n", larus_out.heading_dgnss ? "Larus, two antennas" :
+			larus_out.mag_source != LARUS_MAG_NONE ? "Larus, GNSS + magnetometer" :
+			"not sent (Larus magnetometer not calibrated yet)");
+	else
+		fprintf(f, "Heading: %s\n", !attitude_sent ? "not sent" :
+			!heading_wind.heading_valid ? "not yet (needs GPS and airspeed)" :
+			heading_wind.mag_state == HW_MAG_ON ? "GPS + IMU + magnetometer" : "GPS + IMU");
+	if (larus_in_use())
+		fprintf(f, "Wind: %s\n", larus_out.airborne ? "Larus, average and instant" : "not sent (on ground)");
+	else
+		fprintf(f, "Wind: %s\n", attitude_sent && heading_wind.wind_valid ? "sent" : "not sent");
 	// GPS: own receiver in the 10 Hz mode, else the FLARM RMC XCSoar forwards
 	if (usb_gnss.device[0]) {
 		char d[128];
@@ -860,6 +1038,7 @@ static void fusion_step(int static_updated, int reject)
 		float dt = (float)n / MPU9150_SAMPLE_RATE_HZ;
 
 		vf_predict(&fusion, f, w, dt);
+		larus_imu(f, w, n);
 
 		// self calibration: 1 g reference at rest, mounting trim in
 		// straight flight
@@ -1363,6 +1542,7 @@ int main (int argc, char **argv) {
 	config.output_POV_E      = config.output_POV_P_Q = config.output_POV_T = config.output_POV_H = 0;
 	config.xcsoar_port = 4353;
 	strcpy(config.gnss_usb, "auto");
+	config.larus_nav = 1;
 	config.imu_autocal = 1;
 	config.imu_require_cal = 1;
 
@@ -1393,6 +1573,10 @@ int main (int argc, char **argv) {
 	link_init(&gnss_link, "GNSS input", config.gnss_port);
 	gnss_usb_init(&usb_gnss, strcmp(config.gnss_usb, "off") == 0 ? "" :
 		      strcmp(config.gnss_usb, "auto") == 0 ? GNSS_USB_AUTO : config.gnss_usb);
+	// Larus magnetometer calibration next to sensord.conf (data partition)
+	config_derived_name(larus_store, sizeof(larus_store), ".larus");
+	if (usb_gnss.device[0] && config.larus_nav)
+		larus_nav_init(larus_store);
 	aoa_coeff_config = fusion.aoa_coeff;
 
 	// SIGHUP switches the vario source (sensord-vario-mode, XCSoar menu)

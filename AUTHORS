@@ -9,3 +9,9 @@ Parts of the IMU self calibration (imu_cal.c) and the circling state in
 vario_fusion.c are ported from the Larus flight sensor firmware,
 https://github.com/larus-breeze/sw_algorithms_lib,
 Copyright 2021-2026 Dr. Klaus Schaefer, GPL-3.0-or-later.
+
+The folder larus/ holds unchanged sources of the same library (the Larus
+navigator for the 10 Hz mode, see larus/README.md), Copyright 2021-2026
+Dr. Klaus Schaefer and the Larus contributors, GPL-3.0-or-later, with
+matrix functions of ARM CMSIS-DSP, Copyright 2010-2021 ARM Limited,
+Apache-2.0 (larus/ARM_math/LICENSE-Apache-2.0).
