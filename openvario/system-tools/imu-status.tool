@@ -1,0 +1,9 @@
+name=IMU calibration: status
+name[de]=IMU-Kalibrierung: Status
+description=Show the IMU calibration of sensord fusion
+description[de]=Zeigt die IMU-Kalibrierung von sensord fusion
+instructions=Shows the state of the accelerometer calibration and of the mounting.
+instructions[de]=Zeigt den Stand der Kalibrierung des Beschleunigungssensors und der Einbaulage.
+mode=job
+input=none
+confirmation=none

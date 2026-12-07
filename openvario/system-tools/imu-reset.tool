@@ -1,0 +1,9 @@
+name=IMU calibration: reset
+name[de]=IMU-Kalibrierung: zurücksetzen
+description=Delete the IMU calibration (file and sensorboard EEPROM)
+description[de]=IMU-Kalibrierung löschen (Datei und EEPROM des Sensorboards)
+instructions=Deletes the accelerometer calibration and the mounting. Without calibration sensord fusion sends no attitude and no wind.
+instructions[de]=Löscht die Kalibrierung des Beschleunigungssensors und die Einbaulage. Ohne Kalibrierung sendet sensord fusion keine Lage und keinen Wind.
+mode=job
+input=none
+confirmation=required

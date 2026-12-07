@@ -1,0 +1,9 @@
+name=Sensor daemon: classic sensord
+name[de]=Sensordienst: klassischer sensord
+description=Go back to the classic sensord
+description[de]=Zurück zum klassischen sensord
+instructions=Stops sensord fusion and starts the classic sensord; the choice is kept after a restart.
+instructions[de]=Beendet sensord fusion und startet den klassischen sensord; die Wahl bleibt nach einem Neustart erhalten.
+mode=job
+input=none
+confirmation=required

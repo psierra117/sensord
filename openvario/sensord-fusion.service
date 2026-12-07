@@ -1,0 +1,19 @@
+[Unit]
+Description=Sensor Daemon for Openvario Sensorboard with inertial vario fusion
+# alternative to the classic sensord: both use the same sensors
+Conflicts=sensord.service sensord.socket
+
+[Service]
+ExecCondition=/usr/bin/sensord-hw-present.sh
+# only one sensor daemon enabled: the started one wins after a reboot too
+ExecStartPre=-/bin/systemctl --no-reload disable sensord.service
+ExecStart=/opt/bin/sensord_fusion -f -c /opt/conf/sensord_fusion.conf
+Restart=on-abort
+
+# enable real-time scheduling because the MS5611 chip is very
+# sensitive to timing
+CPUSchedulingPolicy=fifo
+CPUSchedulingPriority=20
+
+[Install]
+WantedBy=multi-user.target

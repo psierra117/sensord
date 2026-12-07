@@ -1,0 +1,4 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+
+exec /usr/bin/sensord-fusion-select classic 2>&1

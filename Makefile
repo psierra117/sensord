@@ -47,6 +47,33 @@ compdata: $(OBJ_COMPDATA)
 install: sensord sensorcal
 	install -D sensord $(BINDIR)/$(EXECUTABLE)
 
+# sensord_fusion on the OpenVario, next to the classic sensord (package
+# sensord-fusion in meta-openvario): binary, config, systemd unit, helper
+# scripts, XCSoar system tools and the XCSoar menu Fusion.xci
+prefix ?= /usr
+bindir ?= $(prefix)/bin
+libexecdir ?= $(prefix)/libexec
+systemd_unitdir ?= /lib/systemd
+ROOT_HOME ?= /home/root
+TOOLDIR = $(DESTDIR)$(libexecdir)/xcsoar/system-tools
+
+install-fusion: sensord
+	install -D -m 0755 sensord $(DESTDIR)/opt/bin/sensord_fusion
+	install -D -m 0644 sensord.conf $(DESTDIR)/opt/conf/sensord_fusion.conf
+	install -D -m 0644 openvario/sensord-fusion.service \
+		$(DESTDIR)$(systemd_unitdir)/system/sensord-fusion.service
+	for s in imucal select vario-mode; do \
+		install -D -m 0755 openvario/sensord-fusion-$$s.sh \
+			$(DESTDIR)$(bindir)/sensord-fusion-$$s || exit 1; \
+	done
+	install -d $(TOOLDIR)
+	for t in openvario/system-tools/*.tool; do \
+		id=$$(basename $$t .tool); \
+		install -m 0755 openvario/system-tools/$$id $(TOOLDIR)/$$id || exit 1; \
+		install -m 0644 $$t $(TOOLDIR)/$$id.tool || exit 1; \
+	done
+	install -D -m 0644 openvario/Fusion.xci $(DESTDIR)$(ROOT_HOME)/.xcsoar/Fusion.xci
+
 test: test.o obj/nmea.o
 	$(CC) -g -o $@ $^ $(LIBS)
 
@@ -57,4 +84,4 @@ clean:
 	rm -f $(ODIR)/*.o *~ core $(EXECUTABLE) fusion_replay
 	rm -fr doc
 
-.PHONY: clean all doc
+.PHONY: clean all doc install-fusion

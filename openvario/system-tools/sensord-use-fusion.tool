@@ -1,0 +1,9 @@
+name=Sensor daemon: sensord fusion
+name[de]=Sensordienst: sensord fusion
+description=Use sensord fusion (vario with IMU, attitude, wind) instead of the classic sensord
+description[de]=sensord fusion (Vario mit IMU, Lage, Wind) statt des klassischen sensord verwenden
+instructions=Stops the classic sensord and starts sensord fusion; the choice is kept after a restart. XCSoar devices: OpenVario on port 4353, Larus on 8880, NMEA output on 8881 (see the sensord fusion guide). Keep the device still for a few seconds.
+instructions[de]=Beendet den klassischen sensord und startet sensord fusion; die Wahl bleibt nach einem Neustart erhalten. XCSoar-Geräte: OpenVario auf Port 4353, Larus auf 8880, NMEA output auf 8881 (siehe Anleitung zu sensord fusion). Gerät einige Sekunden still halten.
+mode=job
+input=none
+confirmation=required

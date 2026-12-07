@@ -1,7 +1,7 @@
 # sensord_fusion – Einführung und Anleitung
 
-Stand: 2026-12-06 · Branch `imu-mpu9150` (github.com/psierra117/sensord) ·
-meta-openvario Branch `sensord-imu`
+Stand: 2026-12-07 · Branch `sensord-fusion` (github.com/psierra117/sensord,
+auf `master`) · meta-openvario Branch `sensord-fusion` (auf `scarthgap`)
 
 > **Status:** Entwickelt und im Simulator getestet, **noch nicht im Flug
 > erprobt**. Das klassische sensord bleibt im Image und ist ab Werk aktiv.
@@ -92,7 +92,10 @@ Ergebnisse im Simulator (Mittel über mehrere Flüge):
 
 ## 4. Installation
 
-sensord_fusion ist ab dem Image mit meta-openvario Branch `sensord-imu` dabei:
+sensord_fusion ist ab dem Image mit meta-openvario Branch `sensord-fusion`
+dabei (OpenVario 5.1, scarthgap). Das Rezept dort baut nur dieses
+Repository; alles Weitere installiert `make install-fusion` aus dem Ordner
+`openvario/`:
 
 | | sensord (Original) | sensord_fusion |
 |---|---|---|
@@ -102,13 +105,20 @@ sensord_fusion ist ab dem Image mit meta-openvario Branch `sensord-imu` dabei:
 | Dienst | `sensord.service` (ab Werk **an**) | `sensord-fusion.service` (ab Werk **aus**) |
 
 Dazu gehören:
+- `/usr/bin/sensord-fusion-select`: wählt den Sensordienst (classic/fusion).
 - `/usr/bin/sensord-fusion-vario-mode`: schaltet das Vario um.
-- die XCSoar-Menüdatei `Fusion.xci`
-- ein XCSoar-Patch, der „Sensors (fusion)“ unter *System Services* anzeigt.
+- `/usr/bin/sensord-fusion-imucal`: IMU-Kalibrierung (7.1, 7.2).
+- sechs Einträge in den XCSoar *System Tools*
+  (`/usr/libexec/xcsoar/system-tools`): Sensordienst wählen und
+  IMU-Kalibrierung.
+- die XCSoar-Menüdatei `Fusion.xci`. Das OpenVario-Menü kopiert sie beim
+  nächsten Start nach `data/XCSoarData/input/`.
+
+Das XCSoar-Profil, das OpenVario-Menü und XCSoar selbst bleiben unverändert.
 
 **Immer nur ein Dienst:** Die beiden Dienste schließen sich gegenseitig aus
-(`Conflicts=`). Wer startet, deaktiviert den anderen, damit die Wahl auch nach
-einem Neustart gilt.
+(`Conflicts=`). `sensord-fusion-select` deaktiviert den anderen, damit die
+Wahl auch nach einem Neustart gilt.
 
 ## 5. Einrichtung in XCSoar
 
@@ -176,18 +186,21 @@ Im Quickmenü unter **Vario → SENSORD** gibt es vier Knöpfe:
   1–2 s.
 - Die Wahl bleibt nach dem Ausschalten erhalten.
 
-Alternativ geht das Umschalten unter *Konfiguration → System → System
-Services* mit „Sensors“ und „Sensors (fusion)“.
+Ohne `Fusion.xci` geht das Umschalten unter *Konfiguration → Setup →
+System Tools* mit **„Sensor daemon: sensord fusion“** und **„Sensor daemon:
+classic sensord“**. Im Flug sperrt XCSoar die System Tools.
 
 ### 6.2 Notfall
 
 Verhält sich sensord_fusion nicht wie erwartet, drückt man
-**Sensord Original**. Damit läuft wieder das unveränderte klassische sensord.
+**Sensord Original** (am Boden auch *System Tools* > „Sensor daemon: classic
+sensord“). Damit läuft wieder das unveränderte klassische sensord.
 Neu flashen ist dafür nicht nötig.
 
 ## 7. Erster Test am Boden
 
-1. **Sensord Fusion** wählen.
+1. **Sensord Fusion** wählen (Vario > SENSORD oder *System Tools* >
+   „Sensor daemon: sensord fusion“).
 2. Ein paar Sekunden **stillhalten**: sensord_fusion kalibriert den Gyro und
    erkennt die Einbaulage. Eine Fläche am Boden oder ein tiefes Heck stören
    nicht.
@@ -452,9 +465,9 @@ Einzelheiten zu Algorithmen und Ergebnissen stehen in `tools/sim/README.md`.
   in der Nähe (Funkgerät beim Senden) können stören; dann schaltet es sich ab.
   Prüfen lässt sich das am Boden mit `raw_log` (Spalten `mx_ut…`): 360°
   drehen, die Feldstärke sollte konstant bleiben.
-- **Kalibrierung:** Die Menüfunktion „Calibrate Sensors“ stoppt keinen
-  laufenden Sensors-Dienst. Das gilt schon für das Original. Vorher beide
-  Dienste unter *System Services* stoppen.
+- **Drucksensor-Kalibrierung:** Die *System Tools* > „Sensor calibration“
+  stoppt nur den klassischen sensord, nicht sensord_fusion. Vorher auf den
+  klassischen sensord wechseln.
 - **Start im Kreis:** Bis zum nächsten ruhigen Geradeausflug kommt das
   klassische Vario. Das Magnetometer braucht nach jedem Start wieder einen
   Vollkreis.

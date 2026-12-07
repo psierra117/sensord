@@ -1,0 +1,9 @@
+name=IMU calibration: mounting
+name[de]=IMU-Kalibrierung: Einbaulage
+description=Measure the mounting on the ground
+description[de]=Einbaulage am Boden messen
+instructions=Sensord Fusion must be running and the accelerometer calibrated. Wings level, tail raised to flight attitude. Nobody may touch the aircraft for 10 s.
+instructions[de]=Sensord Fusion muss laufen, der Beschleunigungssensor muss kalibriert sein. Flächen waagerecht, Heck in Fluglage anheben. 10 s niemand das Flugzeug berühren.
+mode=job
+input=none
+confirmation=required

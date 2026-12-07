@@ -1,0 +1,9 @@
+name=IMU calibration: six sides
+name[de]=IMU-Kalibrierung: sechs Seiten
+description=Calibrate the accelerometer, once per device
+description[de]=Beschleunigungssensor kalibrieren, einmal pro Gerät
+instructions=Sensord Fusion must be running. Take the device out of the panel and lay it on each of its six sides on a table for 5 s, in any order. The progress is shown; on the display side count 5 s.
+instructions[de]=Sensord Fusion muss laufen. Gerät ausbauen und nacheinander auf alle sechs Seiten auf einen Tisch legen, je 5 s, Reihenfolge egal. Der Fortschritt wird angezeigt; auf dem Display liegend 5 s zählen.
+mode=job
+input=none
+confirmation=required
