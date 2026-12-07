@@ -67,6 +67,8 @@ fusion_replay: tools/fusion_replay.c $(OBJ_REPLAY)
 prefix ?= /usr
 bindir ?= $(prefix)/bin
 libexecdir ?= $(prefix)/libexec
+# Fusion.xci runs the Lua scripts from /usr/share/sensord-fusion
+datadir ?= $(prefix)/share
 ROOT_HOME ?= /home/root
 TOOLDIR = $(DESTDIR)$(libexecdir)/xcsoar/system-tools
 
@@ -74,7 +76,8 @@ install-openvario: sensord sensord_fusion
 	install -D -m 0755 sensord $(DESTDIR)/opt/bin/sensord_classic
 	install -D -m 0755 sensord_fusion $(DESTDIR)/opt/bin/sensord_fusion
 	install -D -m 0755 openvario/sensord-start.sh $(DESTDIR)/opt/bin/sensord
-	for s in sensord-variant sensord-fusion-imucal sensord-fusion-vario-mode; do \
+	for s in sensord-variant sensord-fusion-imucal sensord-fusion-vario-mode \
+		 sensord-fusion-xcsoar; do \
 		install -D -m 0755 openvario/$$s.sh $(DESTDIR)$(bindir)/$$s || exit 1; \
 	done
 	install -d $(TOOLDIR)
@@ -84,6 +87,8 @@ install-openvario: sensord sensord_fusion
 		install -m 0644 $$t $(TOOLDIR)/$$id.tool || exit 1; \
 	done
 	install -D -m 0644 openvario/Fusion.xci $(DESTDIR)$(ROOT_HOME)/.xcsoar/Fusion.xci
+	install -d $(DESTDIR)$(datadir)/sensord-fusion
+	install -m 0644 openvario/lua/*.lua $(DESTDIR)$(datadir)/sensord-fusion/
 
 install: sensord sensorcal
 	install -D sensord $(BINDIR)/$(EXECUTABLE)

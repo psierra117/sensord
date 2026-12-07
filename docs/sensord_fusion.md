@@ -136,7 +136,10 @@ Dazu gehören:
 - sechs Einträge in den XCSoar *System Tools*
   (`/usr/libexec/xcsoar/system-tools`): sensord wählen und
   IMU-Kalibrierung.
-- die XCSoar-Menüdatei `Fusion.xci` mit dem Knopf Vario Cls/Enh (6.2).
+- `/usr/bin/sensord-fusion-xcsoar status|toggle` und zwei Lua-Skripte in
+  `/usr/share/sensord-fusion` für das Schnellmenü (6.2).
+- die XCSoar-Menüdatei `Fusion.xci` mit den Einträgen Vario Classic/Enh.
+  und Fusion Status (6.2).
   Das OpenVario-Menü kopiert sie beim nächsten Start nach
   `data/XCSoarData/input/`.
 
@@ -213,15 +216,24 @@ Umgeschaltet wird nur unter *Konfiguration → Setup → System Tools*:
 | **Sensor daemon: classic sensord** | startet sensord als klassischen sensord neu; mit OpenSoar wieder mit variod |
 
 - Im Flug sperrt XCSoar die System Tools. Absichtlich gibt es dafür keinen
-  Knopf im Quickmenü, damit niemand im Flug aus Versehen den Dienst wechselt.
+  Eintrag im Schnellmenü, damit niemand im Flug aus Versehen den Dienst wechselt.
 - Beim Umschalten fehlt das Vario 1–2 s.
 - Die Wahl steht in `sensord.conf` und bleibt nach dem Ausschalten und nach
   einem Systemupdate erhalten.
 
-### 6.2 Vario Classic/Enhanced (Knopf, auch im Flug)
+### 6.2 Schnellmenü: Vario Classic/Enhanced und Fusion Status (auch im Flug)
 
-Mit `Fusion.xci` gibt es im Quickmenü unter **Vario** den Knopf
-**Vario Cls/Enh** (Taste F). Er schaltet das Vario von sensord_fusion um:
+Mit `Fusion.xci` hat das Schnellmenü (das Menü der Knüppel-Fernbedienung,
+mit den Cursortasten bedienbar) am Ende zwei Einträge:
+
+| Eintrag | Wirkung |
+|---|---|
+| **Vario Classic/Enh.** | schaltet das Vario von sensord_fusion um und zeigt danach in einem Fenster, welches Vario gewählt ist, und den Status |
+| **Fusion Status** | zeigt, was sensord_fusion gerade nutzt und sendet |
+
+Das Fenster schließt man mit Enter (OK).
+
+**Vario-Modi:**
 
 | Modus | XCSoar bekommt |
 |---|---|
@@ -230,18 +242,39 @@ Mit `Fusion.xci` gibt es im Quickmenü unter **Vario** den Knopf
 
 - Jeder Druck wechselt den Modus, sofort und ohne Neustart; das geht auch
   im Flug. Lage, Kurs und Wind laufen in beiden Modi weiter.
-- Ab Werk ist **Classic** eingestellt. Den aktuellen Modus zeigt *System
-  Tools* > **IMU calibration: status** (Zeile `Vario mode`); in XCSoar
-  selbst kann der Knopf ihn nicht anzeigen.
-- Läuft der klassische sensord, ändert der Knopf nur die Einstellung für
-  später.
+- Ab Werk ist **Classic** eingestellt.
+- Läuft der klassische sensord, hat der Eintrag keine Funktion; das Fenster
+  sagt das.
+
+**Fusion Status** zeigt Zeile für Zeile, wie weit die Fusion arbeitet:
+
+| Zeile | Mögliche Werte |
+|---|---|
+| `Vario` | Classic · Enhanced · Enhanced gewählt, aber Classic gesendet (mit Grund: IMU ohne Daten, wartet auf ruhigen Flug, Vergleich mit dem klassischen Vario läuft, wich ab – bis zum Neustart klassisch) |
+| `IMU` | ok · keine Daten · Lage im Panel noch nicht erkannt |
+| `Accelerometer` | kalibriert (6 Seiten) · nicht kalibriert |
+| `Mounting` | Bodenmessung · im Flug gelernt · nicht gemessen |
+| `Attitude` | gesendet · nicht gesendet (Port 8880 nicht verbunden, nicht kalibriert, wartet …) |
+| `Heading` | GPS + IMU (+ Magnetometer) · noch nicht (braucht GPS und Fahrt) |
+| `Wind` | gesendet · nicht gesendet |
+| `GPS` | RMC über XCSoar-Port 8881 mit Alter in s · Port nicht verbunden · noch kein RMC |
+
+sensord_fusion schreibt diese Zusammenfassung jede Sekunde nach
+`/run/sensord-fusion-status`. Auf der Shell zeigt sie
+`sensord-fusion-xcsoar status`.
+
+**Technik:** Die Einträge starten Lua-Skripte aus
+`/usr/share/sensord-fusion`. XCSoar selbst bleibt unverändert. Ein Skript
+ruft `sensord-fusion-xcsoar` auf und zeigt dessen Ausgabe mit `alert()`.
+Weil das Lua von XCSoar keine Dateien lesen kann, liest es die Ausgabe über
+seinen HTTP-Client (`file://`).
 
 ### 6.3 Notfall
 
-Verhält sich das Vario mit IMU im Flug nicht wie erwartet: **Vario Cls/Enh**
-drücken, bis wieder Classic läuft. Am Boden schaltet *System Tools* >
-„Sensor daemon: classic sensord“ zurück auf das unveränderte klassische
-sensord. Neu flashen ist dafür nicht nötig.
+Verhält sich das Vario mit IMU im Flug nicht wie erwartet: im Schnellmenü
+**Vario Classic/Enh.** wählen, bis das Fenster CLASSIC meldet. Am Boden
+schaltet *System Tools* > „Sensor daemon: classic sensord“ zurück auf das
+unveränderte klassische sensord. Neu flashen ist dafür nicht nötig.
 
 ## 7. Erster Test am Boden
 

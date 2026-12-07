@@ -1,14 +1,17 @@
 # -------------
 # OpenVario XCI overlay for sensord fusion
-# = openvario.xci + Vario menu > "Vario Cls/Enh" (key F): switches the
-#   vario of sensord_fusion between Classic (pressure only, as the classic
-#   sensord) and Enhanced (with IMU). Instant, no restart, also in flight;
-#   the current mode is shown by System Tools > "IMU calibration: status".
-#   While the classic sensord runs, only the setting changes.
+# = openvario.xci + two entries at the end of the quick menu (the menu of
+#   the remote stick, operated with the cursor keys):
+#   Vario Classic/Enh. switches the vario of sensord_fusion between Classic
+#                      (pressure only, as the classic sensord) and Enhanced
+#                      (with IMU); instant, also in flight. A message shows
+#                      the selected mode. No function while the classic
+#                      sensord runs.
+#   Fusion Status      shows what sensord fusion uses and sends: vario,
+#                      IMU, calibration, attitude, heading, wind, GPS.
+# Both run a Lua script from /usr/share/sensord-fusion.
 # Choosing the sensor daemon and the IMU calibration are only in
 # Config > Setup > System Tools, which XCSoar blocks in flight.
-# The key F is never sent by the SteFly stick (it sends arrows, RETURN,
-# ESCAPE, F1, M, Q, X, E, V, S).
 # Select in XCSoar: Config > System > Language, Input > Events = Fusion.xci
 # Loaded after default.xci
 # -------------
@@ -87,15 +90,6 @@ location=6
 
 mode=Vario_menu
 type=key
-data=F
-event=Run /usr/bin/sensord-fusion-vario-mode toggle
-event=StatusMessage Vario mode switched (Classic <-> Enhanced)
-event=Mode default
-label=Vario\nCls/Enh
-location=4
-
-mode=Vario_menu
-type=key
 data=LEFT
 event=MacCready down
 label=MC- (LEFT)
@@ -143,3 +137,24 @@ mode=default RemoteStick
 type=key
 data=M
 event=Mode Vario_menu
+
+
+# -------------
+# Quick menu: sensord fusion
+# -------------
+
+mode=RemoteStick
+type=key
+data=0
+event=Mode default
+event=RunLuaFile /usr/share/sensord-fusion/fusion-toggle.lua
+label=Vario\nClassic/Enh.
+location=31
+
+mode=RemoteStick
+type=key
+data=0
+event=Mode default
+event=RunLuaFile /usr/share/sensord-fusion/fusion-status.lua
+label=Fusion\nStatus
+location=32

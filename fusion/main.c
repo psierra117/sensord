@@ -78,6 +78,8 @@ static t_heading_wind heading_wind;
 static t_xcsoar_link larus_link, gnss_link;
 static bool gnss_new = false;
 static float gnss_vn, gnss_ve;
+static unsigned long gnss_loops = ~0UL;   // loops since the last GNSS velocity
+static int fusion_status_timer = 0;       // loops since the status was written
 
 // settings from XCSoar ($POV,C on the main connection)
 static float xcs_overload = 1.0f;
@@ -249,6 +251,8 @@ static void reload_vario_source(void)
 	bool te = false;
 
 	reload_requested = 0;
+	// write the status in the next loop (vario switched from XCSoar)
+	fusion_status_timer = 79;
 	fp = fopen(config_filename, "r");
 	if (fp == NULL) {
 		fprintf(stderr, "Reload: cannot open %s\n", config_filename);
@@ -495,6 +499,7 @@ static void gnss_line(const char *line, void *ctx)
 		gnss_vn = vn;
 		gnss_ve = ve;
 		gnss_new = true;
+		gnss_loops = 0;
 		if (fusion_active && fusion.kf_init)
 			hw_update_gnss(&heading_wind, vn, ve);
 	}
@@ -620,6 +625,84 @@ static void imu_watchdog(void)
 		// keep trying to read it in any case
 		imu_sensor.present = true;
 	}
+}
+
+/*
+ * Short summary for XCSoar (sensord-fusion-xcsoar, Lua): what the fusion
+ * uses and sends right now. Written once a second, replaced atomically.
+ */
+#define FUSION_STATUS "/run/sensord-fusion-status"
+
+static void fusion_status_step(void)
+{
+	FILE *f;
+	bool vario_sent, attitude_sent;
+	const char *why = NULL;
+
+	if (gnss_loops < ~0UL)
+		gnss_loops++;
+	if (++fusion_status_timer < 80)
+		return;
+	fusion_status_timer = 0;
+
+	vario_sent = config.te_from_fusion && fusion_active && fusion.kf_init && fusion.released;
+	attitude_sent = larus_link.connected && fusion_active && fusion.kf_init &&
+			fusion.released && imu_trusted();
+
+	f = fopen(FUSION_STATUS ".tmp", "w");
+	if (f == NULL)
+		return;
+	// vario: what is selected and what XCSoar gets
+	if (!config.te_from_fusion)
+		fprintf(f, "Vario: Classic\n");
+	else if (vario_sent)
+		fprintf(f, "Vario: Enhanced\n");
+	else {
+		if (!imu_sensor.present || imu_idle_loops >= 40)
+			why = "IMU without data";
+		else if (!fusion_active)
+			why = "fusion off";
+		else if (fusion.sup_off)
+			why = "differed from classic, until restart";
+		else if (!fusion.kf_init)
+			why = "waiting for steady flight";
+		else
+			why = "checking against classic";
+		fprintf(f, "Vario: Enhanced selected, Classic sent (%s)\n", why);
+	}
+	// IMU and its calibration
+	if (!imu_sensor.present || imu_idle_loops >= 40)
+		fprintf(f, "IMU: no data\n");
+	else
+		fprintf(f, "IMU: ok%s\n", imu_sensor.aligned ? "" : ", panel rotation not known yet");
+	fprintf(f, "Accelerometer: %s\n", imu_cal.acc_valid ? "calibrated (6 sides)" : "not calibrated");
+	fprintf(f, "Mounting: %s\n", !imu_cal.mount_valid ? "not measured" :
+		imu_cal.mount_ground ? "ground measurement" : "learned in flight");
+	// attitude, heading, wind (LARUS output)
+	if (attitude_sent)
+		fprintf(f, "Attitude: sent\n");
+	else
+		fprintf(f, "Attitude: not sent (%s)\n",
+			!larus_link.connected ? "port 8880 not connected" :
+			!imu_trusted() ? "accelerometer not calibrated" :
+			!(fusion_active && fusion.kf_init) ? "waiting for steady flight" :
+			"checking against classic");
+	fprintf(f, "Heading: %s\n", !attitude_sent ? "not sent" :
+		!heading_wind.heading_valid ? "not yet (needs GPS and airspeed)" :
+		heading_wind.mag_state == HW_MAG_ON ? "GPS + IMU + magnetometer" : "GPS + IMU");
+	fprintf(f, "Wind: %s\n", attitude_sent && heading_wind.wind_valid ? "sent" : "not sent");
+	// GPS: only the velocity of the RMC sentences XCSoar forwards
+	if (config.gnss_port <= 0)
+		fprintf(f, "GPS: off (gnss_input)\n");
+	else if (!gnss_link.connected)
+		fprintf(f, "GPS: port %d not connected (XCSoar NMEA output)\n", config.gnss_port);
+	else if (gnss_loops == ~0UL)
+		fprintf(f, "GPS: port %d connected, no RMC yet\n", config.gnss_port);
+	else
+		fprintf(f, "GPS: RMC via XCSoar port %d, %.0f s ago\n", config.gnss_port,
+			gnss_loops / 80.0);
+	fclose(f);
+	rename(FUSION_STATUS ".tmp", FUSION_STATUS);
 }
 
 static void imu_cal_acc_step(void)
@@ -1002,6 +1085,7 @@ static void pressure_measurement_handler(void)
 		if (fusion_active)
 			fusion_step(meas_counter & 1, reject);
 		heading_wind_step();
+		fusion_status_step();
 	} else {
 
 		// read from sensor data from file if desired
