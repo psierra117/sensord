@@ -65,10 +65,16 @@ void larus_nav_init(const char *store);
 // Returns false if a stored Larus calibration is in use.
 bool larus_nav_seed_mag(const float bias_ut[3], float field_ut);
 
-// first data after the receiver delivers a fix (or after a restart):
-// altitude, earth field at the position and the start attitude
+// first data after the receiver delivers a fix, as the firmware (on the
+// ground or in steady straight flight, see larus_guard.h): altitude, earth
+// field at the position, attitude from acceleration and magnetometer or
+// the D-GNSS heading
 void larus_nav_start(const t_gnss_fix *f, const t_gnss_relpos *r,
 		     const float acc[3], const float mag_ut[3], float p_static_pa);
+
+// start in flight from a known attitude (rad; heading true)
+void larus_nav_start_from(const t_gnss_fix *f, const t_gnss_relpos *r,
+			  float roll, float pitch, float heading, float p_static_pa);
 
 // every NAV-PVT (10 Hz)
 void larus_nav_gnss(const t_gnss_fix *f, const t_gnss_relpos *r);

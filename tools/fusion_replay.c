@@ -41,6 +41,7 @@
 #include "../fusion/heading_wind.h"
 #include "../fusion/imu_cal.h"
 #include "../fusion/larus_nav.h"
+#include "../fusion/larus_guard.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -151,7 +152,10 @@ static double gnss_next_t;
 static t_gnss_fix gnss_next;
 static t_gnss_relpos gnss_next_rel;
 static t_gnss_fix larus_fix;
-static bool larus_started;
+static t_larus_guard lg;
+static t_vario_fusion *vfp;
+static double plug_t = -1e9, unplug_t = 1e9;   // receiver in the 10 Hz mode between
+static bool mode_on;
 static int larus_samples;
 static t_larus_out larus_out;
 static bool larus_seed_tried;
@@ -201,23 +205,62 @@ static bool gnss_read_row(void)
 	return false;
 }
 
-// every IMU row: imu_n samples at 100 Hz with the mean of the row
+// as larus_ours() in sensord_fusion
+static void ours(t_lg_ours *o, float p_dyn)
+{
+	o->airborne = p_dyn >= IMU_CAL_GROUND_PA;
+	o->aligned = vfp->kf_init;
+	o->released = vfp->kf_init && vfp->released;
+	o->straight = vfp->kf_init && vfp->flight_state == VF_STRAIGHT;
+	o->roll = vfp->roll;
+	o->pitch = vfp->pitch;
+	o->heading_valid = hw.heading_valid;
+	o->heading = hw.heading;
+}
+
+// every IMU row: imu_n samples at 100 Hz with the mean of the row; the
+// start as larus_gnss() in sensord_fusion
 static void larus_step(double t, const float f_body[3], const float w_body[3], const float mag[3],
 		       int imu_n, float p_static, float p_dyn)
 {
+	static const char *how[] = { "", "ground", "from our fusion", "straight flight" };
 	int k;
 
 	while (gnss_have && gnss_next_t <= t) {
-		if (!larus_started && p_static > 10000) {
-			larus_nav_start(&gnss_next, &gnss_next_rel, f_body, mag, p_static);
-			larus_started = true;
-		} else if (larus_started) {
-			larus_nav_gnss(&gnss_next, &gnss_next_rel);
+		bool in_mode = gnss_next_t >= plug_t && gnss_next_t < unplug_t;
+
+		if (!in_mode && mode_on) {
+			mode_on = false;
+			if (lg.running)
+				fprintf(stderr, "t=%.1f s: Larus: 10 Hz mode ended\n", t);
+			lg_stop(&lg);
 		}
-		larus_fix = gnss_next;
+		if (in_mode) {
+			mode_on = true;
+			if (lg.running) {
+				larus_nav_gnss(&gnss_next, &gnss_next_rel);
+			} else if (p_static > 10000) {
+				t_lg_ours o;
+				int mode;
+				ours(&o, p_dyn);
+				mode = lg_start_mode(&lg, &o, gnss_next_rel.valid);
+				if (mode == LG_START_OURS)
+					larus_nav_start_from(&gnss_next, &gnss_next_rel, vfp->roll, vfp->pitch,
+							     gnss_next_rel.valid ?
+							     gnss_next_rel.heading * (float)(M_PI / 180.0) : hw.heading,
+							     p_static);
+				else if (mode != LG_WAIT)
+					larus_nav_start(&gnss_next, &gnss_next_rel, f_body, mag, p_static);
+				if (mode != LG_WAIT) {
+					lg_started(&lg, mode);
+					fprintf(stderr, "t=%.1f s: Larus: started (%s)\n", t, how[mode]);
+				}
+			}
+			larus_fix = gnss_next;
+		}
 		gnss_have = gnss_read_row();
 	}
-	if (!larus_started)
+	if (!lg.running)
 		return;
 	// as sensord_fusion: start the Larus magnetometer from our model once
 	if (!larus_seed_tried && !no_seed && hw.mag_state == HW_MAG_ON) {
@@ -234,6 +277,22 @@ static void larus_step(double t, const float f_body[3], const float w_body[3], c
 			larus_nav_output(&larus_out);
 		}
 	}
+}
+
+static void larus_check(double t, float te_classic, float p_dyn)
+{
+	t_lg_ours o;
+	bool was = lg.released;
+	int rc;
+
+	ours(&o, p_dyn);
+	rc = lg_check(&lg, &larus_out, te_classic, &o, 0.05f);
+	if (!was && lg.released)
+		fprintf(stderr, "t=%.1f s: Larus: released\n", t);
+	if (rc == 1)
+		fprintf(stderr, "t=%.1f s: Larus: %s, restart %d\n", t, lg.why, lg.trips);
+	else if (rc == 2)
+		fprintf(stderr, "t=%.1f s: Larus: %s, off\n", t, lg.why);
 }
 
 static int set_param(t_vario_fusion *vf, const char *arg)
@@ -267,12 +326,14 @@ int main(int argc, char **argv)
 	float mag_last[3] = { 0, 0, 0 }, p_static_last = 0;
 
 	vf_init(&vf);
+	vfp = &vf;
+	lg_init(&lg);
 	hw_init(&hw);
 	imu_cal_init(&cal);
 	for (i = 0; i < C_N; i++)
 		col_index[i] = i < C_IMUN ? i : (i < C_MX ? i + 2 : -1);   // old logs without header
 
-	while ((c = getopt(argc, argv, "k:nt:o:p:c:C:LG:M:S")) != -1) {
+	while ((c = getopt(argc, argv, "k:nt:o:p:c:C:LG:M:Sg:u:")) != -1) {
 		switch (c) {
 		case 'k': vf.tek_factor = atof(optarg); break;
 		case 'n': vf.use_tek = false; break;
@@ -284,6 +345,8 @@ int main(int argc, char **argv)
 		case 'G': gnss_in = optarg; break;
 		case 'M': larus_store = optarg; break;
 		case 'S': no_seed = true; break;
+		case 'g': plug_t = atof(optarg); break;
+		case 'u': unplug_t = atof(optarg); break;
 		case 'p':
 			if (set_param(&vf, optarg) < 0) {
 				fprintf(stderr, "unknown parameter %s\n", optarg);
@@ -292,7 +355,7 @@ int main(int argc, char **argv)
 			break;
 		default:
 			fprintf(stderr, "usage: %s [-k factor] [-n] [-t tau] [-o orientation] [-p name=value]\n"
-				"       [-G receiver.gnss.csv [-M larus_mag_store] [-S]] raw.csv\n", argv[0]);
+				"       [-G receiver.gnss.csv [-M larus_mag_store] [-S] [-g t_plug] [-u t_unplug]] raw.csv\n", argv[0]);
 			return 1;
 		}
 	}
@@ -331,7 +394,7 @@ int main(int argc, char **argv)
 	printf("t,te_old,te_new,te_new_raw,vz_new,tas,roll_deg,pitch_deg,bz,bx,acc_path,alpha_deg,acc_up,da_deg,acc_n,"
 	       "heading_deg,heading_valid,wind_n,wind_e,wind_valid,mag_state,mag_err_deg,fus_ok,te_sent,flight_state,released");
 	if (gnss_fp)
-		printf(",l_ok,l_roll_deg,l_pitch_deg,l_heading_deg,l_vario,l_vario_avg,l_wind_n,l_wind_e,"
+		printf(",l_run,l_ok,l_roll_deg,l_pitch_deg,l_heading_deg,l_vario,l_vario_avg,l_wind_n,l_wind_e,"
 		       "l_wind_avg_n,l_wind_avg_e,l_circling,l_mag_dist,l_mag_src");
 	printf("\n");
 
@@ -391,6 +454,8 @@ int main(int argc, char **argv)
 		}
 		if (kf_ready && rows % 4 == 0) {
 			vario_old = ComputeVario(kf.x_abs_, kf.x_vel_);
+			if (gnss_fp)
+				larus_check(t, vario_old, p_dyn);
 			if (vf_supervise(&vf, vario_old, 0.05f))
 				fprintf(stderr, "t=%.1f s: fusion differs from the classic vario, restarted\n", t);
 		}
@@ -484,8 +549,8 @@ int main(int argc, char **argv)
 		       hw.mag_state, hw.mag_err * 180 / M_PI,
 		       vf.kf_init, vf.released ? vf.te_vario : vario_old, vf.flight_state, vf.released);
 		if (gnss_fp)
-			printf(",%d,%.2f,%.2f,%.2f,%.4f,%.4f,%.3f,%.3f,%.3f,%.3f,%d,%.3f,%d",
-			       larus_started, larus_out.roll * 180 / M_PI, larus_out.pitch * 180 / M_PI,
+			printf(",%d,%d,%.2f,%.2f,%.2f,%.4f,%.4f,%.3f,%.3f,%.3f,%.3f,%d,%.3f,%d",
+			       lg.running, lg.running && lg.released, larus_out.roll * 180 / M_PI, larus_out.pitch * 180 / M_PI,
 			       larus_out.heading * 180 / M_PI, larus_out.vario, larus_out.vario_average,
 			       larus_out.wind_n, larus_out.wind_e, larus_out.wind_avg_n, larus_out.wind_avg_e,
 			       larus_out.circling, larus_out.magnetic_disturbance, larus_out.mag_source);
@@ -500,6 +565,8 @@ int main(int argc, char **argv)
 		fprintf(stderr, "warning: no IMU orientation in the log and no -o option, fusion did not run\n");
 	fclose(fp);
 	if (gnss_fp) {
+		fprintf(stderr, "Larus: %d restarts, held back %lu times%s\n", lg.trips, lg.holds,
+			lg.off ? ", off" : "");
 		larus_nav_save();   // sensord_fusion saves after landing and at exit
 		fclose(gnss_fp);
 	}

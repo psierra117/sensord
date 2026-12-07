@@ -33,6 +33,7 @@
 #include "xcsoar_link.h"
 #include "usb_gnss.h"
 #include "larus_nav.h"
+#include "larus_guard.h"
 #include "configfile_parser.h"
 #include "vario.h"
 #include "AirDensity.h"
@@ -92,11 +93,10 @@ static double gnss_ignore_until;          // XCSoar NmeaOut still echoes our pos
 /* 10 Hz mode: the Larus navigator (larus_nav.h) for attitude, heading, wind
  * and the vario; our filters keep running beside it and take over when the
  * mode ends. Its vario is checked against the classic vario like ours. */
-static bool larus_running;                // started with the receiver in the 10 Hz mode
+static t_larus_guard larus_guard;         // start, release and supervision
+static bool larus_wait_logged;
 static unsigned long larus_samples;
 static t_larus_out larus_out;
-static bool larus_released, larus_off;
-static float larus_sup_fast, larus_sup_slow, larus_sup_agree;
 static bool larus_seed_tried;
 static char larus_store[PATH_MAX];
 static float imu_f_last[3];               // last specific force, body frame
@@ -592,12 +592,28 @@ static void xcsoar_setting(const char *line, void *ctx)
  * Leaving the mode sends "no fix" once, so XCSoar takes the FLARM at once
  * instead of keeping the last position for 10 s.
  */
+// what our filters know, for the start and the checks of Larus
+static void larus_ours(t_lg_ours *o)
+{
+	o->airborne = dynamic_sensor.p * 100.0f >= IMU_CAL_GROUND_PA;
+	o->aligned = fusion_active && fusion.kf_init;
+	o->released = o->aligned && fusion.released;
+	o->straight = o->aligned && fusion.flight_state == VF_STRAIGHT;
+	o->roll = fusion.roll;
+	o->pitch = fusion.pitch;
+	o->heading_valid = heading_wind.heading_valid;
+	o->heading = heading_wind.heading;
+}
+
+// the 10 Hz mode ended
 static void larus_stop(void)
 {
-	if (!larus_running)
+	bool was = larus_guard.running;
+
+	lg_stop(&larus_guard);
+	larus_wait_logged = false;
+	if (!was)
 		return;
-	larus_running = false;
-	larus_released = false;
 	larus_nav_save();
 	fprintf(stderr, "Larus navigator: stopped (10 Hz mode ended), our filters take over\n");
 }
@@ -606,63 +622,69 @@ static void larus_stop(void)
 static void larus_gnss(void)
 {
 	t_gnss_relpos r = usb_gnss.relpos;
+	t_lg_ours o;
+	int mode;
+	static const char *how[] = { "", "on the ground, as the Larus firmware",
+				     "in flight, from the attitude of our fusion",
+				     "in straight flight, as the Larus firmware" };
 
 	if (gnss_now - r.time > 0.5)
 		r.valid = false;
-	if (larus_running) {
+	if (larus_guard.running) {
 		larus_nav_gnss(&usb_gnss.fix, &r);
 		return;
 	}
 	// start: the IMU has to run (attitude from acceleration and magnetometer)
-	if (!config.larus_nav || larus_off || !imu_f_have || static_sensor.p < 10000.0f)
+	if (!config.larus_nav || !imu_f_have || static_sensor.p < 10000.0f)
 		return;
-	larus_nav_start(&usb_gnss.fix, &r, imu_f_last, mag_body, static_sensor.p);
-	larus_running = true;
-	larus_released = false;
-	larus_sup_fast = larus_sup_slow = larus_sup_agree = 0.0f;
-	fprintf(stderr, "Larus navigator: started (10 Hz mode%s)\n",
-		r.valid ? ", heading from two antennas" : "");
-}
-
-/* as vf_supervise(): Larus is used only after its vario agreed with the
- * classic vario for 5 s; a lasting difference stops it until the 10 Hz
- * mode starts again (our filters take over) */
-#define LARUS_SUP_FAST_TAU 3.0f
-#define LARUS_SUP_AGREE_MS 1.0f
-#define LARUS_SUP_AGREE_TIME 5.0f
-#define LARUS_SUP_SLOW_TAU 30.0f
-#define LARUS_SUP_LIMIT_MS 3.0f
-
-static void larus_supervise(float te_classic, float dt)
-{
-	float d;
-
-	if (!larus_running || !isfinite(te_classic) || !isfinite(larus_out.vario))
-		return;
-	d = larus_out.vario - te_classic;
-	larus_sup_fast += (d - larus_sup_fast) * dt / (LARUS_SUP_FAST_TAU + dt);
-	larus_sup_slow += (d - larus_sup_slow) * dt / (LARUS_SUP_SLOW_TAU + dt);
-	if (!larus_released) {
-		larus_sup_agree = fabsf(larus_sup_fast) < LARUS_SUP_AGREE_MS ? larus_sup_agree + dt : 0.0f;
-		if (larus_sup_agree >= LARUS_SUP_AGREE_TIME) {
-			larus_released = true;
-			larus_sup_slow = larus_sup_fast;
-			fprintf(stderr, "Larus navigator: agrees with the classic vario, released\n");
+	larus_ours(&o);
+	mode = lg_start_mode(&larus_guard, &o, r.valid);
+	if (mode == LG_WAIT) {
+		if (!larus_wait_logged && !larus_guard.off) {
+			larus_wait_logged = true;
+			fprintf(stderr, "Larus navigator: in flight, waiting for steady straight flight "
+				"or the release of our fusion\n");
 		}
 		return;
 	}
-	if (fabsf(larus_sup_slow) > LARUS_SUP_LIMIT_MS) {
-		fprintf(stderr, "Larus navigator: lasting difference to the classic vario, "
-			"off until the 10 Hz mode starts again\n");
-		larus_stop();
-		larus_off = true;
-	}
+	if (mode == LG_START_OURS)
+		larus_nav_start_from(&usb_gnss.fix, &r, fusion.roll, fusion.pitch,
+				     r.valid ? r.heading * (float)(M_PI / 180.0) : heading_wind.heading,
+				     static_sensor.p);
+	else
+		larus_nav_start(&usb_gnss.fix, &r, imu_f_last, mag_body, static_sensor.p);
+	lg_started(&larus_guard, mode);
+	larus_wait_logged = false;
+	fprintf(stderr, "Larus navigator: started %s%s\n", how[mode],
+		r.valid ? ", heading from two antennas" : "");
+}
+
+/* larus_guard.h: Larus is used only after its vario agreed with the
+ * classic vario and its attitude with our fusion for 5 s; a lasting
+ * difference restarts it, after 3 times it is off until the 10 Hz mode
+ * starts again (our filters take over) */
+static void larus_supervise(float te_classic, float dt)
+{
+	t_lg_ours o;
+	bool was = larus_guard.released;
+	int rc;
+
+	larus_ours(&o);
+	rc = lg_check(&larus_guard, &larus_out, te_classic, &o, dt);
+	if (!was && larus_guard.released)
+		fprintf(stderr, "Larus navigator: agrees with the classic vario and our attitude, released\n");
+	if (rc == 1)
+		fprintf(stderr, "Larus navigator: %s, restarted (%d of %d)\n", larus_guard.why,
+			larus_guard.trips, LG_MAX_TRIPS);
+	else if (rc == 2)
+		fprintf(stderr, "Larus navigator: %s, off until the 10 Hz mode starts again\n",
+			larus_guard.why);
 }
 
 // Larus results go to XCSoar (attitude, heading, wind; vario if selected)
 static bool larus_in_use(void)
 {
-	return larus_running && larus_released && imu_trusted();
+	return larus_guard.running && larus_guard.released && imu_trusted();
 }
 
 // every IMU read: the samples at 100 Hz, every 10th sample the 10 Hz step
@@ -672,7 +694,7 @@ static void larus_imu(const float f[3], const float w[3], int n)
 
 	memcpy(imu_f_last, f, sizeof(imu_f_last));
 	imu_f_have = true;
-	if (!larus_running)
+	if (!larus_guard.running)
 		return;
 	// no Larus calibration yet: start from our magnetometer model once it is good
 	if (!larus_seed_tried && heading_wind.mag_state == HW_MAG_ON) {
@@ -706,7 +728,6 @@ static void usb_gnss_step(void)
 		link_send(&larus_link, s);
 		gnss_ignore_until = gnss_now + 3.0;
 		larus_stop();
-		larus_off = false;
 	}
 	if (!usb_gnss.fix_new)
 		return;
@@ -905,17 +926,20 @@ static void fusion_status_step(void)
 			!(fusion_active && fusion.kf_init) ? "waiting for steady flight" :
 			"checking against classic");
 	// 10 Hz mode: Larus navigator
-	if (usb_gnss.active || larus_running) {
+	if (usb_gnss.active || larus_guard.running) {
 		const char *mag[] = { "not calibrated yet (circle both ways)", "from our model",
 				      "stored calibration", "calibrated in this flight" };
 		if (!config.larus_nav)
 			fprintf(f, "Larus: off (larus_nav)\n");
-		else if (larus_off)
-			fprintf(f, "Larus: off, differed from classic (until the 10 Hz mode restarts)\n");
-		else if (!larus_running)
+		else if (larus_guard.off)
+			fprintf(f, "Larus: off, differed 3 times (until the 10 Hz mode restarts)\n");
+		else if (!larus_guard.running && larus_wait_logged)
+			fprintf(f, "Larus: waiting for straight flight or the release of our fusion\n");
+		else if (!larus_guard.running)
 			fprintf(f, "Larus: waiting for IMU data\n");
-		else if (!larus_released)
-			fprintf(f, "Larus: running, checking against classic\n");
+		else if (!larus_guard.released)
+			fprintf(f, "Larus: running, checking against classic vario and our attitude%s\n",
+				larus_guard.trips ? " (restarted)" : "");
 		else if (!imu_trusted())
 			fprintf(f, "Larus: running, not used (accelerometer not calibrated)\n");
 		else

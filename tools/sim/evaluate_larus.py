@@ -7,7 +7,10 @@ REPLAY.csv comes from fusion_replay -G OUT_PREFIX.gnss.csv (simulate.py
 --gnss10 [--dgnss]). Prints per method: roll/pitch/heading RMS error (deg),
 TE vario RMS against the true TE vario smoothed over 1 s and against the
 air mass (as evaluate.py "air1s"), wind vector RMS error (m/s); all after
-SKIP seconds. "ours" is the fusion as it runs with FLARM GPS at 1 Hz.
+SKIP seconds while Larus is in use (released). "ours" is the fusion as it
+runs with FLARM GPS at 1 Hz. Also: "use" = share of the airborne time after
+SKIP in which Larus is in use, "rmax"/"pmax" = largest roll/pitch error
+while in use (what XCSoar would show), "first" = first time in use (s).
 """
 import argparse
 import os
@@ -40,11 +43,14 @@ def main():
     tr = tr[idx]
     t = rp["t"]
     dt = np.median(np.diff(t))
-    k = (t > a.skip) & (rp["l_ok"] > 0)
+    in_use = rp["l_ok"] > 0
+    k = (t > a.skip) & in_use
 
     te1 = smooth(tr["te_vario"], int(1.0 / dt))
     air1 = smooth(tr["w_air_up"] - (tr["netto_free"] - tr["te_vario"]), int(1.0 / dt))
     airborne = tr["tas"] > 15.0
+    use = np.sum(k & airborne) / max(1, np.sum((t > a.skip) & airborne))
+    first = t[in_use][0] if np.any(in_use) else float("nan")
     k &= airborne
 
     rows = []
@@ -62,14 +68,18 @@ def main():
             r["te1"] = rms(rp[vario][k] - te1[k])
             r["air1"] = rms(rp[vario][k] - air1[k])
         r["wind"] = rms(np.hypot(rp[wn][k] - tr["wind_n"][k], rp[we][k] - tr["wind_e"][k]))
+        r["rmax"] = float(np.max(np.abs(rp[roll][k] - tr["roll_deg"][k]))) if roll and np.any(k) else float("nan")
+        r["pmax"] = float(np.max(np.abs(rp[pitch][k] - tr["pitch_deg"][k]))) if pitch and np.any(k) else float("nan")
         rows.append(r)
 
     run = os.path.basename(a.truth).replace(".truth.csv", "")
     if not a.quiet:
-        print("%-14s %-9s %6s %6s %6s %6s %6s %6s" % ("run", "method", "roll", "pitch", "hdg", "te1s", "air1s", "wind"))
+        print("%-14s %-9s %6s %6s %6s %6s %6s %6s %6s %6s %5s %6s" % (
+            "run", "method", "roll", "pitch", "hdg", "te1s", "air1s", "wind", "rmax", "pmax", "use", "first"))
     for r in rows:
-        print("%-14s %-9s %6.2f %6.2f %6.2f %6.3f %6.3f %6.2f" % (
-            run, r["name"], r["roll"], r["pitch"], r["hdg"], r["te1"], r["air1"], r["wind"]))
+        print("%-14s %-9s %6.2f %6.2f %6.2f %6.3f %6.3f %6.2f %6.1f %6.1f %5.2f %6.0f" % (
+            run, r["name"], r["roll"], r["pitch"], r["hdg"], r["te1"], r["air1"], r["wind"],
+            r["rmax"], r["pmax"], use, first))
 
 
 if __name__ == "__main__":

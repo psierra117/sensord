@@ -262,10 +262,25 @@ Quellen liegen unverändert in `larus/`:
 | Vario | GNSS/INS-Vario (3D-Geschwindigkeit des Empfängers, Beschleunigung, Druckhöhe), fahrtkompensiert |
 | Wind | Larus-Windbeobachter, Momentanwert und Mittel |
 
-- Larus startet mit dem ersten Fix im 10-Hz-Modus. Wie unser Vario wird es
-  erst genutzt, wenn sein Vario 5 s mit dem klassischen übereinstimmt.
-  Weicht es dauerhaft ab (30-s-Mittel über 3 m/s), ist es bis zum nächsten
+- **Start:** Am Boden startet Larus wie in der Firmware (Lage aus
+  Beschleunigung und Magnetometer, mit zwei Antennen Kurs aus D-GNSS). Im
+  Flug (Empfänger eingesteckt oder 10-Hz-Modus kommt wieder) übernimmt es
+  die Lage unserer Fusion, sobald diese freigegeben ist, und den Kurs aus
+  zwei Antennen oder aus unserem Filter. Ist unsere Fusion noch nicht
+  freigegeben, wartet Larus auf ruhigen Geradeausflug. Der Firmware-Start
+  im Kreis oder in Turbulenz würde eine falsche Lage übernehmen.
+- **Freigabe:** Larus wird erst genutzt, wenn 5 s lang sein Vario mit dem
+  klassischen **und** seine Lage mit unserer Fusion übereinstimmen
+  (3-s-Mittel unter 1 m/s bzw. 5°). Mit einer Antenne zusätzlich erst mit
+  Magnetometer-Kalibrierung.
+- **Überwachung:** Weicht die Lage im 3-s-Mittel um mehr als 8° ab, gehen
+  sofort wieder unsere Werte hinaus, bis Larus 5 s lang übereinstimmt.
+  Dauerhafte Abweichung (30-s-Mittel: Vario über 3 m/s oder Lage über 10°)
+  startet Larus neu; nach drei Neustarts ist es bis zum nächsten
   10-Hz-Modus aus.
+- **An- und Abstecken im Flug** ist damit vorgesehen. Abziehen: sofort
+  „kein Fix“ an XCSoar, unsere Werte übernehmen; Vario, Lage und Wind
+  können dabei ein wenig springen.
 - Dann gehen Lage, Kurs und Wind (Mittel und Momentanwert, `$PLARW` mit
   `A` und `I`) von Larus an XCSoar. Ist **Vario Enhanced** gewählt, kommt
   auch das Vario von Larus. Lage und Wind gehen wie immer nur mit
@@ -342,7 +357,7 @@ Das Fenster schließt man mit Enter (OK).
 | `Attitude` | gesendet · nicht gesendet (Port 8880 nicht verbunden, nicht kalibriert, wartet …) |
 | `Heading` | GPS + IMU (+ Magnetometer) · noch nicht (braucht GPS und Fahrt) |
 | `Wind` | gesendet · nicht gesendet; im 10-Hz-Modus „Larus, average and instant“ |
-| `Larus` | nur im 10-Hz-Modus: in Gebrauch (Kurs aus zwei Antennen oder GNSS + Magnetometer; Magnetometer nicht kalibriert · aus unserem Modell · gespeichert · in diesem Flug kalibriert) · läuft, Vergleich mit dem klassischen Vario · wartet auf IMU · aus (`larus_nav off` oder wich ab) |
+| `Larus` | nur im 10-Hz-Modus: in Gebrauch (Kurs aus zwei Antennen oder GNSS + Magnetometer; Magnetometer nicht kalibriert · aus unserem Modell · gespeichert · in diesem Flug kalibriert) · läuft, Vergleich mit dem klassischen Vario und unserer Lage (ggf. „restarted“) · wartet auf Geradeausflug oder unsere Freigabe · wartet auf IMU · aus (`larus_nav off` oder dreimal abgewichen) |
 | `USB GNSS` | Empfänger, Fix, Satelliten, Rate, Geschwindigkeitsgenauigkeit; „in use (10 Hz mode)“ · „good, waiting 10 s“ · „not good enough“ · nicht angeschlossen (nur mit `gnss_usb`) |
 | `GPS` | USB-Empfänger mit 10 Hz an XCSoar (Port 8880) · FLARM-RMC über XCSoar-Port 8881 mit Alter in s · Port nicht verbunden · noch kein RMC |
 
@@ -608,7 +623,7 @@ prüfen lassen:
 | `tools/sim/sixpos.py` | Werkstatt-Log: Gerät auf sechs Seiten (Kalibrierung des Beschleunigungssensors) |
 | `simulate.py winch` | Windenstart vom Boden (20 s Stand, Anrollen, Steigflug 42°, Ausklinken) und anschließender Flug |
 | `simulate.py --gnss10 [--dgnss]` | zusätzlich eigener Empfänger mit 10 Hz (`<prefix>.gnss.csv`), mit `--dgnss` Kurs aus zwei Antennen |
-| `fusion_replay -G <prefix>.gnss.csv [-M datei] [-S]` | rechnet zusätzlich den Larus-Navigator (Spalten `l_…`); `-M` lädt und speichert die Magnetometer-Kalibrierung, `-S` ohne Start aus unserem Modell |
+| `fusion_replay -G <prefix>.gnss.csv [-M datei] [-S] [-g t] [-u t]` | rechnet zusätzlich den Larus-Navigator mit Start, Freigabe und Überwachung wie im Gerät (Spalten `l_…`); `-M` lädt und speichert die Magnetometer-Kalibrierung, `-S` ohne Start aus unserem Modell, `-g`/`-u` Empfänger zur Zeit t ein- bzw. ausstecken |
 | `tools/sim/evaluate_larus.py` | Lage, Kurs, Vario und Wind: Larus (10 Hz) gegen unsere Fusion (1 Hz) |
 
 Ein Gerät mit festem Sensorfehler über mehrere Flüge: `simulate.py --device N

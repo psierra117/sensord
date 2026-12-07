@@ -244,13 +244,9 @@ bool larus_nav_seed_mag(const float bias_ut[3], float field_ut)
 	return true;
 }
 
-void larus_nav_start(const t_gnss_fix *f, const t_gnss_relpos *r,
-		     const float acc[3], const float mag_ut[3], float p_static_pa)
+// organizer_t::initialize_after_first_measurement without the attitude
+static void start_common(D_GNSS_coordinates_t &c, float p_static_pa)
 {
-	D_GNSS_coordinates_t c = {};
-
-	fill_coordinates(c, f, r);
-	// organizer_t::initialize_after_first_measurement
 	navigator.update_pressure(p_static_pa);
 	if ((c.sat_fix_type & 0x03) > SAT_FIX_NONE) {
 		update_magnetic_induction_data(c.latitude, c.longitude);
@@ -260,12 +256,32 @@ void larus_nav_start(const t_gnss_fix *f, const t_gnss_relpos *r,
 		navigator.initialize_QFF_density_metering(navigator.get_pressure_altitude());
 		navigator.reset_altitude(navigator.get_pressure_altitude());
 	}
+	induction_update_counter = 0;
+}
+
+void larus_nav_start(const t_gnss_fix *f, const t_gnss_relpos *r,
+		     const float acc[3], const float mag_ut[3], float p_static_pa)
+{
+	D_GNSS_coordinates_t c = {};
+
+	fill_coordinates(c, f, r);
+	start_common(c, p_static_pa);
 	if (c.sat_fix_type & SAT_HEADING)
 		navigator.set_attitude(0.0f, 0.0f, c.relPosHeading);
 	else
 		navigator.set_from_acc_mag(vec(acc), mag_vec(mag_ut));
 	navigator.update_GNSS_data(c);
-	induction_update_counter = 0;
+}
+
+void larus_nav_start_from(const t_gnss_fix *f, const t_gnss_relpos *r,
+			  float roll, float pitch, float heading, float p_static_pa)
+{
+	D_GNSS_coordinates_t c = {};
+
+	fill_coordinates(c, f, r);
+	start_common(c, p_static_pa);
+	navigator.set_attitude(roll, pitch, heading);
+	navigator.update_GNSS_data(c);
 }
 
 void larus_nav_gnss(const t_gnss_fix *f, const t_gnss_relpos *r)

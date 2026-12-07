@@ -339,3 +339,35 @@ only after its vario agreed with the classic vario for 5 s (as ours), and
 our filters keep running as the fallback. Only the simulator: the
 simulator has no magnetic disturbances in turns and circles very
 steadily.
+
+### Start in flight, release and supervision (2026-12-07)
+
+`fusion/larus_guard.c`, used by sensord_fusion and fusion_replay alike.
+The firmware start (attitude from acceleration and magnetometer, or roll
+and pitch 0 with the D-GNSS heading) is right on the ground only. When the
+receiver is plugged in during the flight, Larus now starts from the
+attitude of our fusion once that is released (heading from D-GNSS or our
+filter), else in steady straight flight as the firmware, else it waits.
+Release needs 5 s of agreement of the vario (classic) and of roll and
+pitch (our fusion, 3 s mean below 5 deg); with one antenna also a
+magnetometer calibration. Released, a 3 s attitude difference above
+8 deg holds Larus back at once.
+
+Why the attitude checks: with one antenna and the uncalibrated
+magnetometer, Larus was released (vario fine) and then showed roll errors
+of 36 deg (xc), 25 deg (mixed) and 22 deg (winch) at the first circle; the
+30 s supervision was too slow. With the checks the largest errors while
+Larus is in use are 6.3 deg roll and 5.3 deg pitch in all runs (ours: up
+to 3.5 deg); with one antenna Larus is used from the start of its
+magnetometer calibration (xc: from 204 s) and not at all in `turbulence`.
+Two antennas: unchanged, in use from 6 to 25 s.
+
+Plugged in during the flight (`-g t`, also while circling): xc, mixed,
+winch with two antennas at 70, 100, 150, 200 s and xc with one antenna
+and a stored calibration at 70, 100, 200, 400 s: always started from our
+fusion, in use 11 to 23 s later, largest error while in use 5.1 deg roll,
+3.6 deg pitch; no restart, no hold back. `turbulence --seed 3` (our fusion
+released only after 27 s), plugged in at 2 s: Larus waits, starts at 21 s
+in straight flight, in use from 34 s. Unplugged while circling (`-u 250`):
+our values take over. The 1 Hz path is unchanged (replay output
+identical).

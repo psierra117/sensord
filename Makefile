@@ -43,9 +43,9 @@ compdata: $(OBJ_COMPDATA)
 # fusion/; the classic sources above are not changed by it. The drivers it
 # shares with the classic sensord are used as they are.
 FUSION_SHARED = wait.o ms5611.o ams5915.o ads1110.o KalmanFilter1d.o vario.o AirDensity.o ds2482.o humidity.o log.o
-_OBJ_FUSION = main.o nmea.o cmdline_parser.o configfile_parser.o 24c16.o mpu9150.o vario_fusion.o heading_wind.o xcsoar_link.o imu_cal.o imu_eeprom.o usb_gnss.o
+_OBJ_FUSION = main.o nmea.o cmdline_parser.o configfile_parser.o 24c16.o mpu9150.o vario_fusion.o heading_wind.o xcsoar_link.o imu_cal.o imu_eeprom.o usb_gnss.o larus_guard.o
 OBJ_FUSION = $(patsubst %,$(ODIR)/%,$(FUSION_SHARED)) $(patsubst %,$(ODIR)/fusion/%,$(_OBJ_FUSION))
-_OBJ_REPLAY = vario_fusion.o heading_wind.o imu_cal.o
+_OBJ_REPLAY = vario_fusion.o heading_wind.o imu_cal.o larus_guard.o
 OBJ_REPLAY = $(ODIR)/KalmanFilter1d.o $(ODIR)/vario.o $(patsubst %,$(ODIR)/fusion/%,$(_OBJ_REPLAY))
 
 # The navigator of the Larus flight sensor for the 10 Hz mode with an own
