@@ -114,10 +114,10 @@ einem Neustart gilt.
 
 ### 5.1 Geräte
 
-Unter *Konfiguration → Geräte* stehen diese Geräte, jeweils mit Port-Typ
-**„TCP port“**. Im OpenVario-Standardprofil sind sie schon eingetragen; wer
-ein eigenes Profil hat, legt B und D von Hand an. Alle können dauerhaft
-eingetragen bleiben; es verbindet sich nur der laufende Dienst.
+Die Geräte werden **von Hand** unter *Konfiguration → Geräte* eingetragen,
+jeweils mit Port-Typ **„TCP port“**. Das Paket ändert das XCSoar-Profil
+nicht. Alle können dauerhaft eingetragen bleiben; es verbindet sich nur der
+laufende Dienst.
 
 | Gerät | Port | Treiber | Zweck |
 |---|---|---|---|
@@ -126,9 +126,24 @@ eingetragen bleiben; es verbindet sich nur der laufende Dienst.
 | C | – | FLARM | das FLARM, wie bisher (serielle Schnittstelle) |
 | D | 8881 | NMEA output | leitet die FLARM-Daten (GPS) an sensord_fusion weiter |
 
+**Gerät A prüfen:** Das OpenVario-Standardprofil trägt für Gerät A den
+Port **4352** ein. Das ist der Port, an den variod weiterleitet. Ist XCSoar
+als Programm gewählt, schaltet das OpenVario-Menü variod ab, und sensord
+sendet direkt an **4353**. Steht Gerät A auf 4352, kommen in XCSoar keine
+Vario- und Druckwerte an. Gerät A also auf 4353 stellen. Das gilt für den
+klassischen sensord genauso.
+
 XCSoar bietet für „TCP port“ nur feste Portnummern an (4353, 4352, 10110,
 2000, 4000, 23, 8880, 8881, 8882). Deshalb nutzen beide Dienste 4353; es läuft
 ohnehin immer nur einer. 4352 bleibt frei, den braucht variod unter OpenSoar.
+
+Kurz zum Eintragen:
+
+1. *Konfiguration → Geräte*, Gerät **A**: Port „TCP port“, Port 4353,
+   Treiber OpenVario.
+2. Gerät **B**: „TCP port“, Port 8880, Treiber Larus.
+3. Gerät **D**: „TCP port“, Port 8881, Treiber NMEA output.
+4. Gerät C (FLARM) bleibt, wie es ist.
 
 ### 5.2 Wind
 
@@ -203,25 +218,30 @@ Windfehler damit 3- bis 6-mal so groß. Deshalb gilt:
 - Die Kalibrierung braucht man **einmal pro Gerät**, nicht pro Flugzeug. Sie
   gilt sofort, ein Neustart ist nicht nötig.
 
-**Bedienung:** Es gibt zwei Wege.
+**Bedienung:**
 
-- Im **OpenVario-Menü**: XCSoar beenden, dann **IMU calibration** wählen.
-  Dort gibt es Status (live), Sides (Start), Mount (Einbaulage) und Reset.
-- In **XCSoar**: Vario > SENSORD > **IMU cal 6 sides**. Dieser Weg zeigt
-  keinen Fortschritt.
+- In **XCSoar** unter *Konfiguration → Setup → System Tools*. Dort stehen
+  vier Einträge:
+  - **IMU calibration: status**: zeigt den Stand.
+  - **IMU calibration: six sides**: startet die sechs Seiten und zeigt den
+    Fortschritt, bis alle gemessen sind.
+  - **IMU calibration: mounting**: misst die Einbaulage am Boden (7.2).
+  - **IMU calibration: reset**: löscht die Kalibrierung.
+
+  Jeder Eintrag fragt vorher nach und zeigt dabei die Anleitung. Im Flug
+  sperrt XCSoar die System Tools. Die Anzeige endet von selbst, wenn die
+  Messung fertig ist; „Cancel“ bricht nur die Anzeige ab, nicht die Messung.
+- Schneller Weg in XCSoar: Vario > SENSORD > **IMU cal 6 sides** bzw.
+  **Mount ground** (Fusion.xci). Dieser Weg zeigt keinen Fortschritt.
 - Auf der Shell geht dasselbe mit
-  `sensord-fusion-imucal status|watch|start|mount|reset`.
-- **Mit dem SteFly-Knüppel** (Tastaturmodus; Fn schaltet zwischen Maus und
-  Tastatur um): Joystick hoch/runter wählt, Joystick drücken = Enter,
-  X kurz = zurück. Den Joystick nicht länger als 1 s drücken, das setzt den
-  Knüppel zurück. Die Statusanzeige schließt mit Enter oder X.
+  `sensord-fusion-imucal status|watch|start|mount|reset|menu`.
 
 **Ablauf** (Verfahren aus der Larus-Firmware):
 
 1. **Sensord Fusion** muss laufen. Das Gerät ausbauen, die Kabel können
    dranbleiben. Ein Tisch genügt, er muss nicht exakt waagerecht sein.
-2. Im OpenVario-Menü **IMU calibration > Sides** wählen. Die Statusanzeige
-   bleibt offen.
+2. In XCSoar *System Tools* > **IMU calibration: six sides** wählen. Die
+   Anzeige bleibt offen, bis alle Seiten gemessen sind.
 3. Das Gerät nacheinander auf **alle sechs Seiten** legen und jeweils **5 s
    still** liegen lassen. Die Reihenfolge ist egal, bis 10° schief ist in
    Ordnung. Die Anzeige zeigt, was erledigt ist, wie das Gerät gerade liegt
@@ -255,11 +275,11 @@ Windfehler damit 3- bis 6-mal so groß. Deshalb gilt:
 5. Die Werte stehen im EEPROM des Sensorboards und zusätzlich in
    `/opt/conf/sensord_fusion.cal` (Zeile `acc`), siehe 7.3.
 
-**Zurücksetzen:** **IMU calibration > Reset**, oder
+**Zurücksetzen:** *System Tools* > **IMU calibration: reset**, oder
 `sensord-fusion-imucal reset`. Das löscht die `.cal`-Datei und den Block im
 EEPROM des Sensorboards (Beschleunigungssensor und Einbaulage) und startet
 sensord_fusion neu.
-**Sides** dagegen beginnt nur die sechs Seiten von vorn; die alte
+**Six sides** dagegen beginnt nur die sechs Seiten von vorn; die alte
 Kalibrierung bleibt aktiv, bis die neue fertig ist.
 
 Die Kalibrierung läuft auch ohne Start-Befehl, sobald das Gerät am Boden
@@ -283,7 +303,8 @@ Beschleunigungssensor voraus (7.1).
 3. **Heck anheben**, bis das Flugzeug in Fluglage steht: Die Bezugslinie aus
    dem Wägebericht bzw. Flughandbuch soll waagerecht sein (z. B. Keil auf dem
    Rumpfrücken). Das ist die Lage, in der der Horizont später 0° zeigen soll.
-4. **IMU calibration > Mount** wählen (oder in XCSoar SENSORD > Mount ground).
+4. *System Tools* > **IMU calibration: mounting** wählen (oder
+   Vario > SENSORD > Mount ground).
    Danach 10 s niemand anfassen und nicht im Cockpit bewegen. Bewegung
    startet die 10 s neu; nach 60 s ohne Ruhe bricht die Messung ab.
 5. Ergebnis: `Mounting: roll +0.4 pitch +11.2 deg (ground measurement)`. Es
@@ -296,7 +317,7 @@ Die Längsneigung bleibt wie gemessen, denn die Rumpflage im Geradeausflug
 hängt von der Fahrt ab und ist kein guter Bezug. Erreicht der Offset 2°,
 meldet der Status „repeat the ground measurement“: Dann stimmte bei der
 Messung die Querlage nicht. Eine neue Bodenmessung verwirft den Offset. Wer
-neu messen will, wählt einfach noch einmal Mount.
+neu messen will, startet einfach noch einmal die Messung der Einbaulage.
 
 **b) Automatisch im Flug** (wenn nicht am Boden gemessen wurde): sensord_fusion
 lernt die Neigung im **ruhigen Geradeausflug**, wie das Larus-Menü
