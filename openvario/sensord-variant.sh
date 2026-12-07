@@ -7,6 +7,10 @@
 # which the OpenVario keeps on the data partition, so it survives a reboot
 # and a system update. If sensord is running it is restarted.
 #
+# XCSoar devices: sensord_fusion sends everything on device A (TCP port
+# 8880, driver Larus); the classic sensord needs a device with TCP port
+# 4353, driver OpenVario (device B).
+#
 # sensord_fusion is not made for variod: selecting it disables variod.
 # Going back to classic enables variod again if OpenSoar is the selected
 # application, as the OpenVario menu does.
@@ -65,7 +69,8 @@ case "$1" in
 		sync
 		systemctl disable --now variod.service 2>/dev/null
 		restart_if_running
-		echo "sensord fusion selected. Keep the device still for a few seconds (gyro)." ;;
+		echo "sensord fusion selected. Keep the device still for a few seconds (gyro)."
+		echo "XCSoar: device A = TCP port 8880, driver Larus." ;;
 	classic)
 		set_variant classic
 		sync
@@ -73,7 +78,8 @@ case "$1" in
 		if [ "$(main_app)" = OpenSoar ]; then
 			systemctl enable --now variod.service 2>/dev/null
 		fi
-		echo "Classic sensord selected." ;;
+		echo "Classic sensord selected."
+		echo "XCSoar: a device with TCP port 4353, driver OpenVario (device B)." ;;
 	status|"")
 		if [ "$(current)" = fusion ]; then echo fusion; else echo classic; fi ;;
 	*)
