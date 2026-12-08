@@ -221,11 +221,16 @@ def scenario(name):
         # magnetometer ground calibration: standing, then the aircraft is
         # pushed around slowly on the ground (see swing_state)
         return SWING_T, dict(thermals=[], turb_w=0.0, turb_u=0.0, tau=1.2), lambda t: (0.0, 100.0)
+    if name == "groundcal":
+        # ground session: mounting measured in flight attitude, then the
+        # aircraft turned once on the main wheel (see groundcal_state)
+        return GROUNDCAL_T, dict(thermals=[], turb_w=0.0, turb_u=0.0, tau=1.2), lambda t: (0.0, 100.0)
     raise SystemExit("unknown scenario " + name)
 
 
 WINCH_T = 52.0       # s, end of the kinematic launch
 SWING_T = 160.0      # s, ground calibration of the magnetometer
+GROUNDCAL_T = 110.0  # s, mounting and magnetometer on the ground
 WINCH_H0 = 300.0     # m, airfield elevation
 
 
@@ -259,6 +264,19 @@ def swing_state(t):
     u = max(0.0, min(1.0, (t - 10.0) / 140.0))
     psi = d(40.0) + 2.0 * 2.0 * math.pi * (u + 0.03 * math.sin(6.0 * math.pi * u))
     return psi, d(7.0), d(-4.0)
+
+
+def groundcal_state(t):
+    """Ground session: heading (rad), pitch and roll (rad).
+    0-15 s flight attitude after the weighing report (reference line level,
+    wings level) for the mounting measurement; 15-20 s tail lowered to the
+    skid (7 deg), a helper holds the wing nearly level; 25-95 s turned once
+    on the main wheel (400 deg, not evenly); then at rest."""
+    d = math.radians
+    lower = _ss((t - 15.0) / 5.0)
+    u = max(0.0, min(1.0, (t - 25.0) / 70.0))
+    psi = d(40.0) + d(400.0) * (u + 0.03 * math.sin(6.0 * math.pi * u))
+    return psi, d(7.0) * lower, d(-1.5) * lower
 
 
 def tilt_pitch(v, deg):
@@ -307,7 +325,7 @@ def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_no
     pos = [0.0, 0.0, -h0]
     gam = -0.03
     vel = [v0 * math.cos(gam), 0.0, -v0 * math.sin(gam)]
-    if name in ("winch", "swing"):
+    if name in ("winch", "swing", "groundcal"):
         pos = [0.0, 0.0, -WINCH_H0]
         vel = [0.0, 0.0, 0.0]
     n_load = 1.0
@@ -366,8 +384,8 @@ def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_no
         phi = math.radians(bank)
 
         kin = name == "winch" and t < WINCH_T
-        if name == "swing":
-            psi, thk, rok = swing_state(t)
+        if name in ("swing", "groundcal"):
+            psi, thk, rok = swing_state(t) if name == "swing" else groundcal_state(t)
             vel = [0.0, 0.0, 0.0]
             acc = [0.0, 0.0, 0.0]
             w = (0.0, 0.0, 0.0)
@@ -548,7 +566,8 @@ def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_no
             mb = [sum(MAG_SOFT[i][j] * mb[j] for j in range(3)) + MAG_HARD[i] for i in range(3)]
             if mag_disturb is not None and t >= mag_disturb[0] and t < mag_disturb[1]:
                 mb = [mb[0] + 15.0, mb[1] + 20.0, mb[2] - 5.0]
-            ms = sensor_from_body(mb)
+            # the magnetometer sits on the same chip: tilted with the board
+            ms = sensor_from_body(tilt_pitch(mb, tilt))
             mag_new = [round((x + rng.gauss(0, SIG_MAG)) / MAG_LSB) * MAG_LSB for x in ms]
 
         if t >= next_loop:

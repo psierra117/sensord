@@ -183,7 +183,7 @@ Ergebnisse im Simulator (Mittel über mehrere Flüge, Stufe 2):
 |---|---|---|
 | nur OpenVario mit IMU | – | Vario Stufe 2, Lage; Wind nur mit GNSS |
 | + FLARM über NMEA output | Konfiguration (Gerät D) | Kurs und Wind auch im Geradeausflug |
-| + Magnetometer-Bodenkalibrierung | einmal Flugzeug im Kreis schieben | Kurs und Wind von Anfang an |
+| + Magnetometer-Bodenkalibrierung | Flugzeug einmal auf dem Hauptrad drehen | Kurs und Wind von Anfang an |
 | + Single-GNSS am USB | ca. 20–40 €, Antenne mit freier Sicht | Vario Stufe 1, glatterer und schnellerer Track, Erdfeld-Modell |
 | + Dual-GNSS | ca. 400–500 €, zwei Antennen ≥ 1 m auf der Längsachse | Kurs ohne Magnetometer, bester Wind |
 | + Außentemperatur | ca. 10 €, Kabel zum Lufteinlass | etwas genauere Dichte und TAS (7.5) |
@@ -676,10 +676,11 @@ Anfang an 3–4°, nach etwa einer Minute 2°.
    Larus-Quellen). Ohne Position wird nur der waagerechte Teil gemessen.
 4. *System Tools* > **IMU calibration: magnetometer** wählen (Shell:
    `sensord-fusion-imucal compass`).
-5. Das Flugzeug **langsam einmal im Kreis schieben**, etwas mehr als eine
-   volle Drehung (380°), in etwa einer Minute. Ob links oder rechts herum,
-   ist egal; die Flächen dürfen dabei kippen. Die Anzeige zeigt die bisher
-   gedrehten Grad.
+5. Das Flugzeug **langsam auf dem Hauptrad drehen** (Sporn oder Heckrad
+   am Boden, eine Fläche führen), etwas mehr als eine volle Drehung (380°),
+   in etwa einer Minute. Ob links oder rechts herum, ist egal. So kalibriert
+   das Magnetometer die Felder des Flugzeugs (Instrumente, Kabel, Stahl)
+   mit. Die Anzeige zeigt die bisher gedrehten Grad.
 6. Ergebnis, z. B.:
    ```
    Magnetometer: ground calibration, cockpit field 5.7 -8.6 14.3 uT

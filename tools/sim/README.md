@@ -400,6 +400,12 @@ python3 tools/sim/simulate.py swing /tmp/m/sw --seed 1 --device 7 --acc-bias 1.0
 Result: cockpit field 5.7 / -8.6 / 14.3 uT (simulated 6 / -9 / 14),
 earth field 48.6 uT (49).
 
+**Simulator error (fixed 2026-12-08):** the magnetometer was not tilted
+with the panel (`--tilt`), accelerometer and gyro were. Results with
+`--tilt` and the magnetometer before this date are off (the ground
+calibration with tilt 10 gave 15.8 instead of 6 uT in X); with tilt 0
+nothing changes (regression identical).
+
 Our heading filter starts from it (earth field from the model, magnetic
 deviation 0 with 4 deg sigma, magnetometer on at once; the 15 deg GNSS
 check stays the safety net). FLARM-GNSS, device 7, panel 10 deg, ground
@@ -498,3 +504,60 @@ triangle needs the flight path angle (pitch minus angle of attack) to
 about 0.2 deg (1 deg = 0.5 m/s at 100 km/h); ours is off by about 2.4 deg
 (angle of attack offset only weakly observable, pitch reference). Without
 a much better absolute angle of attack it is no alternative.
+
+## Standard setup: Single-GNSS, all ground calibrations (2026-12-08)
+
+Assumed in every aircraft: own receiver at 10 Hz (one antenna), the
+accelerometer calibrated on six sides in the workshop, the mounting
+measured on the ground in the attitude of the weighing report, the
+magnetometer calibrated by turning the aircraft on its main wheel with a
+GNSS position. Dual-GNSS is optional.
+
+```
+python3 tools/sim/sixpos.py /tmp/s/ws --device 7 --acc-bias 1.0
+./fusion_replay -C /tmp/s/cal /tmp/s/ws.csv > /dev/null
+python3 tools/sim/simulate.py groundcal /tmp/s/gc --seed 1 --device 7 --acc-bias 1.0 --tilt 10
+./fusion_replay -c /tmp/s/cal -C /tmp/s/cal -W 2 -m -P 50,8.5 /tmp/s/gc.csv > /dev/null
+python3 tools/sim/simulate.py xc /tmp/s/xc1 --seed 1 --device 7 --acc-bias 1.0 --tilt 10 --gnss10
+./fusion_replay -L -c /tmp/s/cal -P 50,8.5 -G /tmp/s/xc1.gnss.csv -F 32 /tmp/s/xc1.csv > /tmp/s/r.csv
+```
+
+Scenario `groundcal`: 15 s in flight attitude (mounting, `-W 2`), tail
+lowered, turned 400 deg on the main wheel. Result: mounting pitch 10.0
+deg (true 10), cockpit field 5.7 / -8.9 / 14.1 uT (6 / -9 / 14), earth
+field 48.8 uT (49).
+
+**GNSS aided attitude (`-F 32`, `vf_update_gnss_velocity`):** gravity from
+the receiver velocity change minus the integral of the specific force over
+0.5 s, instead of the airspeed model of the centripetal acceleration (as
+the Larus AHRS). The receiver velocity is turned into the azimuth of our
+attitude with the heading of the heading filter: while circling at 40 deg
+bank the horizontal acceleration is 8 m/s^2, and 3 deg heading error
+became 2.5 deg roll error before.
+
+Whole airborne time after 60 s (winch after 53 s), first flight (Larus
+magnetometer from the ground calibration):
+
+| run | roll ours / Larus | pitch ours / Larus | heading ours / Larus | wind ours / Larus | vario air1s ours / Larus / mean |
+|---|---|---|---|---|---|
+| xc 1–2 | 0.20–0.30 / 0.85–0.90 | 0.05–0.13 / 0.55–0.57 | 0.7–1.1 / 2.9–3.5 | 0.42–0.72 / 1.7–2.1 | 0.32–0.34 / 0.35–0.36 / 0.27 |
+| mixed 1–2 | 0.26–0.32 / 1.1–1.2 | 0.11–0.26 / 0.34–0.37 | 1.1–1.4 / 2.3–2.4 | 0.54–0.70 / 0.85–0.87 | 0.34–0.36 / 0.67 / 0.42 |
+| turbulence 1–2 | 0.18–0.40 / 0.13–0.14 | 0.04–0.33 / 0.17–0.23 | 0.9–2.2 / 1.9–2.7 | 0.76–1.20 / 0.86–1.38 | 0.68–0.82 / 0.31–0.38 / 0.39–0.47 |
+| winch 1–3 | 0.21–0.35 / 0.71–0.80 | 0.06–0.15 / 0.52–0.63 | 0.5–1.3 / 1.8–1.8 | 0.29–0.57 / 0.57–0.63 | 0.21–0.24 / 0.30–0.32 / 0.21–0.23 |
+
+Without `-F 32` (our fusion as with FLARM-GNSS): roll 0.29–0.94, pitch
+0.33–0.72, heading 0.5–5.1, wind 0.30–2.4, vario 0.26–0.45 (turbulence
+0.77–0.91). With a stored Larus magnetometer calibration (second flight)
+the Larus heading in turbulence is 0.1–0.5 deg, in calm air still 2–3 deg.
+
+- Attitude, heading and wind: ours with the GNSS aided attitude is the best
+  in all scenarios except roll in `turbulence2` (Larus 0.13).
+- Vario: ours is best in calm air and after the winch launch; in strong
+  turbulence Larus (inertial energy term, see above). The mean of both is
+  best in xc and close to the best in turbulence; in mixed Larus is poor.
+- 10 Hz ground velocity in the heading filter (`-F 1`) makes heading and
+  wind worse in most runs: not used.
+- Vertical air mass motion from the 3D triangle (`w_air`): still 0.8–2.0
+  m/s in calm air with the better attitude (pitch 0.05–0.25 deg); the angle
+  of attack is off by 1–2 deg mean and 2–3 deg std. Without a measured
+  angle of attack it stays behind TE vario plus polar.

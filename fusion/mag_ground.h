@@ -20,8 +20,10 @@
 /*
  * Magnetometer calibration on the ground ("compass swing"): with all
  * instruments and radios switched on as in flight (the radio not
- * transmitting), the aircraft is pushed slowly once or twice around on the
- * ground, at least one full turn, away from hangars, cars and steel.
+ * transmitting) and a GNSS position, the aircraft is turned slowly on its
+ * main wheel, at least one full turn, away from hangars, cars and steel.
+ * The aircraft's own fields (instruments, cables, steel parts) are
+ * calibrated with it.
  *
  * Turning about the vertical, the field in the body frame moves on a
  * circle in the horizontal plane around the cockpit field (hard iron).

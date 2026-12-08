@@ -10,8 +10,8 @@
 #            report level), nobody moving it for 10 s
 #   compass  magnetometer ground calibration ("compass swing"): all
 #            instruments and radios on as in flight (radio not transmitting),
-#            away from hangars, cars and steel, push the aircraft slowly
-#            around once (more than a full turn); GNSS position from the
+#            away from hangars, cars and steel, turn the aircraft slowly
+#            on its main wheel once (more than a full turn); GNSS position from the
 #            FLARM or the USB receiver for the earth field model
 #   reset    delete the stored calibration (file, Larus magnetometer
 #            calibration and sensorboard EEPROM) and restart sensord
@@ -165,11 +165,11 @@ menu() {
 	trap 'rm -f "$tmp"' RETURN
 	while true; do
 		dialog --backtitle "OpenVario" --title "[ IMU calibration (sensord fusion) ]" \
-			--menu "Accelerometer: once per device, six sides on a table.\nMounting: in the aircraft, wings level, tail up to flight attitude.\nMagnetometer: push the aircraft around once.\nStick: up/down, press = select, X = back" 0 0 6 \
+			--menu "Accelerometer: once per device, six sides on a table.\nMounting: in the aircraft, wings level, tail up to flight attitude.\nMagnetometer: turn the aircraft once on its main wheel.\nStick: up/down, press = select, X = back" 0 0 6 \
 			Status "Show the calibration live" \
 			Sides  "Start six side calibration (device on each side 5 s)" \
 			Mount  "Measure the mounting on the ground (10 s at rest)" \
-			Compass "Magnetometer: push the aircraft around once" \
+			Compass "Magnetometer: turn the aircraft on its main wheel" \
 			Reset  "Delete the calibration, start over" \
 			Back   "Back" 2>"$tmp" || return 0
 		choice=$(cat "$tmp")
@@ -202,7 +202,7 @@ case "$1" in
 	compass)
 		t0=$(date +%s)
 		signal RTMIN+1 || exit 1
-		echo "Magnetometer ground calibration started: push the aircraft slowly around once"
+		echo "Magnetometer ground calibration started: turn the aircraft slowly once on its main wheel"
 		if [ "$2" = "--follow" ]; then follow compass "$t0"; fi ;;
 	reset) do_reset ;;
 	menu) menu ;;

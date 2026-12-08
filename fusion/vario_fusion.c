@@ -91,6 +91,8 @@ void vf_init(t_vario_fusion *vf)
 	vf->g_ref = (float)G;
 
 	vf->ahrs_kp = 0.15f;
+	vf->gnss_window = 0.5f;
+	vf->gnss_e_age = 1.0f;
 	vf->ahrs_ki = 0.01f;
 	vf->sig_acc_up = 0.3f;
 	vf->sig_bz = 0.02f;
@@ -195,8 +197,13 @@ static void ahrs_update(t_vario_fusion *vf, const float fs[3], const float ws[3]
 	}
 	n = sqrt(gm[0] * gm[0] + gm[1] * gm[1] + gm[2] * gm[2]);
 
-	// only trust it if it looks like gravity
-	if (fabs(n - vf->g_ref) < 0.2 * G) {
+	if (vf->gnss_e_age < 0.5f) {
+		// gravity from the receiver (vf_update_gnss_velocity)
+		for (k = 0; k < 3; k++)
+			e[k] = vf->gnss_e[k];
+		vf->gnss_e_age += dt;
+	} else if (fabs(n - vf->g_ref) < 0.2 * G) {
+		// only trust it if it looks like gravity
 		double d[3] = { gm[0] / n, gm[1] / n, gm[2] / n };
 		// estimated down direction in the body frame
 		double de[3] = { R[2][0], R[2][1], R[2][2] };
@@ -391,6 +398,8 @@ void vf_restart(t_vario_fusion *vf)
 			vf->gyro_bias[k] = 0.0f;
 	}
 	vf->te_vario = vf->te_lp1 = vf->te_vario_raw = 0.0f;
+	vf->fint_n = vf->gv_n = 0;
+	vf->gnss_e_age = 1.0f;
 	vf->released = false;
 	vf->sup_fast = vf->sup_slow = vf->sup_agree = 0.0f;
 	vf->restarts++;
@@ -531,6 +540,20 @@ void vf_predict(t_vario_fusion *vf, const float f_body[3], const float gyro_body
 
 	ahrs_update(vf, vf->f_slow, vf->w_slow, gyro_body, dt);
 	quat_to_dcm(vf->quat, R);
+
+	// integral of the specific force in NED for the GNSS aided attitude
+	{
+		int k, j;
+		for (k = 0; k < 3; k++)
+			for (j = 0; j < 3; j++)
+				vf->fint_ned[k] += R[k][j] * f_body[j] * dt;
+		vf->fint_pos = (vf->fint_pos + 1) % 64;
+		vf->fint_t[vf->fint_pos] = vf->run_t;
+		for (k = 0; k < 3; k++)
+			vf->fint_hist[vf->fint_pos][k] = vf->fint_ned[k];
+		if (vf->fint_n < 64)
+			vf->fint_n++;
+	}
 
 	// angle of attack from lift coefficient: alpha = m * n * g / (q S CLa)
 	// (constant offsets are learned in the state da); load factor from f_z
@@ -682,6 +705,81 @@ void vf_update_gnss_airspeed(t_vario_fusion *vf, float v, float latency, float s
 	ax = vf->acc_x - vf->x[XBX] + vf->x[XDA] * vf->acc_n;
 	H[XDA] = -vf->acc_n * latency;
 	kf_update(vf, H, v - (vf->x[XV] - ax * latency), sigma * sigma, 4);
+}
+
+/* integral of the specific force at time t (linear between stored steps) */
+static bool fint_at(const t_vario_fusion *vf, double t, double out[3])
+{
+	int i, k, p = vf->fint_pos;
+
+	for (i = 0; i < vf->fint_n - 1; i++) {
+		int q = (p - 1 + 64) % 64;
+		if (vf->fint_t[q] <= t && t <= vf->fint_t[p]) {
+			double d = vf->fint_t[p] - vf->fint_t[q];
+			double u = d > 0 ? (t - vf->fint_t[q]) / d : 1.0;
+			for (k = 0; k < 3; k++)
+				out[k] = vf->fint_hist[q][k] + u * (vf->fint_hist[p][k] - vf->fint_hist[q][k]);
+			return true;
+		}
+		p = q;
+	}
+	return false;
+}
+
+void vf_update_gnss_velocity(t_vario_fusion *vf, const float v_ned[3], float latency, float heading)
+{
+	double t = vf->run_t - latency, f1[3], f0[3], g[3], n, R[3][3], dn[3], en[3];
+	double yaw, c, s;
+	int k, j, i0 = -1, i;
+
+	if (!vf->ahrs_init || vf->run_t < 5.0f)
+		return;
+	// the receiver velocity in the azimuth frame of this attitude
+	quat_to_dcm(vf->quat, R);
+	yaw = atan2(R[1][0], R[0][0]);
+	c = cos(yaw - heading);
+	s = sin(yaw - heading);
+	vf->gv_pos = (vf->gv_pos + 1) % 16;
+	vf->gv_t[vf->gv_pos] = t;
+	vf->gv_hist[vf->gv_pos][0] = c * v_ned[0] - s * v_ned[1];
+	vf->gv_hist[vf->gv_pos][1] = s * v_ned[0] + c * v_ned[1];
+	vf->gv_hist[vf->gv_pos][2] = v_ned[2];
+	if (vf->gv_n < 16)
+		vf->gv_n++;
+	// the oldest stored velocity at least one window ago
+	for (i = 1; i < vf->gv_n; i++) {
+		int p = (vf->gv_pos - i + 16) % 16;
+		if (t - vf->gv_t[p] >= vf->gnss_window) {
+			i0 = p;
+			break;
+		}
+	}
+	if (i0 < 0 || t - vf->gv_t[i0] > 2.0 * vf->gnss_window)
+		return;
+	if (!fint_at(vf, t, f1) || !fint_at(vf, vf->gv_t[i0], f0))
+		return;
+	{
+		double dt = t - vf->gv_t[i0];
+		// gravity = (velocity change - specific force integral) / time
+		for (k = 0; k < 3; k++)
+			g[k] = ((vf->gv_hist[vf->gv_pos][k] - vf->gv_hist[i0][k]) - (f1[k] - f0[k])) / dt;
+	}
+	n = sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+	if (fabs(n - G) > 0.2 * G)
+		return;
+	// measured down direction (NED) x estimated (0, 0, 1), into the body frame
+	for (k = 0; k < 3; k++)
+		dn[k] = g[k] / n;
+	en[0] = dn[1];
+	en[1] = -dn[0];
+	en[2] = 0.0;
+	for (k = 0; k < 3; k++) {
+		vf->gnss_e[k] = 0.0f;
+		for (j = 0; j < 3; j++)
+			vf->gnss_e[k] += (float)(R[j][k] * en[j]);
+	}
+	vf->gnss_e_age = 0.0f;
+	vf->gnss_att_used++;
 }
 
 void vf_update_dynamic(t_vario_fusion *vf, float q)

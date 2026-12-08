@@ -36,13 +36,15 @@
  *   -m          magnetometer ground calibration from the start of the log
  *               (tools/sim/simulate.py swing), stored with -C
  *   -P lat,lon  position for the earth field model (ground calibration)
+ *   -W t        ground measurement of the mounting from time t (s)
  *   -F mask[,sig_v,sig_vz,sig_hdg]  with -G: our filters use the own
  *               receiver at 10 Hz (as one source of sensord_fusion):
  *               1 = ground velocity for heading and wind (instead of the
  *               FLARM column), 2 = vertical velocity for the vario,
  *               4 = heading of two antennas, 8 = airspeed from the GNSS
  *               velocity minus the mean wind; sigmas in m/s, m/s, deg,
- *               m/s, and the wind low pass in s
+ *               m/s, and the wind low pass in s; 32 = attitude aided with
+ *               the GNSS acceleration (vf_update_gnss_velocity)
  */
 
 #include "../KalmanFilter1d.h"
@@ -183,12 +185,21 @@ static t_larus_guard lg;
 static t_vario_fusion *vfp;
 static double plug_t = -1e9, unplug_t = 1e9;   // receiver in use (Single-/Dual-GNSS) between
 static bool mode_on;
+static double mount_at = -1;   // -W: start the ground measurement of the mounting
+static double pos_lat, pos_lon;
+static bool pos_have;
+
+static void mg_begin(void)
+{
+	float decl, incl;
+	mg_start(&mg);
+	if (pos_have && larus_earth_field(pos_lat, pos_lon, &decl, &incl))
+		mg_set_inclination(&mg, incl);
+}
 static int larus_samples;
 static t_larus_out larus_out;
 static bool larus_seed_tried;
 static bool no_seed;
-static double pos_lat, pos_lon;
-static bool pos_have;
 
 static bool gnss_read_row(void)
 {
@@ -291,6 +302,11 @@ static void larus_step(double t, const float f_body[3], const float w_body[3], c
 					hw_update_gnss(&hw, gnss_next.vn, gnss_next.ve);
 				if (feed_mask & 2)
 					vf_update_gnss_vz(vfp, -gnss_next.vd, FEED_LATENCY, feed_sig_vz);
+				if ((feed_mask & 32) && hw.heading_valid) {
+					float v3[3] = { gnss_next.vn, gnss_next.ve, gnss_next.vd };
+					// age: latency plus the time since the row was due
+					vf_update_gnss_velocity(vfp, v3, FEED_LATENCY + (float)(t - gnss_next_t), hw.heading);
+				}
 				if ((feed_mask & 4) && gnss_next_rel.valid)
 					hw_update_heading(&hw, gnss_next_rel.heading * (float)(M_PI / 180.0),
 							  FEED_LATENCY, feed_sig_hdg * (float)(M_PI / 180.0));
@@ -374,7 +390,7 @@ static int set_param(t_vario_fusion *vf, const char *arg)
 		return -1;
 #define P(field) if (!strcmp(name, #field)) { vf->field = value; return 0; }
 	P(ahrs_kp) P(ahrs_ki) P(sig_acc_up) P(sig_bz) P(sig_acc_x) P(sig_bx) P(sig_da) P(aoa_offset) P(sig_da0)
-	P(sig_h_static) P(sig_h_tek) P(sig_q) P(sig_v_min) P(tek_factor) P(out_tau) P(aoa_coeff) P(att_fc) P(aoa_fc) P(input_fc)
+	P(sig_h_static) P(sig_h_tek) P(sig_q) P(sig_v_min) P(tek_factor) P(out_tau) P(aoa_coeff) P(att_fc) P(aoa_fc) P(input_fc) P(gnss_window)
 #undef P
 	return set_hw_param(&hw, name, value);
 }
@@ -403,7 +419,7 @@ int main(int argc, char **argv)
 	for (i = 0; i < C_N; i++)
 		col_index[i] = i < C_IMUN ? i : (i < C_MX ? i + 2 : -1);   // old logs without header
 
-	while ((c = getopt(argc, argv, "k:nt:o:p:c:C:LG:M:Sg:u:mP:F:")) != -1) {
+	while ((c = getopt(argc, argv, "k:nt:o:p:c:C:LG:M:Sg:u:mP:F:W:")) != -1) {
 		switch (c) {
 		case 'k': vf.tek_factor = atof(optarg); break;
 		case 'n': vf.use_tek = false; break;
@@ -418,6 +434,7 @@ int main(int argc, char **argv)
 		case 'g': plug_t = atof(optarg); break;
 		case 'u': unplug_t = atof(optarg); break;
 		case 'm': mg_run = true; break;
+		case 'W': mount_at = atof(optarg); break;
 		case 'F':
 			sscanf(optarg, "%d,%f,%f,%f,%f,%f,%f", &feed_mask, &feed_sig_v, &feed_sig_vz, &feed_sig_hdg,
 			       &feed_sig_tas, &feed_wind_tau, &feed_comp_tau);
@@ -485,12 +502,9 @@ int main(int argc, char **argv)
 				mag_prior_bias[1], mag_prior_bias[2], vertical ? "" : " (vertical learned in flight)");
 		}
 	}
-	if (mg_run) {
-		float decl, incl;
-		mg_start(&mg);
-		if (pos_have && larus_earth_field(pos_lat, pos_lon, &decl, &incl))
-			mg_set_inclination(&mg, incl);
-	}
+	// with -W the compass calibration starts after the mounting
+	if (mg_run && mount_at < 0)
+		mg_begin();
 
 	if (gnss_in) {
 		gnss_fp = fopen(gnss_in, "r");
@@ -593,6 +607,23 @@ int main(int argc, char **argv)
 				f_body[k] = axis_sign[k] * a[s];
 				w_body[k] = axis_sign[k] * (g[s] - gyro_bias[s]) * (float)(M_PI / 180.0);
 			}
+			// -W: ground measurement of the mounting, as sensord_fusion
+			if (mount_at >= 0 && t >= mount_at) {
+				mount_at = -1;
+				imu_cal_start_mount_ground(&cal);
+			}
+			if (cal.gm_state == IMU_GM_MEASURING) {
+				float gs[3];
+				for (k = 0; k < 3; k++)
+					gs[k] = g[k] - gyro_bias[k];
+				if (imu_cal_learn_mount_ground(&cal, 0, f_body, gs, dt, p_dyn < IMU_CAL_GROUND_PA)) {
+					imu_cal_apply(&cal);
+					vf_restart(&vf);
+					fprintf(stderr, "t=%.1f s: %s\n", t, cal.msg);
+					if (mg_run)
+						mg_begin();
+				}
+			}
 			imu_cal_mount(&cal, f_body);
 			imu_cal_mount(&cal, w_body);
 			vf_predict(&vf, f_body, w_body, dt);
@@ -688,7 +719,8 @@ int main(int argc, char **argv)
 		rows++;
 	}
 
-	fprintf(stderr, "fusion: alignment postponed %lu times, %lu restarts\n", vf.align_waits, vf.restarts);
+	fprintf(stderr, "fusion: alignment postponed %lu times, %lu restarts, %lu GNSS attitude corrections\n",
+		vf.align_waits, vf.restarts, vf.gnss_att_used);
 	fprintf(stderr, "heading/wind: GNSS latency %.2f s, %lu GNSS used, %lu rejected, %lu magnetometer rejected\n",
 		hw.x[HW_LAT], hw.gnss_used, hw.gnss_rejected, hw.mag_rejected);
 	if (!have_orientation)

@@ -242,7 +242,7 @@ void mg_describe(const t_mag_ground *mg, char *s, int size)
 		break;
 	case MG_MEASURING:
 		snprintf(s, (size_t)size, "magnetometer ground calibration: turned %.0f of 380 deg, %.0f s "
-			 "(push the aircraft slowly around)", fabs(mg->turned) * 180.0 / M_PI, mg->time);
+			 "(turn the aircraft slowly on its main wheel)", fabs(mg->turned) * 180.0 / M_PI, mg->time);
 		break;
 	case MG_DONE:
 		if (mg->bias_vertical)

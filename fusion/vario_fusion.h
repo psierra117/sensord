@@ -134,6 +134,20 @@ typedef struct {
 	float w_air_raw, w_air_lp1;
 	float roll, pitch;      // rad
 
+	// --- GNSS aided attitude (vf_update_gnss_velocity) ---
+	// integral of the specific force in NED (m/s), with its time: the
+	// velocity change of the receiver over a window minus this integral is
+	// gravity, independent of the airspeed and of gusts
+	double fint_ned[3];
+	double fint_t[64], fint_hist[64][3];
+	int fint_pos, fint_n;
+	double gv_t[16], gv_hist[16][3];  // receiver velocities NED and times (run_t)
+	int gv_pos, gv_n;
+	float gnss_e[3];        // attitude correction from the receiver (body frame)
+	float gnss_e_age;       // s since it was computed; used while below 0.5 s
+	float gnss_window;      // s, window of the velocity difference
+	unsigned long gnss_att_used;
+
 	// --- sensor checks ---
 	float last_f[3], last_w[3];
 	int same_f, same_w;     // identical inputs in a row
@@ -173,6 +187,14 @@ void vf_update_gnss_vz(t_vario_fusion *vf, float vz_up, float latency, float sig
 // term of the TE vario stays free of gust energy (as the GNSS/INS vario of
 // Larus). latency (s), sigma (m/s).
 void vf_update_gnss_airspeed(t_vario_fusion *vf, float v, float latency, float sigma);
+
+// receiver velocity NED (m/s), latency (s), at 5 Hz or more: the attitude
+// is corrected with gravity from the velocity change instead of the
+// airspeed model (as the Larus AHRS with GNSS acceleration). heading: true
+// heading (rad, heading_wind.h): the attitude here has no heading of its
+// own, and while circling the horizontal acceleration (8 m/s^2 at 40 deg
+// bank) turns a heading error into a roll error.
+void vf_update_gnss_velocity(t_vario_fusion *vf, const float v_ned[3], float latency, float heading);
 
 /*
  * Supervision with the classic vario (Kalman filter on the TEK pressure,
