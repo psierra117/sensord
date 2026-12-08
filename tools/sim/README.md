@@ -522,6 +522,10 @@ python3 tools/sim/simulate.py xc /tmp/s/xc1 --seed 1 --device 7 --acc-bias 1.0 -
 ./fusion_replay -L -c /tmp/s/cal -P 50,8.5 -G /tmp/s/xc1.gnss.csv -F 32 /tmp/s/xc1.csv > /tmp/s/r.csv
 ```
 
+All in one: `OPTS="-F 32" tools/sim/run_standard.sh /tmp/std` (workshop,
+ground session, nine flights, table per quantity with
+`tools/sim/evaluate_all.py`; `DGNSS=1` for two antennas).
+
 Scenario `groundcal`: 15 s in flight attitude (mounting, `-W 2`), tail
 lowered, turned 400 deg on the main wheel. Result: mounting pitch 10.0
 deg (true 10), cockpit field 5.7 / -8.9 / 14.1 uT (6 / -9 / 14), earth
