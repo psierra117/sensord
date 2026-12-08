@@ -353,6 +353,13 @@ static void compute_output(t_vario_fusion *vf, float dt)
 
 	vf->te_vario_raw = te;
 	vf->vz = vf->x[XVZ];
+	{
+		double R[3][3], a = vf->alpha + vf->x[XDA];
+		double v = vf->airspeed_valid ? vf->x[XV] : 0.0;
+		// down component of the air velocity v * (cos a, 0, sin a)
+		quat_to_dcm(vf->quat, R);
+		vf->w_air_raw = (float)(vf->x[XVZ] + v * (R[2][0] * cos(a) + R[2][2] * sin(a)));
+	}
 	if (vf->out_tau > 0.0f) {
 		// two first order stages: same delay as one stage of out_tau, but
 		// much stronger damping of panel vibration
@@ -360,8 +367,11 @@ static void compute_output(t_vario_fusion *vf, float dt)
 
 		vf->te_lp1 += (te - vf->te_lp1) * c;
 		vf->te_vario += (vf->te_lp1 - vf->te_vario) * c;
+		vf->w_air_lp1 += (vf->w_air_raw - vf->w_air_lp1) * c;
+		vf->w_air += (vf->w_air_lp1 - vf->w_air) * c;
 	} else {
 		vf->te_vario = te;
+		vf->w_air = vf->w_air_raw;
 	}
 }
 
@@ -648,6 +658,30 @@ void vf_update_tek(t_vario_fusion *vf, float p_tek)
 	H[XV] = k * v / G;
 
 	kf_update(vf, H, vf_pressure_altitude(p_tek) - pred, vf->sig_h_tek * vf->sig_h_tek, 1);
+}
+
+void vf_update_gnss_vz(t_vario_fusion *vf, float vz_up, float latency, float sigma)
+{
+	double H[VF_NX] = { 0, 1, latency, 0, 0 };
+	double au;
+
+	if (!vf->kf_init)
+		return;
+	// the receiver saw the climb of latency seconds ago
+	au = vf->acc_up - vf->x[XBZ];
+	kf_update(vf, H, vz_up - (vf->x[XVZ] - au * latency), sigma * sigma, 3);
+}
+
+void vf_update_gnss_airspeed(t_vario_fusion *vf, float v, float latency, float sigma)
+{
+	double H[VF_NX] = { 0, 0, 0, 1, latency, 0 };
+	double ax;
+
+	if (!vf->kf_init || !vf->airspeed_valid)
+		return;
+	ax = vf->acc_x - vf->x[XBX] + vf->x[XDA] * vf->acc_n;
+	H[XDA] = -vf->acc_n * latency;
+	kf_update(vf, H, v - (vf->x[XV] - ax * latency), sigma * sigma, 4);
 }
 
 void vf_update_dynamic(t_vario_fusion *vf, float q)

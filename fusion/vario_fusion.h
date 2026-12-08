@@ -104,7 +104,7 @@ typedef struct {
 	double P[VF_NX][VF_NX];
 	bool kf_init;
 	bool airspeed_valid;
-	int reject_count[3];    // consecutive gated measurements (static, tek, dynamic)
+	int reject_count[5];    // consecutive gated measurements (static, tek, dynamic, gnss vz, gnss v)
 
 	// --- filtered IMU signals ---
 	float f_lp1[3], f_slow[3];  // specific force, low pass stage 1 and 2 (m/s^2)
@@ -126,6 +126,12 @@ typedef struct {
 	float te_lp1;           // output low pass, first stage
 	float te_vario_raw;     // m/s
 	float vz;               // m/s, not compensated
+	// vertical air mass motion (m/s, up) as the 3D wind triangle gives it:
+	// climb of the aircraft minus the vertical part of its air velocity
+	// (TAS along body X turned by the angle of attack, rotated with the
+	// attitude). Independent of the polar and of the TEK probe.
+	float w_air;            // after the output low pass
+	float w_air_raw, w_air_lp1;
 	float roll, pitch;      // rad
 
 	// --- sensor checks ---
@@ -156,6 +162,17 @@ void vf_predict(t_vario_fusion *vf, const float f_body[3], const float gyro_body
 void vf_update_static(t_vario_fusion *vf, float p_static);
 void vf_update_tek(t_vario_fusion *vf, float p_tek);
 void vf_update_dynamic(t_vario_fusion *vf, float q);
+
+// GNSS vertical velocity (m/s, up) of an own receiver, latency (s): its
+// age when it arrives, sigma (m/s). Corrects the climb state together
+// with the pressures.
+void vf_update_gnss_vz(t_vario_fusion *vf, float vz_up, float latency, float sigma);
+
+// airspeed from an own receiver (m/s): GNSS velocity minus the mean wind.
+// Unlike the pitot it does not follow horizontal gusts, so the energy
+// term of the TE vario stays free of gust energy (as the GNSS/INS vario of
+// Larus). latency (s), sigma (m/s).
+void vf_update_gnss_airspeed(t_vario_fusion *vf, float v, float latency, float sigma);
 
 /*
  * Supervision with the classic vario (Kalman filter on the TEK pressure,

@@ -36,6 +36,13 @@
  *   -m          magnetometer ground calibration from the start of the log
  *               (tools/sim/simulate.py swing), stored with -C
  *   -P lat,lon  position for the earth field model (ground calibration)
+ *   -F mask[,sig_v,sig_vz,sig_hdg]  with -G: our filters use the own
+ *               receiver at 10 Hz (as one source of sensord_fusion):
+ *               1 = ground velocity for heading and wind (instead of the
+ *               FLARM column), 2 = vertical velocity for the vario,
+ *               4 = heading of two antennas, 8 = airspeed from the GNSS
+ *               velocity minus the mean wind; sigmas in m/s, m/s, deg,
+ *               m/s, and the wind low pass in s
  */
 
 #include "../KalmanFilter1d.h"
@@ -160,6 +167,17 @@ static bool gnss_have;           // gnss_next holds the next row
 static double gnss_next_t;
 static t_gnss_fix gnss_next;
 static t_gnss_relpos gnss_next_rel;
+// -F: our filters use the own receiver
+static int feed_mask;
+static float feed_sig_v = 1.0f, feed_sig_vz = 0.15f, feed_sig_hdg = 1.0f;
+static float feed_sig_tas = 0.2f, feed_wind_tau = 20.0f;
+static double feed_wn, feed_we;
+// 16: complementary airspeed: pitot below, GNSS minus wind above 1/comp_tau
+static float feed_comp_tau = 5.0f;
+static double feed_lp_pitot, feed_lp_gnss;
+static bool feed_comp_init;
+static bool feed_wind;
+#define FEED_LATENCY 0.05f
 static t_gnss_fix larus_fix;
 static t_larus_guard lg;
 static t_vario_fusion *vfp;
@@ -268,6 +286,43 @@ static void larus_step(double t, const float f_body[3], const float w_body[3], c
 				}
 			}
 			larus_fix = gnss_next;
+			if (feed_mask && gnss_next.fix_ok) {
+				if (feed_mask & 1)
+					hw_update_gnss(&hw, gnss_next.vn, gnss_next.ve);
+				if (feed_mask & 2)
+					vf_update_gnss_vz(vfp, -gnss_next.vd, FEED_LATENCY, feed_sig_vz);
+				if ((feed_mask & 4) && gnss_next_rel.valid)
+					hw_update_heading(&hw, gnss_next_rel.heading * (float)(M_PI / 180.0),
+							  FEED_LATENCY, feed_sig_hdg * (float)(M_PI / 180.0));
+				if ((feed_mask & 8) && hw.wind_valid) {
+					double c = 0.1 / (feed_wind_tau + 0.1), dn, de;
+					if (!feed_wind) {
+						feed_wn = hw.wind_n;
+						feed_we = hw.wind_e;
+						feed_wind = true;
+					}
+					feed_wn += (hw.wind_n - feed_wn) * c;
+					feed_we += (hw.wind_e - feed_we) * c;
+					dn = gnss_next.vn - feed_wn;
+					de = gnss_next.ve - feed_we;
+					{
+						double vi = sqrt(dn * dn + de * de + (double)gnss_next.vd * gnss_next.vd);
+						if (feed_mask & 16) {
+							double vp = p_dyn > 30 ? sqrt(2.0 * p_dyn / vfp->rho) : vi;
+							double cc = 0.1 / (feed_comp_tau + 0.1);
+							if (!feed_comp_init) {
+								feed_lp_pitot = vp;
+								feed_lp_gnss = vi;
+								feed_comp_init = true;
+							}
+							feed_lp_pitot += (vp - feed_lp_pitot) * cc;
+							feed_lp_gnss += (vi - feed_lp_gnss) * cc;
+							vi = feed_lp_pitot + (vi - feed_lp_gnss);
+						}
+						vf_update_gnss_airspeed(vfp, (float)vi, FEED_LATENCY, feed_sig_tas);
+					}
+				}
+			}
 		}
 		gnss_have = gnss_read_row();
 	}
@@ -348,7 +403,7 @@ int main(int argc, char **argv)
 	for (i = 0; i < C_N; i++)
 		col_index[i] = i < C_IMUN ? i : (i < C_MX ? i + 2 : -1);   // old logs without header
 
-	while ((c = getopt(argc, argv, "k:nt:o:p:c:C:LG:M:Sg:u:mP:")) != -1) {
+	while ((c = getopt(argc, argv, "k:nt:o:p:c:C:LG:M:Sg:u:mP:F:")) != -1) {
 		switch (c) {
 		case 'k': vf.tek_factor = atof(optarg); break;
 		case 'n': vf.use_tek = false; break;
@@ -363,6 +418,14 @@ int main(int argc, char **argv)
 		case 'g': plug_t = atof(optarg); break;
 		case 'u': unplug_t = atof(optarg); break;
 		case 'm': mg_run = true; break;
+		case 'F':
+			sscanf(optarg, "%d,%f,%f,%f,%f,%f,%f", &feed_mask, &feed_sig_v, &feed_sig_vz, &feed_sig_hdg,
+			       &feed_sig_tas, &feed_wind_tau, &feed_comp_tau);
+			if (feed_mask & 1) {
+				hw.sig_gnss = feed_sig_v;
+				hw.gnss_latency = FEED_LATENCY;
+			}
+			break;
 		case 'P':
 			if (sscanf(optarg, "%lf,%lf", &pos_lat, &pos_lon) != 2) {
 				fprintf(stderr, "-P lat,lon\n");
@@ -443,7 +506,7 @@ int main(int argc, char **argv)
 	kf.var_x_accel_ = 0.3f;
 
 	printf("t,te_old,te_new,te_new_raw,vz_new,tas,roll_deg,pitch_deg,bz,bx,acc_path,alpha_deg,acc_up,da_deg,acc_n,"
-	       "heading_deg,heading_valid,wind_n,wind_e,wind_valid,mag_state,mag_err_deg,fus_ok,te_sent,flight_state,released");
+	       "heading_deg,heading_valid,wind_n,wind_e,wind_valid,mag_state,mag_err_deg,fus_ok,te_sent,flight_state,released,w_air");
 	if (gnss_fp)
 		printf(",l_run,l_ok,l_roll_deg,l_pitch_deg,l_heading_deg,l_vario,l_vario_avg,l_wind_n,l_wind_e,"
 		       "l_wind_avg_n,l_wind_avg_e,l_circling,l_mag_dist,l_mag_src,l_hdg_ok");
@@ -598,7 +661,9 @@ int main(int argc, char **argv)
 				hw_update_mag(&hw, mb);
 				memcpy(mag_last, mb, sizeof(mag_last));
 			}
-			if (col(field, n, C_GVN, &gvn) && col(field, n, C_GVE, &gve))
+			// with -F 1 the own receiver replaces the FLARM velocity
+			if (col(field, n, C_GVN, &gvn) && col(field, n, C_GVE, &gve) &&
+			    !((feed_mask & 1) && mode_on))
 				hw_update_gnss(&hw, gvn, gve);
 		}
 
@@ -611,6 +676,7 @@ int main(int argc, char **argv)
 		       hw.heading * 180 / M_PI, hw.heading_valid, hw.wind_n, hw.wind_e, hw.wind_valid,
 		       hw.mag_state, hw.mag_err * 180 / M_PI,
 		       vf.kf_init, vf.released ? vf.te_vario : vario_old, vf.flight_state, vf.released);
+		printf(",%.4f", vf.w_air);
 		if (gnss_fp)
 			printf(",%d,%d,%.2f,%.2f,%.2f,%.4f,%.4f,%.3f,%.3f,%.3f,%.3f,%d,%.3f,%d,%d",
 			       lg.running, lg_in_use(&lg), larus_out.roll * 180 / M_PI, larus_out.pitch * 180 / M_PI,

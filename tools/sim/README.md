@@ -443,3 +443,58 @@ until real flights are evaluated.
 
 Regression (unchanged, bit for bit): mixed air1s 0.708 / 0.594 (`-L`);
 xc1 heading 1.04 deg wind 0.51 m/s; xc2 1.41 deg 0.64 m/s.
+
+## Best algorithm per quantity with an own receiver (2026-12-08, experiment)
+
+Question: with Single- or Dual-GNSS, are our filters with the receiver
+better than the Larus navigator? `fusion_replay -G … -F mask[,…]` lets our
+filters use the receiver (not yet in sensord_fusion): 1 = 10 Hz ground
+velocity for heading and wind, 2 = GNSS climb for the vario
+(`vf_update_gnss_vz`), 4 = heading of two antennas (`hw_update_heading`),
+8 = airspeed from GNSS velocity minus the mean wind
+(`vf_update_gnss_airspeed`), 16 = only above 1/tau, pitot below.
+New column `w_air`: vertical air mass motion from the 3D wind triangle.
+Evaluation over the whole airborne time after 60 s (winch: after 53 s).
+
+Heading and wind (Dual-GNSS, `-F 7`):
+
+| scenario | ours FLARM-GNSS | ours + two antennas | Larus |
+|---|---|---|---|
+| winch 1–2 | 1.6–1.9 deg, 0.64–0.89 m/s | 0.09–0.10 deg, 0.26–0.31 m/s | 1.7–3.4 deg, 0.65–0.67 m/s |
+| xc 1–2 | 1.2–2.3 deg, 0.49–1.03 m/s | 0.10–0.11 deg, 0.43–0.45 m/s | 1.7–2.4 deg, 0.55 m/s |
+| mixed 1–2 | 2.1–2.2 deg, 0.95–1.04 m/s | 0.13–0.14 deg, 0.47–0.49 m/s | 2.4–2.8 deg, 0.64–0.65 m/s |
+| turbulence 1–2 | 11–12 deg, 6.0–6.4 m/s | 0.11–0.14 deg, 0.90–0.96 m/s | 0.13–0.14 deg, 0.64–0.69 m/s |
+
+With the D-GNSS heading our filter gives the best heading everywhere and
+the best wind except in strong turbulence. The 10 Hz velocity alone
+(Single-GNSS, `-F 1`) brings no consistent gain over 1 Hz. In
+`turbulence` (no turns, no magnetometer calibration) our heading without
+two antennas is lost (11–12 deg).
+
+Vario (air1s, m/s):
+
+| | turbulence 1–2 | xc 1–2 | mixed 1–2 | winch 1–4 |
+|---|---|---|---|---|
+| ours | 0.72–0.74 | 0.41–0.42 | 0.40–0.44 | 0.23–0.29 |
+| + GNSS climb (`-F 2`) | unchanged | unchanged | unchanged | unchanged |
+| + GNSS airspeed, complementary 5 s (`-F 31,1,0.15,1,0.1,20,5 -p sig_v_min=3`, xc1/mixed1/winch1) | 0.50 | 0.45 | 0.45 | 0.25 |
+| Larus | 0.33 | 0.35–0.38 | 0.62–0.64 | 0.29–0.39 |
+| mean of ours and Larus | 0.45 | 0.32 | 0.42–0.43 | 0.21–0.29 |
+
+- The GNSS climb does not help: the pressure and IMU climb is already as
+  good. The vario error is in the energy term.
+- Larus wins in turbulence because its energy term uses the inertial
+  velocity minus the mean wind; the pitot follows horizontal gusts. Our
+  filter with the GNSS airspeed gets half way; above about 5 s the pitot is
+  better, because a wind error of 0.45 m/s swings the inertial airspeed
+  while circling.
+- The errors of both varios are only weakly correlated (0.2–0.4): their
+  mean is better than the better one in xc and winch.
+
+Vertical air mass motion from the 3D wind triangle (`w_air`, 1 s): 1.1–2.9
+m/s RMS in calm scenarios (winch: mean -1.18, std 0.84), against 0.25–0.44
+for TE vario plus the true polar sink (what XCSoar shows as netto). The
+triangle needs the flight path angle (pitch minus angle of attack) to
+about 0.2 deg (1 deg = 0.5 m/s at 100 km/h); ours is off by about 2.4 deg
+(angle of attack offset only weakly observable, pitch reference). Without
+a much better absolute angle of attack it is no alternative.

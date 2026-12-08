@@ -410,6 +410,25 @@ int hw_update_gnss(t_heading_wind *hw, float vn, float ve)
 	return 1;
 }
 
+int hw_update_heading(t_heading_wind *hw, float heading, float latency, float sigma)
+{
+	double H[1][HW_NX], y, R = (double)sigma * sigma;
+	int i;
+
+	if (!hw->init || hw->hist_n == 0)
+		return 0;
+	i = hist_find(hw, hw->t - latency);
+	if (i < 0)
+		return 0;
+	memset(H, 0, sizeof(H));
+	H[0][HW_PSI] = 1;
+	y = wrap_pi(heading - (hw->x[HW_PSI] - (hw->psi_int - hw->hist[i].psi_int)));
+	if (kf_update(hw, 1, H, &y, &R, MAG_HEADING_GATE, NULL) < 0)
+		return 0;
+	update_outputs(hw);
+	return 1;
+}
+
 /* R^T(psi, pitch, roll) * v_ned, the body components of a NED vector */
 static void ned_to_body(double psi, double pitch, double roll, const double v[3], double out[3])
 {

@@ -149,6 +149,10 @@ int hw_update_gnss(t_heading_wind *hw, float vn, float ve);
 // NULL; with it the magnetometer gives the heading from the start.
 void hw_set_mag_prior(t_heading_wind *hw, const float bias[3], bool vertical, const float earth_ned[3]);
 
+// heading of two GNSS antennas on the longitudinal axis (rad, true
+// north), latency (s), sigma (rad). Returns 1 if used.
+int hw_update_heading(t_heading_wind *hw, float heading, float latency, float sigma);
+
 // magnetometer in the body frame (uT). Returns 1 if used.
 int hw_update_mag(t_heading_wind *hw, const float m_body[3]);
 
