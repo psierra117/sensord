@@ -816,8 +816,9 @@ Einzelheiten zu Algorithmen und Ergebnissen stehen in `tools/sim/README.md`.
   zunächst **Vario Classic** machen, dann Logs auswerten.
 - **Stufe 1 ist nicht überall besser:** Im Simulator war das Larus-Vario
   (Dual-GNSS) im Streckenflug und in Turbulenz besser als Stufe 2, im
-  Windenstart-Szenario und in einem gemischten Flug aber schlechter (air1s
-  0,35 gegen 0,25 und 0,64 gegen 0,40 m/s). Das muss der Flugtest klären;
+  Freiflug nach dem Windenstart (ab 5 s nach dem Ausklinken, Steigflug an
+  der Winde nicht gewertet) und in einem gemischten Flug aber schlechter
+  (air1s 0,29–0,39 gegen 0,23–0,29 und 0,64 gegen 0,40 m/s). Das muss der Flugtest klären;
   bis dahin ist die Reihenfolge der Stufen eine Annahme.
 - **Single-GNSS mit Larus:** Wegen der Kursprüfung (5.4) wird Larus im
   Simulator nur 12–100 % der Flugzeit genutzt; Kurs und Wind sind dann mit

@@ -434,8 +434,11 @@ Single-GNSS after the check (several scenarios and seeds):
 use, ours elsewhere).
 
 **Stage order not confirmed everywhere.** Dual-GNSS, vario air1s Larus /
-ours: xc 0.354 / 0.423, turbulence 0.336 / 0.719, but winch 0.354 / 0.254
-and mixed seed 2 0.638 / 0.399. Stage 1 before stage 2 is an assumption
+ours: xc 0.354 / 0.423, turbulence 0.336 / 0.719, but mixed seed 2
+0.638 / 0.399 and the free flight after the winch launch (from 5 s after
+the release at 48 s, `evaluate_larus.py --skip 53`; the vario on the
+winch does not matter), seeds 1–4: 0.357 / 0.254, 0.392 / 0.289,
+0.291 / 0.255, 0.331 / 0.228. Stage 1 before stage 2 is an assumption
 until real flights are evaluated.
 
 Regression (unchanged, bit for bit): mixed air1s 0.708 / 0.594 (`-L`);
