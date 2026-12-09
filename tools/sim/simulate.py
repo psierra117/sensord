@@ -305,7 +305,10 @@ def mount_matrix(spec):
 def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_noise=SIG_ACC, cla=CL_ALPHA,
         vib_freq=0.0, vib_acc=0.0, vib_rot=0.0, flex=0.0,
         mag_disturb=None, gnss_dt=GNSS_DT, gnss_latency=GNSS_LATENCY, no_mag=False, acc_bias_sig=0.15, device=None,
-        gnss10=False, dgnss=False, dgnss_offset=None):
+        gnss10=False, dgnss=False, dgnss_offset=None, soft_iron=1.0):
+    # soft iron scaled: deviation of MAG_SOFT from the identity times soft_iron
+    soft = [[(1.0 if i == j else 0.0) + soft_iron * (MAG_SOFT[i][j] - (1.0 if i == j else 0.0))
+             for j in range(3)] for i in range(3)]
     rng = random.Random(seed)
     duration, air_cfg, pilot = scenario(name)
     air = Air(rng, **air_cfg)
@@ -566,7 +569,7 @@ def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_no
         if t >= next_mag and not no_mag:
             next_mag += MAG_DT
             mb = matT_vec(cols, m_ned)
-            mb = [sum(MAG_SOFT[i][j] * mb[j] for j in range(3)) + MAG_HARD[i] for i in range(3)]
+            mb = [sum(soft[i][j] * mb[j] for j in range(3)) + MAG_HARD[i] for i in range(3)]
             if mag_disturb is not None and t >= mag_disturb[0] and t < mag_disturb[1]:
                 mb = [mb[0] + 15.0, mb[1] + 20.0, mb[2] - 5.0]
             # the magnetometer sits on the same chip: tilted with the board
@@ -643,10 +646,12 @@ def main():
     ap.add_argument("--dgnss", action="store_true", help="with --gnss10: heading from two antennas")
     ap.add_argument("--dgnss-offset", type=float, nargs=2, metavar=("T0", "DEG"),
                     help="fault: heading of two antennas off by DEG from T0 (s) on")
+    ap.add_argument("--soft-iron", type=float, default=1.0,
+                    help="soft iron of the cockpit: deviation of MAG_SOFT from the identity times this")
     a = ap.parse_args()
     run(a.scenario, a.prefix, a.seed, a.tilt, math.radians(a.aoa0), a.tek_factor, a.acc_noise, a.cla,
         a.vib_freq, a.vib_acc, a.vib_rot, a.flex, a.mag_disturb, a.gnss_dt, a.gnss_latency, a.no_mag, a.acc_bias, a.device,
-        a.gnss10 or a.dgnss, a.dgnss, a.dgnss_offset)
+        a.gnss10 or a.dgnss, a.dgnss, a.dgnss_offset, a.soft_iron)
 
 
 if __name__ == "__main__":

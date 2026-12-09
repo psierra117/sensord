@@ -44,7 +44,8 @@
 #define WIND_GNSS_MAX_AGE 30.0  // s without GNSS (FLARM lost): wind not valid
 #define MAG_BIAS_KNOWN 3.0    // uT per horizontal axis
 #define MAG_PRIOR_SIG 1.5     // uT, cockpit field from the ground calibration
-#define MAG_PRIOR_DM (4.0 * DEG)  // heading offset with the ground calibration (mounting)
+#define MAG_PRIOR_DM (4.0 * DEG)
+#define MAG3D_SIG 1.0         // uT, cockpit field left after a 3D calibration  // heading offset with the ground calibration (mounting)
 
 // low pass time constants for the magnetometer health
 #define MAG_ERR_TAU 5.0f
@@ -72,6 +73,7 @@ void hw_init(t_heading_wind *hw)
 	hw->sig_mag_bias = 0.02f;
 	hw->sig_mag_heading = 3.0f * DEG;
 	hw->sig_dm = 0.0005f;
+	hw->sig_earth_dir = 2.0f * DEG;
 	hw->dm_turn = 0.2f;
 	hw->mag_off_deg = 15.0f;
 	hw->mag_on_deg = 5.0f;
@@ -462,7 +464,7 @@ int hw_update_heading(t_heading_wind *hw, float heading, float latency, float si
 }
 
 /* R^T(psi, pitch, roll) * v_ned, the body components of a NED vector */
-static void ned_to_body(double psi, double pitch, double roll, const double v[3], double out[3])
+void hw_ned_to_body(double psi, double pitch, double roll, const double v[3], double out[3])
 {
 	double u0 = cos(psi) * v[0] + sin(psi) * v[1];
 	double u1 = -sin(psi) * v[0] + cos(psi) * v[1];
@@ -563,14 +565,14 @@ static void mag_learn(t_heading_wind *hw, const float m_body[3])
 	mned[0] = hw->x[HW_MN];
 	mned[1] = hw->x[HW_ME];
 	mned[2] = hw->x[HW_MD];
-	ned_to_body(psi, hw->pitch, hw->roll, mned, pred);
+	hw_ned_to_body(psi, hw->pitch, hw->roll, mned, pred);
 
 	memset(H, 0, sizeof(H));
 	for (k = 0; k < 3; k++) {
 		double u[3] = { 0, 0, 0 }, col[3];
 		u[k] = 1;
 		// ned_to_body is linear in the NED vector: columns of R^T
-		ned_to_body(psi, hw->pitch, hw->roll, u, col);
+		hw_ned_to_body(psi, hw->pitch, hw->roll, u, col);
 		for (i = 0; i < 3; i++)
 			H[i][HW_MN + k] = col[i];
 	}
@@ -593,6 +595,71 @@ static void mag_learn(t_heading_wind *hw, const float m_body[3])
 	}
 	if (kf_update(hw, 3, H, y, R, MAG_GATE, learn_only) < 0)
 		hw->mag_rejected++;
+}
+
+/*
+ * Direction of the learned earth field against the earth field model:
+ * declination and inclination as two measurements of the field states
+ * (with the cockpit field through their correlation). The model error is
+ * constant, so it is applied only every EARTH_MODEL_EVERY seconds against
+ * the random walk of the field states.
+ */
+#define EARTH_MODEL_EVERY 10.0f
+static void mag_earth_model(t_heading_wind *hw)
+{
+	static const bool learn_only[HW_NX] = { false, false, false, false, true, true, true, true, true, true, false, false };
+	double H[2][HW_NX], y[2], R[2];
+	double mn = hw->x[HW_MN], me = hw->x[HW_ME], md = hw->x[HW_MD];
+	double h2 = mn * mn + me * me, h = sqrt(h2), r2 = h2 + md * md;
+
+	if (h < 1.0)
+		return;
+	memset(H, 0, sizeof(H));
+	y[0] = wrap_pi(hw->earth_decl - atan2(me, mn));
+	H[0][HW_MN] = -me / h2;
+	H[0][HW_ME] = mn / h2;
+	y[1] = wrap_pi(hw->earth_incl - atan2(md, h));
+	H[1][HW_MN] = -md * mn / (h * r2);
+	H[1][HW_ME] = -md * me / (h * r2);
+	H[1][HW_MD] = h / r2;
+	R[0] = R[1] = hw->sig_earth_dir * hw->sig_earth_dir;
+	if (kf_update(hw, 2, H, y, R, MAG_GATE, learn_only) < 0)
+		hw->mag_rejected++;
+}
+
+void hw_set_earth_model(t_heading_wind *hw, float decl, float incl)
+{
+	hw->earth_have = true;
+	hw->earth_decl = decl;
+	hw->earth_incl = incl;
+}
+
+void hw_set_mag_prior_offset(t_heading_wind *hw, float dm)
+{
+	hw->mag_prior_dm_set = true;
+	hw->mag_prior_dm = dm;
+}
+
+void hw_mag_frame_changed(t_heading_wind *hw, const double earth_ned[3])
+{
+	int i, k;
+
+	if (!hw->mag_init)
+		return;
+	// the calibrated field is the earth field the calibration was fitted
+	// to: no cockpit field and no heading offset left
+	for (k = HW_MN; k <= HW_DM; k++)
+		for (i = 0; i < HW_NX; i++)
+			if (i != k)
+				hw->P[k][i] = hw->P[i][k] = 0;
+	for (k = 0; k < 3; k++) {
+		hw->x[HW_MN + k] = earth_ned[k];
+		hw->x[HW_BX + k] = 0;
+		hw->P[HW_MN + k][HW_MN + k] = 2.0 * 2.0;
+		hw->P[HW_BX + k][HW_BX + k] = MAG3D_SIG * MAG3D_SIG;
+	}
+	hw->x[HW_DM] = 0;
+	hw->P[HW_DM][HW_DM] = MAG_PRIOR_DM * MAG_PRIOR_DM;
 }
 
 int hw_update_mag(t_heading_wind *hw, const float m_body[3])
@@ -642,7 +709,7 @@ int hw_update_mag(t_heading_wind *hw, const float m_body[3])
 				hw->x[HW_MN + k] = hw->mag_prior_ned[k];
 				hw->P[HW_MN + k][HW_MN + k] = 2.0 * 2.0;
 			}
-			hw->x[HW_DM] = 0;
+			hw->x[HW_DM] = hw->mag_prior_dm_set ? hw->mag_prior_dm : 0;
 			hw->P[HW_DM][HW_DM] = MAG_PRIOR_DM * MAG_PRIOR_DM;
 			hw->mag_init = true;
 			set_mag_state(hw, HW_MAG_ON, "ground calibration");
@@ -671,6 +738,12 @@ int hw_update_mag(t_heading_wind *hw, const float m_body[3])
 	// straight flight the magnetometer is the heading reference itself
 	if (hw->P[HW_PSI][HW_PSI] < PSI_KNOWN * PSI_KNOWN && fabs(hw->rate) > TURN_RATE_MIN)
 		mag_learn(hw, m_body);
+	// direction of the earth field from the model
+	hw->earth_timer += dt;
+	if (hw->earth_have && hw->earth_timer >= EARTH_MODEL_EVERY) {
+		hw->earth_timer = 0;
+		mag_earth_model(hw);
+	}
 
 	// 2. heading from the corrected field, through the offset state
 	psi_m = mag_heading(hw, m_body, &ratio);

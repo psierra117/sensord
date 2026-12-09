@@ -108,6 +108,16 @@ typedef struct {
 	int mag_rotation;
 	float mag_bias[3];      // uT, body frame
 	float mag_field;        // uT, earth field (mag_vertical) or horizontal field
+	// magnetometer model learned in flight (heading filter, mag3d.h), for
+	// one panel rotation; only in the file. Start value of the next flight,
+	// before the ground calibration; a new ground calibration replaces it.
+	bool magfl_loaded;
+	int magfl_rotation;
+	float magfl_bias[3];    // uT, cockpit field left after the 3D calibration
+	float magfl_field;      // uT, earth field
+	float magfl_dm;         // rad, heading offset
+	bool magfl_3d;          // 3D calibration (raw -> calibrated field)
+	float magfl_p[12];
 
 	// --- sensorboard (EEPROM) ---
 	bool board_present;     // EEPROM block can be used (read and written)
@@ -172,6 +182,10 @@ void imu_cal_forget(t_imu_cal *cal);
 // magnetometer ground calibration for the panel rotation in use
 void imu_cal_set_mag(t_imu_cal *cal, const float bias[3], bool vertical, float field);
 bool imu_cal_mag(const t_imu_cal *cal, float bias[3], bool *vertical, float *field);
+// magnetometer model learned in flight for the panel rotation in use; p3d
+// NULL: no 3D calibration
+void imu_cal_set_mag_flight(t_imu_cal *cal, const float bias[3], float field, float dm, const float p3d[12]);
+bool imu_cal_mag_flight(const t_imu_cal *cal, float bias[3], float *field, float *dm, float p3d[12], bool *have3d);
 
 // apply the results of this session now (on the ground): acc / mount.
 // Returns true if something changed (the fusion must align again); sets

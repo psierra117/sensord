@@ -147,6 +147,32 @@ int imu_cal_load(t_imu_cal *cal, const char *path, int rotation)
 				cal->mag_field = v[4];
 				found++;
 			}
+		} else if (sscanf(line, "magflight %d %f %f %f %f %f", &r, &v[0], &v[1], &v[2], &v[3], &v[4]) == 6) {
+			if (fabsf(v[0]) < 200.0f && fabsf(v[1]) < 200.0f && fabsf(v[2]) < 200.0f && v[3] > 5.0f &&
+			    v[3] < 100.0f && fabsf(v[4]) < 30.0f) {
+				cal->magfl_loaded = true;
+				cal->magfl_rotation = r;
+				for (k = 0; k < 3; k++)
+					cal->magfl_bias[k] = v[k];
+				cal->magfl_field = v[3];
+				cal->magfl_dm = (float)(v[4] * DEG);
+				found++;
+			}
+		} else if (strncmp(line, "mag3d ", 6) == 0) {
+			float p[12];
+			if (sscanf(line + 6, "%d %f %f %f %f %f %f %f %f %f %f %f %f", &r, &p[0], &p[1], &p[2], &p[3],
+				   &p[4], &p[5], &p[6], &p[7], &p[8], &p[9], &p[10], &p[11]) == 13) {
+				bool ok = true;
+				for (k = 0; k < 12; k++)
+					ok &= isfinite(p[k]) && fabsf(p[k]) < 200.0f;
+				if (ok) {
+					cal->magfl_3d = true;
+					memcpy(cal->magfl_p, p, sizeof(p));
+					// belongs to the magflight line of the same rotation
+					if (cal->magfl_loaded && cal->magfl_rotation != r)
+						cal->magfl_3d = false;
+				}
+			}
 		} else if (sscanf(line, "gref %d %f", &r, &v[0]) == 2) {
 			if (fabsf(v[0] - (float)G) < 0.25f * (float)G) {
 				cal->gref_loaded = true;
@@ -230,6 +256,7 @@ void imu_cal_forget(t_imu_cal *cal)
 	cal->acc_valid = cal->gnd_loaded = cal->ofs_loaded = false;
 	cal->gref_loaded = cal->gref_valid = false;
 	cal->mag_loaded = false;
+	cal->magfl_loaded = cal->magfl_3d = false;
 	for (k = 0; k < 3; k++) {
 		cal->acc_off[k] = 0;
 		cal->acc_gain[k] = 1.0f;
@@ -280,6 +307,21 @@ int imu_cal_save(t_imu_cal *cal, const char *path)
 			"# vertical part known (1/0), earth field (uT; horizontal only if 0)\n");
 		fprintf(fp, "magground %d %.2f %.2f %.2f %d %.2f\n", cal->mag_rotation, cal->mag_bias[0],
 			cal->mag_bias[1], cal->mag_bias[2], cal->mag_vertical ? 1 : 0, cal->mag_field);
+	}
+	if (cal->magfl_loaded) {
+		fprintf(fp, "# magnetometer learned in flight: panel rotation, cockpit field (uT, body frame,\n"
+			"# after mag3d), earth field (uT), heading offset (deg)\n");
+		fprintf(fp, "magflight %d %.2f %.2f %.2f %.2f %.2f\n", cal->magfl_rotation, cal->magfl_bias[0],
+			cal->magfl_bias[1], cal->magfl_bias[2], cal->magfl_field, cal->magfl_dm / DEG);
+		if (cal->magfl_3d) {
+			int k;
+			fprintf(fp, "# 3D calibration learned in flight: panel rotation, per axis offset (uT)\n"
+				"# and coefficients of x, y, z\n");
+			fprintf(fp, "mag3d %d", cal->magfl_rotation);
+			for (k = 0; k < 12; k++)
+				fprintf(fp, " %.5f", cal->magfl_p[k]);
+			fprintf(fp, "\n");
+		}
 	}
 	// the offset belongs to the ground measurement it was learned on
 	if (!gnd_new && (cal->new_ofs || cal->ofs_loaded)) {
@@ -859,6 +901,9 @@ int imu_cal_write_status(const t_imu_cal *cal, const char *path, const char *con
 		fprintf(fp, "Magnetometer: ground calibration for another panel rotation, not used\n");
 	else
 		fprintf(fp, "Magnetometer: no ground calibration (learned in flight)\n");
+	if (cal->magfl_loaded && cal->magfl_rotation == cal->rotation)
+		fprintf(fp, "  learned in an earlier flight: used at start%s\n",
+			cal->magfl_3d ? ", with 3D calibration" : "");
 	if (cal->mount_valid && cal->mount_ground)
 		fprintf(fp, "  roll offset from flight: %+.1f deg (at most 2), pitch as measured\n",
 			cal->mount_ofs / DEG);
@@ -899,7 +944,43 @@ void imu_cal_set_mag(t_imu_cal *cal, const float bias[3], bool vertical, float f
 		cal->mag_bias[k] = bias[k];
 	cal->mag_vertical = vertical;
 	cal->mag_field = field;
+	// a new ground calibration replaces what was learned in flight
+	cal->magfl_loaded = cal->magfl_3d = false;
 	cal->dirty = true;
+}
+
+void imu_cal_set_mag_flight(t_imu_cal *cal, const float bias[3], float field, float dm, const float p3d[12])
+{
+	int k;
+
+	if (cal->rotation < 0)
+		return;
+	cal->magfl_loaded = true;
+	cal->magfl_rotation = cal->rotation;
+	for (k = 0; k < 3; k++)
+		cal->magfl_bias[k] = bias[k];
+	cal->magfl_field = field;
+	cal->magfl_dm = dm;
+	cal->magfl_3d = p3d != NULL;
+	if (p3d)
+		memcpy(cal->magfl_p, p3d, sizeof(cal->magfl_p));
+	cal->dirty = true;
+}
+
+bool imu_cal_mag_flight(const t_imu_cal *cal, float bias[3], float *field, float *dm, float p3d[12], bool *have3d)
+{
+	int k;
+
+	if (!cal->magfl_loaded || cal->rotation < 0 || cal->magfl_rotation != cal->rotation)
+		return false;
+	for (k = 0; k < 3; k++)
+		bias[k] = cal->magfl_bias[k];
+	*field = cal->magfl_field;
+	*dm = cal->magfl_dm;
+	*have3d = cal->magfl_3d;
+	if (cal->magfl_3d)
+		memcpy(p3d, cal->magfl_p, sizeof(cal->magfl_p));
+	return true;
 }
 
 bool imu_cal_mag(const t_imu_cal *cal, float bias[3], bool *vertical, float *field)

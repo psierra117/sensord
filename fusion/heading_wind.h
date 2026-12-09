@@ -110,6 +110,15 @@ typedef struct {
 	float mag_prior_bias[3];
 	bool mag_prior_earth;    // earth field (model at the position) known
 	float mag_prior_ned[3];  // uT
+	bool mag_prior_dm_set;   // heading offset known (learned in an earlier flight)
+	float mag_prior_dm;      // rad
+
+	// earth field model at the position (hw_set_earth_model): the
+	// direction of the learned earth field is held to it
+	bool earth_have;
+	float earth_decl, earth_incl;  // rad
+	float sig_earth_dir;     // rad, accuracy of the model (and local anomaly)
+	float earth_timer;       // s since the last model measurement
 
 	// magnetometer health
 	int mag_state;
@@ -160,6 +169,24 @@ int hw_update_gnss(t_heading_wind *hw, float vn, float ve);
 // position (uT, from the earth field model and the measured strength) or
 // NULL; with it the magnetometer gives the heading from the start.
 void hw_set_mag_prior(t_heading_wind *hw, const float bias[3], bool vertical, const float earth_ned[3]);
+
+// learned in an earlier flight: heading offset of the magnetometer (rad),
+// after hw_set_mag_prior
+void hw_set_mag_prior_offset(t_heading_wind *hw, float dm);
+
+// earth field model at the position (Larus, from the World Magnetic
+// Model): declination and inclination (rad). The direction of the learned
+// earth field is held to it (separates the vertical earth field from the
+// vertical cockpit field, which circling alone hardly does).
+void hw_set_earth_model(t_heading_wind *hw, float decl, float incl);
+
+// the magnetometer input changed its frame (new 3D calibration, mag3d.h):
+// the input is now the earth field earth_ned (uT) itself; cockpit field
+// and heading offset are learned again from zero
+void hw_mag_frame_changed(t_heading_wind *hw, const double earth_ned[3]);
+
+// R^T(psi, pitch, roll) * v_ned: the body components of a NED vector
+void hw_ned_to_body(double psi, double pitch, double roll, const double v[3], double out[3]);
 
 // heading of two GNSS antennas on the longitudinal axis (rad, true
 // north), latency (s), sigma (rad). Returns 1 if used; not used while it

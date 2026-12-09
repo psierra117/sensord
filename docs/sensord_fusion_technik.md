@@ -518,9 +518,49 @@ Steuerkurs; damit ist der Wind auch dort bestimmt.
    Übereinstimmung; nach 120 s *aus* werden Störfeld und Versatz neu
    gelernt. Im Zustand *lernen* korrigiert die Steuerkursmessung nur δ_m.
 
+4. **Erdfeldmodell:** Ist die GNSS-Position bekannt, wird die Richtung des
+   Erdfeldzustands alle 10 s gegen Deklination und Inklination des
+   Erdfeldmodells (Abschnitt 9.5) gemessen, je 2° Rauschen, als zwei Winkel
+   von **m**_NED. Über die Korrelation trennt das die senkrechte Komponente
+   von Erdfeld und Störfeld, die im Kreisflug allein kaum beobachtbar ist.
+   Die Messung wird nicht bei jeder Probe angewandt, weil der Modellfehler
+   konstant ist; der Random Walk der Feldzustände (0,005 µT/√s) hält sie
+   weich.
+5. **3D-Kalibrierung** (`fusion/mag3d.c`): Eine zweite Instanz des
+   Larus-Kalibrators `compass_calibrator_3D` (unverändert) passt je Achse
+   m_kal,i = c_i0 + c_i1 m_x + c_i2 m_y + c_i3 m_z an (Versatz, Verstärkung,
+   Kreuzkopplung: hard und soft iron). Proben nur im Kreisflug über 8 °/s
+   mit Steuerkursunsicherheit unter 3°, je eine pro Sektor von 18° und
+   Drehrichtung (2 × 20 Sektoren, Kreise in beide Richtungen); behalten wird
+   je Sektor die Probe mit der kleinsten Steuerkursunsicherheit. Soll ist
+   das Erdfeld aus dem Modell (Richtung) mit der gelernten Feldstärke, mit
+   dem Filtersteuerkurs in Körperachsen gedreht. Berechnet wird nach dem
+   Kreis; verwendet nur, wenn plausibel (Verstärkungen 0,6–1,6,
+   Kreuzkopplung unter 0,3, Versatz unter 150 µT). Danach ist das
+   kalibrierte Feld die Eingabe des Filters: Erdfeldzustand = Soll,
+   Störfeld 0 mit 1 µT, δ_m = 0 mit 4°. Folgeberechnungen mittelt der
+   Kalibrator mit dem alten Satz (Gewicht 0,75 alt). Schalter `mag_3d`.
+
 **Start aus der Bodenkalibrierung** (Abschnitt 9.4): Störfeld mit 1,5 µT
 Unsicherheit, Erdfeld aus dem Modell an der GNSS-Position mit 2 µT, δ_m = 0
 mit 4°; das Magnetometer ist sofort *an*.
+
+**Start aus einem früheren Flug:** Störfeld, Erdfeldstärke, δ_m und die
+3D-Kalibrierung aus `<config>.cal` (`magflight`, `mag3d`), sonst wie bei der
+Bodenkalibrierung. Gespeichert alle 5 min, solange das Magnetometer *an* ist
+und das Störfeld besser als 1,5 µT (waagerecht) bzw. 3 µT (senkrecht)
+bestimmt ist, und sofort nach einer neuen 3D-Kalibrierung. Eine neue
+Bodenkalibrierung ersetzt es.
+
+**Simulator** (`tools/sim/README.md`): Die 3D-Kalibrierung findet die
+eingestellte Verzerrung (3 %: Verstärkungen 0,97/1,03/1,00). Bei 3 % ändert
+sie Steuerkurs und Wind nicht messbar; selbst die exakte Kalibrierung
+verbessert den Steuerkurs nur um etwa 2 %. Dort begrenzen Lagefehler den
+Magnetometer-Steuerkurs (bei 66° Inklination dreht 1° Nickfehler ihn um bis
+zu 2,2°). Bei 12 % Verzerrung schlägt die Bodenkalibrierung fehl
+(Feld zu ungleichmäßig); die 3D-Kalibrierung verbessert dann den Steuerkurs
+im Mittel um 10 % (Single-GNSS) bzw. 6 % (FLARM-GNSS), in Flügen mit Kreisen
+in beide Richtungen bis 30 %.
 
 ### 8.5 Aktualisierung
 
@@ -658,7 +698,7 @@ NOAA abgeleitet; außerhalb der Gebiete liefert das Modell keinen Wert.
 
 | Ort | Inhalt | geschrieben |
 |---|---|---|
-| `<config>.cal` (Textdatei, Datenpartition) | Beschleunigungssensor, Bodenmessung, Roll-Versatz, Magnetometer-Bodenkalibrierung, 1-g-Referenz, Board-Kennung | nach jeder Änderung, über temporäre Datei und `rename` |
+| `<config>.cal` (Textdatei, Datenpartition) | Beschleunigungssensor, Bodenmessung, Roll-Versatz, Magnetometer-Bodenkalibrierung, im Flug gelerntes Magnetometer-Modell und 3D-Kalibrierung (`magflight`, `mag3d`), 1-g-Referenz, Board-Kennung | nach jeder Änderung, über temporäre Datei und `rename`; das Magnetometer-Modell alle 5 min und nach jeder neuen 3D-Kalibrierung |
 | EEPROM des Sensorboards, ab 0x80, 64 Byte | Beschleunigungssensor, Bodenmessung, Board-Kennung, Schreibzähler, CRC-16/CCITT | nur nach Abschluss der sechs Lagen oder einer Bodenmessung |
 | `<config>.larus` | 3D-Kalibrierung des Larus-Navigators | nach jeder neuen Berechnung |
 
@@ -758,8 +798,9 @@ und Vario gemeinsam.
 ### 11.4 Magnetometer-Startwert
 
 Ohne gespeicherte 3D-Kalibrierung startet der Navigator mit der
-Bodenkalibrierung (Abschnitt 9.4) oder, sobald dieses *an* ist, mit dem
-Magnetometer-Modell des EKF. Grund: Im Simulator war die erste
+3D-Kalibrierung des EKF (Abschnitt 8.4, umgerechnet auf die Larus-Einheiten),
+sonst mit der Bodenkalibrierung (Abschnitt 9.4) oder, sobald dieses *an*
+ist, mit dem Magnetometer-Modell des EKF. Grund: Im Simulator war die erste
 3D-Kalibrierung nach einem einzigen gleichmäßigen Kreis fast singulär
 (Steuerkursfehler 120°).
 
@@ -891,6 +932,8 @@ Versuchsprotokolle: `tools/sim/README.md`.
 | Windschätzung aus GNSS-Geschwindigkeit, Fahrt und Steuerkurs (Winddreieck) | `heading_wind.c` | Standardverfahren | [Langelaan], [Groves] |
 | Steuerkursversatz und Fahrtfaktor aus dem Winddreieck im Kreisflug (Ausgleichsrechnung) | `fusion/heading_check.c` | Standardverfahren, angepasst: Steuerkursversatz als Prüfgröße | [Lenschow], [Cho]; Ausgleich mit Vergessensfaktor: [Ljung] |
 | Magnetometer-Steuerkurs mit Neigungsausgleich, Störfeld (hard iron) | `heading_wind.c` | Standardverfahren | [Caruso] |
+| 3D-Kalibrierung des Magnetometers (hard und soft iron) für das Steuerkursfilter | `fusion/mag3d.c` | übernommen (zweite Instanz von `compass_calibrator_3D`, unverändert), angepasst: Soll aus dem Steuerkurs des EKF, Plausibilitätsprüfung, Wechsel des Eingangs im EKF | [Larus]; Ellipsoidausgleich allgemein: [Gebre-Egziabher] |
+| Richtung des Erdfelds aus dem Erdfeldmodell als Messung im EKF | `heading_wind.c` | Standardverfahren | [Caruso], Erdfeldmodell [Larus] nach [WMM] |
 | Kreis-/Ellipsenausgleich, Deviationsbestimmung durch Drehen am Boden | `fusion/mag_ground.c` | Standardverfahren | [Gander], [FAA4313] |
 | Energiehöhe h + v²/(2g), TE-Vario, TEK-Druck p_s − k q | `vario_fusion.c` | Grundlagen der Flugmechanik | [Anderson] |
 | Anstellwinkel aus Auftrieb, α = m n g / (q S c_Lα) | `vario_fusion.c` | Grundlagen der Aerodynamik | [Anderson] |
@@ -928,6 +971,9 @@ Versuchsprotokolle: `tools/sim/README.md`.
 - **[FLARM]** FLARM Technology: *FLARM Data Port Specification*, FTD-012.
 - **[Gander]** W. Gander, G. H. Golub, R. Strebel: *Least-Squares Fitting
   of Circles and Ellipses.* BIT Numerical Mathematics 34, 1994.
+- **[Gebre-Egziabher]** D. Gebre-Egziabher, G. H. Elkaim, J. D. Powell,
+  B. W. Parkinson: *Calibration of Strapdown Magnetometers in Magnetic Field
+  Domain.* Journal of Aerospace Engineering 19 (2), 2006.
 - **[Gelb]** A. Gelb (Hrsg.): *Applied Optimal Estimation.* MIT Press, 1974.
 - **[Groves]** P. D. Groves: *Principles of GNSS, Inertial, and Multisensor
   Integrated Navigation Systems.* 2. Aufl., Artech House, 2013.
@@ -967,6 +1013,9 @@ Versuchsprotokolle: `tools/sim/README.md`.
 - **[ublox7]** u-blox: *u-blox 7 Receiver Description Including Protocol
   Specification.*
 - **[ubloxF9]** u-blox: *ZED-F9P Interface Description.*
+- **[WMM]** NOAA NCEI, British Geological Survey: *The US/UK World
+  Magnetic Model* (technischer Bericht zur jeweiligen Ausgabe); Grundlage
+  des Erdfeldmodells in den Larus-Quellen.
 - **[XCSoar]** XCSoar: Gerätetreiber „Larus“,
   `src/Device/Driver/Larus.cpp`, GPL-2.0-or-later (nur als Beschreibung des
   Protokolls verwendet, kein Code übernommen).

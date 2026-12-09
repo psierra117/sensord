@@ -456,9 +456,9 @@ Das Vario von Larus geht nur hinaus, wenn es gewählt ist.
   Antennen; das Steuerkursfilter erhält die Geschwindigkeit einmal pro Sekunde
   (mit 10 Hz wurden Steuerkurs und Wind im Simulator schlechter).
 - **Magnetometer (nur Single-GNSS):** Larus lernt die 3D-Kalibrierung beim
-  Kreisen in beide Richtungen. Startwert ist die Bodenkalibrierung (7.4),
-  sonst das Magnetometer-Modell des Steuerkursfilters von sensord_fusion, sobald
-  dieses eingeschaltet ist. Das Ergebnis wird nach jeder neuen Berechnung in
+  Kreisen in beide Richtungen. Startwert ist die 3D-Kalibrierung des
+  Steuerkursfilters von sensord_fusion, sonst die Bodenkalibrierung (7.4),
+  sonst dessen Magnetometer-Modell, sobald dieses eingeschaltet ist. Das Ergebnis wird nach jeder neuen Berechnung in
   `<config>.larus` neben `sensord.conf` gespeichert und beim nächsten Start
   geladen.
 - Abschalten (USB-Empfänger nur für XCSoar und die Filter von
@@ -566,6 +566,7 @@ Das Fenster wird mit Enter (OK) geschlossen.
 | `Attitude` | gesendet (IMU, vom eigenen GNSS gestützt) · gesendet · gesendet (Larus) · nicht gesendet (Gerät A nicht verbunden, nicht kalibriert, wartet …) |
 | `Larus` | nur mit USB-Empfänger: in Gebrauch (Vario gewählt) · bereit · in Gebrauch für Lage, Steuerkurs und Wind, solange sensord_fusion nicht freigegeben ist (Steuerkurs aus zwei Antennen oder GNSS + Magnetometer; Magnetometer: nicht kalibriert · aus dem Modell von sensord_fusion · gespeichert · in diesem Flug kalibriert) · läuft, Vergleich mit dem klassischen Vario und der Lage der Fusion · nicht verwendet: eine Antenne und Steuerkurs weicht ab · wartet auf Geradeausflug oder Freigabe der Fusion · wartet auf IMU · aus (`larus_nav off` oder dreimal abgewichen) |
 | `Heading` | GPS + IMU (+ Magnetometer) (+ zwei Antennen) · Larus (nur solange die Filter von sensord_fusion nicht freigegeben sind) · nicht gesendet (weicht von den GNSS-Vektoren ab) · noch nicht (benötigt GPS und Fahrt) |
+| `Magnetometer` | Zustand im Steuerkursfilter (learning · in use · off) und 3D-Kalibrierung (in use · not yet (circles both ways) · off), mit letzter Meldung |
 | `Heading check` | Prüfung des Steuerkurses gegen die GNSS-Vektoren (5.5): stimmt überein / weicht ab, mit Abweichung in Grad und Alter der letzten Prüfung · noch nicht (benötigt einen Kreis) |
 | `Two antennas` | nur mit Dual-GNSS: stimmen mit den GNSS-Vektoren überein · weichen ab, nicht verwendet · noch nicht geprüft |
 | `Wind` | gesendet · Larus (Mittel, wie bei `Heading`) · nicht gesendet (Steuerkurs weicht von den GNSS-Vektoren ab) · nicht gesendet |
@@ -763,6 +764,12 @@ sensord_fusion legt die Datei neben das Ziel des Links. Sie bleibt damit
   Cockpit) und zum Sensorboard (Nullpunkt des Magnetometer-Chips). Sie steht
   deshalb nur in der Datei; nach einem Umbau in ein anderes Flugzeug oder
   einem Tausch des Sensorboards ist sie zu wiederholen.
+- Was das Steuerkursfilter von sensord_fusion im Flug über das Magnetometer
+  lernt (Cockpitfeld, Erdfeldstärke, Steuerkursversatz, 3D-Kalibrierung),
+  steht als `magflight` und `mag3d` in `sensord.cal`: alle 5 min, solange es
+  gut bestimmt ist, und sofort nach einer neuen 3D-Kalibrierung. Beim
+  nächsten Start gilt es vor der Bodenkalibrierung; eine neue
+  Bodenkalibrierung ersetzt es.
 - Die 3D-Magnetometer-Kalibrierung, die Larus im Flug lernt, steht in einer
   eigenen Datei `sensord.larus` daneben. Sie wird während des Flugs
   geschrieben; eine gemeinsame Datei hätte zwei Schreiber.
@@ -819,6 +826,7 @@ Wirkung:
   es mehr als 15° vom GNSS-Steuerkurs ab, schaltet es sich ab und lernt im Flug neu
   (wie ohne Bodenkalibrierung).
 - Larus (Single-GNSS) startet seine 3D-Kalibrierung damit.
+- Ersetzt, was das Steuerkursfilter in früheren Flügen gelernt hat (7.3).
 - Gespeichert in `sensord.cal` (7.3). Neu messen nach Änderungen im Cockpit
   (neues Gerät, andere Kabel), nach einem Tausch des Sensorboards oder einem
   Umbau in ein anderes Flugzeug.
@@ -852,7 +860,7 @@ nicht das Cockpit.
 | **Steuerkurs weicht von den GNSS-Vektoren ab** | Zwei Antennen: deren Steuerkurs wird nicht mehr verwendet, bis er wieder übereinstimmt. Steuerkurs von sensord_fusion: Steuerkurs und Wind werden nicht gesendet, bis er wieder übereinstimmt (5.5). |
 | **Windenstart** | Die Fusion läuft durch (im Simulator bis 22 m/s Steigen geprüft). Beim Anrollen entsteht ein Lagefehler von etwa 4°, der im Steigflug wieder verschwindet. |
 | **FLARM/GPS fällt aus** | Vario und Lage laufen unverändert weiter. Der Steuerkurs hält sich mit Magnetometer; ohne Magnetometer gilt er nach etwa 2 min als ungültig. Wind wird nach 30 s nicht mehr gesendet; XCSoar zeigt den letzten Wind noch 10 min. Kehrt das GPS zurück, ist alles sofort wieder verfügbar. |
-| **Magnetometer** | Mit Bodenkalibrierung (7.4) ab dem Start in Gebrauch, sonst kalibriert es sich im Kreisflug gegen den GNSS-Steuerkurs und schaltet sich nach einem Vollkreis ein. Bei mehr als 15° Abweichung oder 25 % Feldstärkeänderung schaltet es sich ab, nach 30 s ohne Auffälligkeiten wieder ein. Nach 120 s im abgeschalteten Zustand wird es neu gelernt. |
+| **Magnetometer** | Mit Bodenkalibrierung (7.4) oder mit dem in einem früheren Flug Gelernten ab dem Start in Gebrauch, sonst kalibriert es sich im Kreisflug gegen den GNSS-Steuerkurs und schaltet sich nach einem Vollkreis ein. Die Richtung des Erdfelds kommt aus dem Erdfeldmodell (nach dem World Magnetic Model) an der GNSS-Position. Nach Kreisen in beide Richtungen kommt die 3D-Kalibrierung hinzu (Verzerrung durch Eisen nahe am Board, `mag_3d`); unplausible Ergebnisse werden verworfen. Bei mehr als 15° Abweichung oder 25 % Feldstärkeänderung schaltet es sich ab, nach 30 s ohne Auffälligkeiten wieder ein. Nach 120 s im abgeschalteten Zustand wird es neu gelernt. |
 | **Ballast** | XCSoar sendet den Wasserballast als Anteil (0–1). Mit `fusion_mass` und `fusion_ballast_max` passt sensord_fusion die Anstellwinkel-Schätzung an; ohne beide gilt `fusion_aoa_coeff`. |
 | **GPS-Verzögerung** | wird im Kreisflug automatisch gelernt (im Simulator geprüft für 0–1,2 s) |
 | **Beschleunigungssensor nicht kalibriert** | Vario läuft (am Boden lernt die Fusion, was der Sensor als 1 g anzeigt). Lage und Wind gehen nicht an XCSoar; das Log nennt die Abhilfe (Abschnitt 7.1). |
@@ -876,6 +884,7 @@ wichtigsten Schlüssel:
 | `gnss_usb auto\|off\|<gerät>` | `auto` | eigener u-blox-Empfänger (5.4); `auto` = `/dev/gnss-ublox` |
 | `larus_nav on\|off` | `on` | mit Single-/Dual-GNSS den Larus-Navigator rechnen lassen (Vario Larus, Rückfall für Lage, Steuerkurs und Wind) |
 | `imu_mag on\|off` | on | Magnetometer verwenden |
+| `mag_3d on\|off` | `on` | 3D-Kalibrierung des Magnetometers im Steuerkursfilter von sensord_fusion, im Kreisflug in beide Richtungen gelernt |
 | `imu_autocal on\|off` | on | Selbstkalibrierung ohne Befehl (sechs Seiten, Roll-Versatz im Flug); die Befehle aus 7.1/7.2/7.4 wirken immer |
 | `imu_require_cal on\|off` | on | Lage und Wind erst nach der Kalibrierung des Beschleunigungssensors senden |
 | `fusion_aoa_coeff` | 6.0 | Flugzeugmasse / (Flügelfläche · 5,5) in kg/m², ohne Wasser; ±25 % Fehler sind tolerierbar |

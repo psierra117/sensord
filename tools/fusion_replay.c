@@ -36,6 +36,9 @@
  *   -m          magnetometer ground calibration from the start of the log
  *               (tools/sim/simulate.py swing), stored with -C
  *   -P lat,lon  position for the earth field model (ground calibration)
+ *   -3 0|1[,deg]  3D magnetometer calibration of the heading filter
+ *               (mag3d.h), default 1; deg: heading uncertainty to learn
+ *               (default 3)
  *   -W t        ground measurement of the mounting from time t (s)
  *   -F mask[,sig_v,sig_vz,sig_hdg]  with -G: our filters use the own
  *               receiver at 10 Hz (as one source of sensord_fusion):
@@ -56,6 +59,7 @@
 #include "../fusion/imu_cal.h"
 #include "../fusion/larus_nav.h"
 #include "../fusion/larus_guard.h"
+#include "../fusion/mag3d.h"
 #include "../fusion/mag_ground.h"
 
 #include <math.h>
@@ -154,7 +158,7 @@ static int set_hw_param(t_heading_wind *hw, const char *name, float value)
 {
 #define P(field) if (!strcmp(name, #field)) { hw->field = value; return 0; }
 	P(gnss_latency) P(sig_gnss) P(sig_psi) P(sig_bpsi) P(sig_wind) P(sig_mag) P(sig_mag_earth)
-	P(sig_mag_bias) P(mag_off_deg) P(mag_on_deg) P(mag_on_time) P(mag_relearn_time) P(use_mag) P(latency_adapt)
+	P(sig_mag_bias) P(sig_earth_dir) P(mag_off_deg) P(mag_on_deg) P(mag_on_time) P(mag_relearn_time) P(use_mag) P(latency_adapt)
 #undef P
 	// heading check, both (hc_tau, hc_bad_deg, hc_ok_deg, hc_hold, hc_coverage_max)
 #define P(field) if (!strcmp(name, "hc_" #field)) { hw->check_out.field = hw->check_dual.field = value; return 0; }
@@ -164,6 +168,7 @@ static int set_hw_param(t_heading_wind *hw, const char *name, float value)
 }
 
 static t_heading_wind hw;
+static t_mag3d m3;
 
 /*
  * Larus navigator (Single-/Dual-GNSS) on the receiver file of the simulator
@@ -368,16 +373,8 @@ static void larus_step(double t, const float f_body[3], const float w_body[3], c
 	if (!lg.running)
 		return;
 	// as sensord_fusion: start the Larus magnetometer from our model once
-	if (!larus_seed_tried && !no_seed && mag_prior) {
+	if (!larus_seed_tried && !no_seed && m3_seed_larus(&m3, &hw, &cal))
 		larus_seed_tried = true;
-		larus_nav_seed_mag(mag_prior_bias, mag_prior_field);
-	}
-	if (!larus_seed_tried && !no_seed && hw.mag_state == HW_MAG_ON) {
-		float b[3] = { hw.x[HW_BX], hw.x[HW_BY], hw.x[HW_BZ] };
-		larus_seed_tried = true;
-		larus_nav_seed_mag(b, sqrt(hw.x[HW_MN] * hw.x[HW_MN] + hw.x[HW_ME] * hw.x[HW_ME] +
-					     hw.x[HW_MD] * hw.x[HW_MD]));
-	}
 	for (k = 0; k < imu_n; k++) {
 		larus_nav_100hz(f_body, w_body, mag, p_static, p_dyn < 0 ? 0 : p_dyn);
 		if (++larus_samples % 10 == 0) {
@@ -431,6 +428,9 @@ int main(int argc, char **argv)
 	float vario_old = 0;
 
 	char *cal_in = NULL, *cal_out = NULL;
+	bool m3_enable = true;
+	float m3_psi = 0;
+	double m3_stored_t = 0;
 	char *gnss_in = NULL, *larus_store = NULL;
 	float mag_last[3] = { 0, 0, 0 }, p_static_last = 0;
 
@@ -442,7 +442,7 @@ int main(int argc, char **argv)
 	for (i = 0; i < C_N; i++)
 		col_index[i] = i < C_IMUN ? i : (i < C_MX ? i + 2 : -1);   // old logs without header
 
-	while ((c = getopt(argc, argv, "k:nt:o:p:c:C:LG:M:Sg:u:mP:F:W:")) != -1) {
+	while ((c = getopt(argc, argv, "k:nt:o:p:c:C:LG:M:Sg:u:mP:F:W:3:")) != -1) {
 		switch (c) {
 		case 'k': vf.tek_factor = atof(optarg); break;
 		case 'n': vf.use_tek = false; break;
@@ -457,6 +457,10 @@ int main(int argc, char **argv)
 		case 'g': plug_t = atof(optarg); break;
 		case 'u': unplug_t = atof(optarg); break;
 		case 'm': mg_run = true; break;
+		case '3': m3_enable = atoi(optarg) != 0;
+			if (strchr(optarg, ','))
+				m3_psi = atof(strchr(optarg, ',') + 1);
+			break;
 		case 'W': mount_at = atof(optarg); break;
 		case 'F':
 			sscanf(optarg, "%d,%f,%f,%f,%f,%f,%f", &feed_mask, &feed_sig_v, &feed_sig_vz, &feed_sig_hdg,
@@ -506,24 +510,27 @@ int main(int argc, char **argv)
 		imu_cal_set_rotation(&cal, 0);   // one panel rotation in the replay
 	if (!cal.acc_valid && cal.gref_valid)
 		vf.g_ref = cal.gref;
+	m3_init(&m3);
+	m3.enabled = m3_enable;
+	if (m3_psi > 0)
+		m3.psi_known = m3_psi * (float)(M_PI / 180.0);
 	{
+		// as sensord_fusion with a position (FLARM RMC): earth field from
+		// the model; start values learned in an earlier flight, else the
+		// ground calibration
+		float decl = 0, incl = 0;
+		bool earth = pos_have && larus_earth_field(pos_lat, pos_lon, &decl, &incl);
 		bool vertical;
-		if (imu_cal_mag(&cal, mag_prior_bias, &vertical, &mag_prior_field)) {
-			float decl, incl, ned[3];
-			// as sensord_fusion with a position (FLARM RMC): earth field
-			// from the model, its strength from the ground calibration
-			bool earth = vertical && pos_have && larus_earth_field(pos_lat, pos_lon, &decl, &incl);
-			if (earth) {
-				ned[0] = mag_prior_field * cosf(incl) * cosf(decl);
-				ned[1] = mag_prior_field * cosf(incl) * sinf(decl);
-				ned[2] = mag_prior_field * sinf(incl);
-			}
-			hw_set_mag_prior(&hw, mag_prior_bias, vertical, earth ? ned : NULL);
-			// Larus needs the total field: only with the vertical part
-			mag_prior = vertical;
+		int prior = m3_prior(&m3, &hw, &cal, earth, decl, incl);
+
+		if (prior == M3_PRIOR_FLIGHT)
+			fprintf(stderr, "magnetometer: learned in an earlier flight%s\n",
+				m3.have ? ", with 3D calibration" : "");
+		else if (prior == M3_PRIOR_GROUND && imu_cal_mag(&cal, mag_prior_bias, &vertical, &mag_prior_field))
 			fprintf(stderr, "magnetometer: ground calibration %.1f %.1f %.1f uT%s\n", mag_prior_bias[0],
 				mag_prior_bias[1], mag_prior_bias[2], vertical ? "" : " (vertical learned in flight)");
-		}
+		// Larus seed (m3_seed_larus): ground calibration with the vertical part
+		mag_prior = imu_cal_mag(&cal, mag_prior_bias, &vertical, &mag_prior_field) && vertical;
 	}
 	// with -W the compass calibration starts after the mounting
 	if (mg_run && mount_at < 0)
@@ -715,8 +722,21 @@ int main(int argc, char **argv)
 									mg.bias_vertical ? mg.field : mg.field_h);
 					}
 				}
-				hw_update_mag(&hw, mb);
+				{
+					float mc[3];
+					unsigned rejected = m3.rejected;
+					m3_step(&m3, &hw, mb, mc);
+					if (m3.changed || m3.rejected != rejected)
+						fprintf(stderr, "t=%.1f s: 3D magnetometer: %s\n", t, m3.msg);
+					hw_update_mag(&hw, mc);
+				}
 				memcpy(mag_last, mb, sizeof(mag_last));
+				// as sensord_fusion (mag_model_store): keep the model every
+				// 5 min and after a new 3D calibration
+				if ((m3.changed || t - m3_stored_t > 300.0) && m3_store(&m3, &hw, &cal)) {
+					m3_stored_t = t;
+					m3.changed = false;
+				}
 			}
 			// as sensord_fusion: while the own receiver is in use (and feeds
 			// our filters) the FLARM velocity is not used
@@ -766,7 +786,13 @@ int main(int argc, char **argv)
 		larus_nav_save();   // sensord_fusion saves after landing and at exit
 		fclose(gnss_fp);
 	}
+	if (m3.have)
+		fprintf(stderr, "3D magnetometer: %.2f %.4f %.4f %.4f / %.2f %.4f %.4f %.4f / %.2f %.4f %.4f %.4f, "
+			"field %.1f uT, cockpit field left %.1f %.1f %.1f uT, offset %.1f deg\n",
+			m3.p[0], m3.p[1], m3.p[2], m3.p[3], m3.p[4], m3.p[5], m3.p[6], m3.p[7], m3.p[8], m3.p[9],
+			m3.p[10], m3.p[11], m3.field, hw.x[HW_BX], hw.x[HW_BY], hw.x[HW_BZ], hw.x[HW_DM] * 180 / M_PI);
 	if (cal_out) {
+		m3_store(&m3, &hw, &cal);
 		if (cal.dirty)
 			imu_cal_save(&cal, cal_out);
 		else

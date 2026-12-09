@@ -204,6 +204,16 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 						config->larus_nav = strcmp(arg, "off") != 0;
 					}
 
+					// 3D magnetometer calibration of the heading
+					// filter, learned while circling (default on)
+					// format: mag_3d [on|off]
+					if (strcmp(tmp,"mag_3d") == 0)
+					{
+						char arg[8] = "on";
+						sscanf(line, "%19s %7s", tmp, arg);
+						config->mag_3d = strcmp(arg, "off") != 0;
+					}
+
 					// IMU self calibration after Larus (default on)
 					// format: imu_autocal [on|off]
 					if (strcmp(tmp,"imu_autocal") == 0)

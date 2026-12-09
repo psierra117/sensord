@@ -35,6 +35,7 @@
 #include "larus_nav.h"
 #include "larus_guard.h"
 #include "mag_ground.h"
+#include "mag3d.h"
 #include "configfile_parser.h"
 #include "vario.h"
 #include "AirDensity.h"
@@ -82,6 +83,8 @@ static FILE *fp_rawgnss = NULL;
 
 // heading and wind (config: gnss_input), LARUS output (config: larus_output)
 static t_heading_wind heading_wind;
+static t_mag3d mag3d;                     // 3D magnetometer calibration of our heading filter
+static double mag3d_stored_t;             // heading filter time of the last store
 static t_xcsoar_link larus_link, gnss_link;
 static bool gnss_new = false;
 static float gnss_vn, gnss_ve;
@@ -577,24 +580,44 @@ static void setup_imu_rotation(void)
  */
 static void mag_prior_apply(void)
 {
-	float b[3], field, decl, incl, ned[3];
-	bool vertical, earth;
+	float decl = 0, incl = 0;
+	bool earth;
+	int prior;
 
-	if (!imu_cal_mag(&imu_cal, b, &vertical, &field))
-		return;
-	earth = vertical && pos_have && larus_earth_field(pos_lat, pos_lon, &decl, &incl);
+	earth = pos_have && larus_earth_field(pos_lat, pos_lon, &decl, &incl);
 	if (mag_prior_set && (mag_prior_earth || !earth))
 		return;
-	if (earth) {
-		ned[0] = field * cosf(incl) * cosf(decl);
-		ned[1] = field * cosf(incl) * sinf(decl);
-		ned[2] = field * sinf(incl);
-	}
-	hw_set_mag_prior(&heading_wind, b, vertical, earth ? ned : NULL);
+	// only before the first magnetometer sample is used
+	if (heading_wind.mag_init && mag_prior_set)
+		return;
+	prior = m3_prior(&mag3d, &heading_wind, &imu_cal, earth, decl, incl);
+	if (prior == M3_PRIOR_NONE)
+		return;
 	mag_prior_set = true;
 	mag_prior_earth = earth;
-	fprintf(stderr, "Magnetometer: ground calibration used (cockpit field %.1f %.1f %.1f uT%s)\n",
-		b[0], b[1], b[2], earth ? ", earth field from the model" : "");
+	fprintf(stderr, "Magnetometer: %s used%s\n",
+		prior == M3_PRIOR_FLIGHT ? (mag3d.have ? "model and 3D calibration learned in an earlier flight" :
+					    "model learned in an earlier flight") : "ground calibration",
+		earth ? ", earth field from the model" : "");
+}
+
+/*
+ * Keep the magnetometer model of our heading filter for the next flight:
+ * every 5 minutes while it is good, and at once after a new 3D calibration
+ * (the device may be switched off soon after the landing).
+ */
+static void mag_model_store(void)
+{
+	bool now = mag3d.changed;
+
+	if (!now && heading_wind.t - mag3d_stored_t < 300.0)
+		return;
+	if (m3_store(&mag3d, &heading_wind, &imu_cal)) {
+		mag3d_stored_t = heading_wind.t;
+		mag3d.changed = false;
+		if (now)
+			fprintf(stderr, "Magnetometer: %s\n", mag3d.msg);
+	}
 }
 
 /* position from the FLARM or the own receiver */
@@ -607,6 +630,9 @@ static void gnss_position(double lat, double lon)
 	pos_lat = lat;
 	pos_lon = lon;
 	pos_have = true;
+	// direction of the earth field for our heading filter
+	if (larus_earth_field(lat, lon, &decl, &incl))
+		hw_set_earth_model(&heading_wind, decl, incl);
 	if (mag_ground.state == MG_MEASURING && !isfinite(mag_ground.incl) &&
 	    larus_earth_field(lat, lon, &decl, &incl))
 		mg_set_inclination(&mag_ground, incl);
@@ -628,9 +654,13 @@ static void mag_ground_sample(const float m[3])
 		return;
 	imu_cal_set_mag(&imu_cal, mag_ground.bias, mag_ground.bias_vertical,
 			mag_ground.bias_vertical ? mag_ground.field : mag_ground.field_h);
-	// our heading filter starts its magnetometer model again from it
+	// our heading filter starts its magnetometer model again from it; it
+	// replaces what was learned in flight (imu_cal_set_mag)
 	mag_prior_set = false;
 	heading_wind.mag_init = false;
+	mag3d.have = false;
+	m3_init(&mag3d);
+	mag3d.enabled = config.mag_3d && imu_sensor.mag_enabled;
 	mag_prior_apply();
 }
 
@@ -806,22 +836,8 @@ static void larus_imu(const float f[3], const float w[3], int n)
 	if (!larus_guard.running)
 		return;
 	// no Larus calibration yet: start from our magnetometer model once it is good
-	{
-		float b[3], field;
-		bool vertical;
-		// Larus needs the total field: ground calibration with the vertical part
-		if (!larus_seed_tried && imu_cal_mag(&imu_cal, b, &vertical, &field) && vertical) {
-			larus_seed_tried = true;
-			larus_nav_seed_mag(b, field);
-		}
-	}
-	if (!larus_seed_tried && heading_wind.mag_state == HW_MAG_ON) {
-		float b[3] = { heading_wind.x[HW_BX], heading_wind.x[HW_BY], heading_wind.x[HW_BZ] };
+	if (!larus_seed_tried && m3_seed_larus(&mag3d, &heading_wind, &imu_cal))
 		larus_seed_tried = true;
-		larus_nav_seed_mag(b, sqrt(heading_wind.x[HW_MN] * heading_wind.x[HW_MN] +
-					   heading_wind.x[HW_ME] * heading_wind.x[HW_ME] +
-					   heading_wind.x[HW_MD] * heading_wind.x[HW_MD]));
-	}
 	for (k = 0; k < n; k++) {
 		// dynamic_sensor.p is in hPa
 		larus_nav_100hz(f, w, mag_body, static_sensor.p,
@@ -913,8 +929,12 @@ static void heading_wind_step(void)
 		if (mpu9150_mag_body(&imu_sensor, m)) {
 			memcpy(mag_body, m, sizeof(mag_body));
 			mag_ground_sample(m);
-			if (heading_wind_on() && fusion_active && fusion.kf_init)
-				hw_update_mag(&heading_wind, m);
+			if (heading_wind_on() && fusion_active && fusion.kf_init) {
+				float mc[3];
+				m3_step(&mag3d, &heading_wind, m, mc);
+				hw_update_mag(&heading_wind, mc);
+				mag_model_store();
+			}
 		}
 	}
 	imu_cal_save_if_new();
@@ -1144,6 +1164,14 @@ static void fusion_status_step(void)
 			fprintf(f, "Two antennas: %s\n", d->state == HC_UNKNOWN ? "not checked yet" :
 				d->state == HC_OK ? "agree with the GNSS vectors" :
 				"deviate from the GNSS vectors, not used");
+	}
+	if (heading_wind.use_mag) {
+		static const char *const st[] = { "-", "learning", "in use", "off" };
+		int ms = heading_wind.mag_state;
+		fprintf(f, "Magnetometer: %s, 3D calibration %s%s%s\n",
+			ms >= HW_MAG_NONE && ms <= HW_MAG_OFF ? st[ms - HW_MAG_NONE] : "?",
+			!mag3d.enabled ? "off" : mag3d.have ? "in use" : "not yet (circles both ways)",
+			mag3d.msg[0] ? ": " : "", mag3d.msg);
 	}
 	if (attitude_sent && ours_attitude_ready() && hw_heading_bad(&heading_wind))
 		fprintf(f, "Wind: not sent (heading deviates from the GNSS vectors)\n");
@@ -1797,6 +1825,7 @@ int main (int argc, char **argv) {
 	config.larus_port = 8880;
 	strcpy(config.gnss_usb, "auto");
 	config.larus_nav = 1;
+	config.mag_3d = 1;
 	config.imu_autocal = 1;
 	config.imu_require_cal = 1;
 
@@ -1823,6 +1852,8 @@ int main (int argc, char **argv) {
 	if (config.gnss_latency > 0.0f)
 		heading_wind.gnss_latency = config.gnss_latency;
 	heading_wind.use_mag = imu_sensor.mag_enabled;
+	m3_init(&mag3d);
+	mag3d.enabled = config.mag_3d && imu_sensor.mag_enabled;
 	if (config.larus_port <= 0) {
 		fprintf(stderr, "larus_output 0: device A is the only output, using port 8880\n");
 		config.larus_port = 8880;

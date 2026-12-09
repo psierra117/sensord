@@ -53,6 +53,7 @@ typedef struct {
 	float gnss_latency;     // s, start value (adapted in flight)
 	char gnss_usb[48];      // own u-blox receiver: device, "auto" or "off"
 	char larus_nav;         // USB GNSS: Larus navigator for vario, attitude, heading, wind
+	char mag_3d;            // 3D magnetometer calibration of our heading filter (mag3d.h)
 	char imu_autocal;       // IMU self calibration (imu_cal.h), default on
 	char imu_require_cal;   // attitude and wind to XCSoar only with a calibrated accelerometer
 	float vario_x_accel;

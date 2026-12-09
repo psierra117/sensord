@@ -79,6 +79,10 @@ static magnetic_calculation_data_t mag_calculation_data;
 compass_calibrator_3D_t compass_calibrator_3D(mag_calculation_data);
 compass_calibrator_3D_t external_compass_calibrator_3D(mag_calculation_data);
 static bool mag_calculation_pending;
+
+// our own calibration (mag3d.h), a second instance; the calculation
+// buffers are only used during calculate() and can be shared
+static compass_calibrator_3D_t ours_mag3d(mag_calculation_data);
 static bool mag_unsaved;          // a calculation since the last save
 
 void trigger_compass_calibrator_3D_calculation(bool use_external_magnetometer)
@@ -256,6 +260,25 @@ bool larus_nav_seed_mag(const float bias_ut[3], float field_ut)
 	return true;
 }
 
+bool larus_nav_seed_mag3d(const float p[12], float field_ut)
+{
+	float c[12];
+
+	if (mag_source != LARUS_MAG_NONE || field_ut < 20.0f || field_ut > 80.0f)
+		return false;
+	// ours: calibrated_ut = p0 + p1..3 * m_ut; Larus: unit field from m / MAG_NORM_UT
+	for (int i = 0; i < 3; i++) {
+		c[4 * i] = p[4 * i] / field_ut;
+		for (int j = 0; j < 3; j++)
+			c[4 * i + 1 + j] = p[4 * i + 1 + j] * MAG_NORM_UT / field_ut;
+	}
+	compass_calibrator_3D.set_current_parameters(c, false);
+	compass_calibrator_3D.start_learning();
+	mag_source = LARUS_MAG_SEED;
+	fprintf(stderr, "Larus: magnetometer starts from our 3D calibration\n");
+	return true;
+}
+
 // organizer_t::initialize_after_first_measurement without the attitude
 static void start_common(D_GNSS_coordinates_t &c, float p_static_pa)
 {
@@ -393,4 +416,58 @@ void larus_nav_save(void)
 		mag_unsaved = false;
 		fprintf(stderr, "Larus: magnetometer calibration saved to %s\n", store_name);
 	}
+}
+
+void larus_mag3d_reset(void)
+{
+	ours_mag3d.start_learning();
+}
+
+bool larus_mag3d_learn(const float observed[3], const float expected[3], float heading,
+		       bool turning_right, float error)
+{
+	float3vector o, e;
+
+	for (int i = 0; i < 3; i++) {
+		o[i] = observed[i];
+		e[i] = expected[i];
+	}
+	return ours_mag3d.learn(o, e, heading, turning_right, error, 0.0f);
+}
+
+bool larus_mag3d_calculate(void)
+{
+	return ours_mag3d.calculate();
+}
+
+bool larus_mag3d_available(void)
+{
+	return ours_mag3d.available();
+}
+
+void larus_mag3d_calibrate(const float in[3], float out[3])
+{
+	float3vector v;
+
+	for (int i = 0; i < 3; i++)
+		v[i] = in[i];
+	v = ours_mag3d.calibrate(v);
+	for (int i = 0; i < 3; i++)
+		out[i] = v[i];
+}
+
+bool larus_mag3d_get(float p[12])
+{
+	const computation_float_type *c = ours_mag3d.get_current_parameters();
+
+	if (c == 0)
+		return false;
+	for (int i = 0; i < 12; i++)
+		p[i] = c[i];
+	return true;
+}
+
+void larus_mag3d_set(const float p[12])
+{
+	ours_mag3d.set_current_parameters(p);
 }

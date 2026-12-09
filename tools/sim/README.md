@@ -666,3 +666,53 @@ that is not ready sends classic, never the other one. With `raw_log` the
 own receiver is logged next to it (`sensord-raw-*.gnss.csv`, the format of
 `simulate.py --gnss10`), so `fusion_replay -G` replays Fusion and Larus on
 real flights.
+
+## Magnetometer: 3D calibration, earth field model, stored model (2026-12-09)
+
+Our heading filter now (`fusion/mag3d.c`, `heading_wind.c`):
+- holds the direction of the learned earth field to the earth field model
+  at the position (declination, inclination, every 10 s, 2 deg);
+- learns a 3D calibration (offset, gain, cross coupling: hard and soft
+  iron) while circling both ways, with a second instance of the Larus
+  calibrator against the earth field the filter expects (`-3 0` switches
+  it off, config `mag_3d`);
+- keeps cockpit field, field strength, heading offset and the 3D
+  calibration in the `.cal` file (`magflight`, `mag3d`; every 5 min and
+  after a new 3D calibration) and starts from them in the next flight.
+
+`simulate.py --soft-iron F` scales the soft iron of the cockpit (default 1:
+gains 1.03 / 0.97, cross coupling up to 0.02).
+
+Standard setup (Single-GNSS, six sides, ground mounting, magnetometer
+ground calibration, `run_standard.sh`, 9 flights), heading / wind RMS:
+
+| run | mean heading deg | mean wind m/s |
+|---|---|---|
+| 3D off, no earth model (`-3 0 -p sig_earth_dir=1000`) | 1.211 | 0.663 |
+| 3D off, earth model | 1.170 | 0.644 |
+| 3D on, earth model (default) | 1.171 | 0.644 |
+| exact 3D calibration from the start (truth) | 1.146 | 0.638 |
+| start from what mixed1 stored (instead of the ground calibration) | 1.273 | 0.754 |
+| no ground calibration | 1.856 | 0.960 |
+| no ground calibration, start from what mixed1 stored | 1.142 | 0.656 |
+
+The turbulence runs vary by a factor 3 with small changes of the start
+(0.4 to 3.7 deg); without them the stored start against the ground
+calibration is 1.05 against 0.98 deg. Learned 3D gains 0.97-0.98 / 1.03 /
+1.00 (truth: inverse of the soft iron). At 3 % soft iron the magnetometer
+heading is limited by the attitude (at 66 deg inclination 1 deg of pitch
+error turns it by up to 2.2 deg), not by the soft iron.
+
+Soft iron 12 % (`--soft-iron 4`): the ground calibration fails (field too
+uneven), the filter learns in flight. Heading / wind RMS:
+
+| run | 3D off | 3D on |
+|---|---|---|
+| Single-GNSS xc1, xc2, mixed1, mixed2, winch1, winch2 | 0.990 deg / 0.49 m/s | 0.888 deg / 0.45 m/s |
+| of them mixed1, mixed2 (circles both ways early) | 1.07, 1.03 deg | 0.84, 0.70 deg |
+| FLARM-GNSS, same flights | 1.130 deg / 0.547 m/s | 1.065 deg / 0.527 m/s |
+
+The winch flights circle one way only: no 3D calibration. Regression
+without position (`fusion_replay` without `-P`, no `.cal`): xc1 heading
+0.89 deg wind 0.44 m/s (with `-3 0` as before: 1.04 / 0.51), xc2 1.45 /
+0.66 (1.41 / 0.64); mixed air1s unchanged 0.708 / 0.594.

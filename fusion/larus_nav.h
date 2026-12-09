@@ -59,6 +59,24 @@ enum { LARUS_MAG_NONE, LARUS_MAG_SEED, LARUS_MAG_STORED, LARUS_MAG_LEARNED };
 // store: file for the magnetometer calibration ("" = none); loads it
 void larus_nav_init(const char *store);
 
+/*
+ * 3D magnetometer calibration of our heading filter (mag3d.h): a second
+ * instance of the Larus calibrator (compass_calibrator_3D, unchanged),
+ * independent of the one of the navigator. Per axis it fits
+ * expected = c0 + c1 mx + c2 my + c3 mz over 2 x 20 heading sectors
+ * (circles both ways), i.e. offset, gain and cross coupling (soft iron).
+ */
+void larus_mag3d_reset(void);           // forget the collected data
+// one sample while circling: raw and expected field (uT, body frame), the
+// reference heading (rad), its uncertainty (rad). true: all sectors full
+bool larus_mag3d_learn(const float observed[3], const float expected[3], float heading,
+		       bool turning_right, float error);
+bool larus_mag3d_calculate(void);       // new parameters from the data, true if done
+bool larus_mag3d_available(void);
+void larus_mag3d_calibrate(const float in[3], float out[3]);
+bool larus_mag3d_get(float p[12]);      // 3 axes x (c0, c1, c2, c3)
+void larus_mag3d_set(const float p[12]);
+
 // earth field model of Larus (from the World Magnetic Model, worldwide):
 // declination (east) and inclination (down in the north), rad
 bool larus_earth_field(double latitude, double longitude, float *declination, float *inclination);
@@ -69,6 +87,8 @@ bool larus_earth_field(double latitude, double longitude, float *declination, fl
 // treats it as an old calibration (circling both ways, averaged with the
 // new result). Returns false if a stored Larus calibration is in use.
 bool larus_nav_seed_mag(const float bias_ut[3], float field_ut);
+// the same from our 3D calibration (mag3d.h): calibrated = p0 + p1..3 * m (uT)
+bool larus_nav_seed_mag3d(const float p[12], float field_ut);
 
 // first data after the receiver delivers a fix, as the firmware (on the
 // ground or in steady straight flight, see larus_guard.h): altitude, earth
