@@ -76,6 +76,9 @@ static bool fusion_active = false;
 
 // raw sensor data log (config: raw_log)
 static FILE *fp_rawlog = NULL;
+// own receiver next to the raw log (<raw log>.gnss.csv, as simulate.py
+// --gnss10 writes it): fusion_replay -G replays our filters and Larus
+static FILE *fp_rawgnss = NULL;
 
 // heading and wind (config: gnss_input), LARUS output (config: larus_output)
 static t_heading_wind heading_wind;
@@ -120,9 +123,9 @@ static void xcsoar_setting(const char *line, void *ctx);
 #define OAT_KEEP_LOOPS 800
 static float oat_c, humidity;
 static unsigned oat_age = OAT_KEEP_LOOPS, humidity_age = OAT_KEEP_LOOPS;
-static int vario_stage(void);
+static int vario_used(void);
 
-// SIGHUP: re-read the vario source (vario_fusion on|te) from the config file
+// SIGHUP: re-read the vario source (vario_fusion classic|fusion|larus) from the config file
 static volatile sig_atomic_t reload_requested = 0;
 // SIGUSR1: start the six position accelerometer calibration,
 // SIGUSR2: measure the mounting on the ground,
@@ -298,14 +301,14 @@ static void sigusrHandler(int sig_num)
 
 /*
  * Switch the vario sent to XCSoar without a restart (no new calibration,
- * no gap in flight): only "vario_fusion on|te" is taken from the file.
+ * no gap in flight): only "vario_fusion classic|fusion|larus" is taken from the file.
  * Called from the measurement loop, not from the signal handler.
  */
 static void reload_vario_source(void)
 {
 	FILE *fp;
 	char line[70], key[20], mode[8];
-	bool te = false;
+	int source = VARIO_CLASSIC;
 
 	reload_requested = 0;
 	// write the status in the next loop (vario switched from XCSoar)
@@ -317,17 +320,17 @@ static void reload_vario_source(void)
 	}
 	while (fgets(line, sizeof(line), fp) != NULL) {
 		if (sscanf(line, "%19s %7s", key, mode) == 2 && strcmp(key, "vario_fusion") == 0)
-			te = strcmp(mode, "te") == 0;
+			source = vario_source_parse(mode);
 	}
 	fclose(fp);
 
-	if (te && !fusion_active) {
-		fprintf(stderr, "Reload: vario fusion is not running (needs restart), vario stays Kalman\n");
-		te = false;
+	if (source != VARIO_CLASSIC && !fusion_active) {
+		fprintf(stderr, "Reload: vario fusion is not running (needs restart), vario stays Classic\n");
+		source = VARIO_CLASSIC;
 	}
-	if (te != (bool)config.te_from_fusion)
-		fprintf(stderr, "Reload: vario source now %s\n", te ? "fusion" : "Kalman filter (TEK)");
-	config.te_from_fusion = te;
+	if (source != config.vario_source)
+		fprintf(stderr, "Reload: vario selected: %s\n", vario_source_name(source));
+	config.vario_source = source;
 }
 
 static void sigintHandler(int sig_num)
@@ -346,6 +349,8 @@ static void sigintHandler(int sig_num)
 
 	if (fp_rawlog != NULL)
 		fclose(fp_rawlog);
+	if (fp_rawgnss != NULL)
+		fclose(fp_rawgnss);
 
 	fprintf(stderr, "Exiting ...\n");
 
@@ -380,26 +385,25 @@ static float air_density(char *kind)
 }
 
 /*
- * Vario stage XCSoar gets ("Vario Enhanced"), each the fallback of the one
- * before:
- *   1 IMU and pressures: our fusion (with the own receiver its attitude is
- *     aided by the GNSS velocity; with the FLARM GNSS the vario is the same)
- *   2 GNSS/INS: own GNSS receiver (USB), IMU and pressures, Larus navigator
- *   3 Classic: pressures only, as the classic sensord
- * The order follows the simulator (tools/sim/README.md, "Vario order"):
- * our vario was closer to the true climb after the winch launch, in mixed
- * and in cross country flights; the Larus navigator only in strong gusts.
- * "Vario Classic" (vario_fusion on) always sends stage 3.
+ * Vario XCSoar gets: the one the pilot selected (vario_fusion
+ * classic|fusion|larus, switched in flight from the quick menu), so that
+ * flight tests show which is closest to the real climb:
+ *   Classic: pressures only, as the classic sensord
+ *   Fusion:  IMU and pressures, our fusion (attitude aided by the own
+ *            receiver), once it is released
+ *   Larus:   GNSS/INS vario of the Larus navigator (own receiver), while
+ *            it is in use
+ * A selected vario that is not ready yet falls back to Classic, never to
+ * the other one: what XCSoar shows is either the selected vario or the
+ * classic one (the status says which).
  */
-static int vario_stage(void)
+static int vario_used(void)
 {
-	if (!config.te_from_fusion)
-		return 3;
-	if (fusion_active && fusion.kf_init && fusion.released)
-		return 1;
-	if (larus_in_use())
-		return 2;
-	return 3;
+	if (config.vario_source == VARIO_FUSION && fusion_active && fusion.kf_init && fusion.released)
+		return VARIO_FUSION;
+	if (config.vario_source == VARIO_LARUS && larus_in_use())
+		return VARIO_LARUS;
+	return VARIO_CLASSIC;
 }
 
 /* $PLARW from a wind vector (m/s, the direction the air moves to) */
@@ -506,20 +510,20 @@ static void larus_output(void)
 		float vario = ComputeVario(vkf.x_abs_, vkf.x_vel_);
 		float average, tas = -1.0f, q = p_dynamic * 100.0f;
 		char kind;
-		int stage;
+		int used;
 
 		if (fusion_active && vf_supervise(&fusion, vario, 0.05f))
 			fusion_restart_why = "lasting difference to the classic vario";
 		larus_supervise(vario, 0.05f);
 
-		stage = vario_stage();
-		if (stage == 1)
+		used = vario_used();
+		if (used == VARIO_FUSION)
 			vario = fusion.te_vario;
-		else if (stage == 2)
+		else if (used == VARIO_LARUS)
 			vario = larus_out.vario;
 		// average over about 30 s (Larus: its own)
 		vario_avg += 0.05f / 30.0f * (vario - vario_avg);
-		average = stage == 2 ? larus_out.vario_average : vario_avg;
+		average = used == VARIO_LARUS ? larus_out.vario_average : vario_avg;
 
 		if (imu_sensor.present) {
 			float acc[3], gyro[3];
@@ -648,6 +652,8 @@ static void gnss_line(const char *line, void *ctx)
 		gnss_ve = ve;
 		gnss_new = true;
 		gnss_loops = 0;
+		// start value of the latency: the FLARM one (USB: usb_gnss_step)
+		heading_wind.gnss_latency = config.gnss_latency > 0.0f ? config.gnss_latency : 0.3f;
 		if (fusion_active && fusion.kf_init)
 			hw_update_gnss(&heading_wind, vn, ve);
 	}
@@ -848,6 +854,15 @@ static void usb_gnss_step(void)
 		return;
 	larus_gnss();
 	gnss_position(usb_gnss.fix.lat, usb_gnss.fix.lon);
+	if (fp_rawgnss != NULL) {
+		const t_gnss_fix *x = &usb_gnss.fix;
+		fprintf(fp_rawgnss, "%.6f,%.8f,%.8f,%.2f,%.2f,%.3f,%.3f,%.3f,%.2f,%.2f,%d,%d,", gnss_now,
+			x->lat, x->lon, x->h_msl, x->h_ell, x->vn, x->ve, x->vd, x->sacc, x->hacc,
+			x->num_sv, x->fix_type);
+		if (usb_gnss.relpos.valid && gnss_now - usb_gnss.relpos.time <= 0.5)
+			fprintf(fp_rawgnss, "%.2f", usb_gnss.relpos.heading);
+		fputc('\n', fp_rawgnss);
+	}
 	gnss_compose_rmc(s, &usb_gnss.fix, true);
 	link_send(&larus_link, s);
 	gnss_compose_gga(s, &usb_gnss.fix, true);
@@ -880,6 +895,8 @@ static void usb_gnss_step(void)
 			gnss_ve = usb_gnss.fix.ve;
 			gnss_new = true;
 			gnss_loops = 0;
+			// start value of the latency (the FLARM one is about 0.3 s)
+			heading_wind.gnss_latency = USB_GNSS_LATENCY;
 			if (fusion_active && fusion.kf_init)
 				hw_update_gnss(&heading_wind, gnss_vn, gnss_ve);
 		}
@@ -1012,7 +1029,7 @@ static void fusion_status_step(void)
 		return;
 	fusion_status_timer = 0;
 
-	vario_sent = vario_stage() < 3;
+	vario_sent = vario_used() != VARIO_CLASSIC;
 	attitude_sent = larus_link.connected && (ours_attitude_ready() || larus_in_use());
 
 	f = fopen(FUSION_STATUS ".tmp", "w");
@@ -1028,13 +1045,17 @@ static void fusion_status_step(void)
 	else
 		fprintf(f, "GNSS source: none\n");
 	// vario: what is selected and what XCSoar gets
-	if (!config.te_from_fusion)
+	if (config.vario_source == VARIO_CLASSIC)
 		fprintf(f, "Vario: Classic (selected)\n");
 	else if (vario_sent)
-		fprintf(f, "Vario: Enhanced, stage %s\n", vario_stage() == 1 ?
-			"1 IMU/pressure" : "2 GNSS/INS (Larus)");
+		fprintf(f, "Vario: %s (selected)\n", vario_source_name(config.vario_source));
 	else {
-		if (!imu_sensor.present || imu_idle_loops >= 40)
+		if (config.vario_source == VARIO_LARUS)
+			why = !config.larus_nav ? "larus_nav off" :
+				!usb_gnss.active ? "no own GNSS receiver in use" :
+				!imu_trusted() ? "accelerometer not calibrated" :
+				"Larus not released yet, see Larus";
+		else if (!imu_sensor.present || imu_idle_loops >= 40)
 			why = "IMU without data";
 		else if (!fusion_active)
 			why = "fusion off";
@@ -1044,7 +1065,8 @@ static void fusion_status_step(void)
 			why = "waiting for steady flight";
 		else
 			why = "checking against classic";
-		fprintf(f, "Vario: Enhanced, stage 3 Classic (%s)\n", why);
+		fprintf(f, "Vario: %s selected, sending Classic (%s)\n",
+			vario_source_name(config.vario_source), why);
 	}
 	// IMU and its calibration
 	if (!imu_sensor.present || imu_idle_loops >= 40)
@@ -1091,7 +1113,8 @@ static void fusion_status_step(void)
 			fprintf(f, "Larus: running, not used (accelerometer not calibrated)\n");
 		else
 			fprintf(f, "Larus: %s, heading %s, magnetometer %s\n",
-				ours_attitude_ready() ? "ready (fallback)" : "in use",
+				config.vario_source == VARIO_LARUS ? "in use (vario selected)" :
+				ours_attitude_ready() ? "ready" : "in use (attitude, heading, wind)",
 				larus_out.heading_dgnss ? "two antennas (D-GNSS)" : "GNSS + magnetometer",
 				mag[larus_out.mag_source]);
 	}
@@ -1348,6 +1371,8 @@ static void write_raw_log(int meas_counter, int reject)
 	// flush about once per second
 	if (++lines >= 80) {
 		fflush(fp_rawlog);
+		if (fp_rawgnss != NULL)
+			fflush(fp_rawgnss);
 		lines = 0;
 	}
 }
@@ -1364,6 +1389,12 @@ static void open_raw_log(void)
 
 	localtime_r(&t, &tm);
 	strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
+	snprintf(filename, sizeof(filename), "%s/sensord-raw-%s.gnss.csv", config.raw_log_dir, stamp);
+	fp_rawgnss = fopen(filename, "w");
+	if (fp_rawgnss != NULL) {
+		setvbuf(fp_rawgnss, NULL, _IOFBF, 16384);
+		fprintf(fp_rawgnss, "t_mono_s,lat,lon,h_msl,h_ell,vn,ve,vd,sacc,hacc,num_sv,fix,dgnss_heading\n");
+	}
 	snprintf(filename, sizeof(filename), "%s/sensord-raw-%s.csv", config.raw_log_dir, stamp);
 
 	fp_rawlog = fopen(filename, "w");
@@ -2199,7 +2230,7 @@ int main (int argc, char **argv) {
 			if (imu_sensor.present && imu_sensor.aligned) {
 				fusion_active = true;
 				fprintf(stderr, "Vario fusion running, vario to XCSoar: %s\n",
-					config.te_from_fusion ? "Enhanced" : "Classic");
+					vario_source_name(config.vario_source));
 			} else {
 				fprintf(stderr, "Vario fusion needs imu_sensor and a known mounting orientation, disabled\n");
 			}
@@ -2280,7 +2311,7 @@ void print_runtime_config(void)
 	fprintf(stderr, "  Rotation: \t%d (%s)\n", imu_sensor.rotation, imu_sensor.rotation_source);
 	fprintf(stderr, "  Output A/G: \t%s\n", config.output_POV_A_G ? "yes" : "no");
 	fprintf(stderr, "Raw log dir: \t%s\n", config.raw_log_dir[0] ? config.raw_log_dir : "(off)");
-	fprintf(stderr, "Vario fusion: \t%s\n", !config.fusion_enabled ? "off" : config.te_from_fusion ? "te" : "on");
+	fprintf(stderr, "Vario fusion: \t%s\n", !config.fusion_enabled ? "off" : vario_source_name(config.vario_source));
 	fprintf(stderr, "XCSoar port: \t%d (LARUS %d, GNSS %d)\n", config.xcsoar_port, config.larus_port, config.gnss_port);
 	if (config.fusion_enabled)
 		fprintf(stderr, "  AoA coeff %.2f, TEK %s %.3f, output tau %.2f s\n", fusion.aoa_coeff,

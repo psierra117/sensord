@@ -350,6 +350,17 @@ static void larus_step(double t, const float f_body[3], const float w_body[3], c
 						vf_update_gnss_airspeed(vfp, (float)vi, FEED_LATENCY, feed_sig_tas);
 					}
 				}
+				/* as sensord_fusion: the heading filter gets the receiver
+				 * velocity once per second, in place of the FLARM */
+				if (!(feed_mask & 1)) {
+					static int last_sec = -1;
+					int sec = (int)gnss_next.sec;
+					if (sec != last_sec) {
+						last_sec = sec;
+						hw.gnss_latency = FEED_LATENCY;   // start value
+						hw_update_gnss(&hw, gnss_next.vn, gnss_next.ve);
+					}
+				}
 			}
 		}
 		gnss_have = gnss_read_row();
@@ -707,9 +718,10 @@ int main(int argc, char **argv)
 				hw_update_mag(&hw, mb);
 				memcpy(mag_last, mb, sizeof(mag_last));
 			}
-			// with -F 1 the own receiver replaces the FLARM velocity
+			// as sensord_fusion: while the own receiver is in use (and feeds
+			// our filters) the FLARM velocity is not used
 			if (col(field, n, C_GVN, &gvn) && col(field, n, C_GVE, &gve) &&
-			    !((feed_mask & 1) && mode_on))
+			    !(feed_mask && mode_on))
 				hw_update_gnss(&hw, gvn, gve);
 		}
 

@@ -28,6 +28,13 @@
 
 #include <stdio.h>
 
+// vario sent to XCSoar, chosen by the pilot (vario_fusion classic|fusion|larus)
+enum { VARIO_CLASSIC, VARIO_FUSION, VARIO_LARUS };
+
+// "vario_fusion" value to VARIO_*: classic (also "on"), fusion (also "te"), larus
+int vario_source_parse(const char *mode);
+const char *vario_source_name(int source);
+
 typedef struct {
 	char output_POV_E;
 	char output_POV_P_Q;
@@ -37,7 +44,7 @@ typedef struct {
 	char output_POV_A_G;
 	char raw_log_dir[48];
 	char fusion_enabled;
-	char te_from_fusion;
+	char vario_source;      // VARIO_CLASSIC, VARIO_FUSION or VARIO_LARUS (vario_fusion)
 	int xcsoar_port;        // classic sensord only (OpenVario driver), not used here
 	int larus_port;         // XCSoar device A, driver Larus: everything sensord_fusion sends
 	float glider_mass;      // kg without water ballast (0: ballast from XCSoar not used)

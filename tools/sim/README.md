@@ -577,15 +577,22 @@ flights each, whole airborne time after 60 s, winch after 53 s):
 
 | | roll | pitch | heading | wind | vario air1s |
 |---|---|---|---|---|---|
-| Single-GNSS, ours | 0.18–0.40 | 0.04–0.33 | 0.51–2.22 | 0.29–1.20 | 0.21–0.82 |
+| Single-GNSS, ours | 0.19–0.41 | 0.04–0.33 | 0.55–2.91 | 0.31–1.47 | 0.21–0.82 |
 | Single-GNSS, Larus | 0.13–1.16 | 0.17–0.63 | 1.78–3.45 | 0.57–2.10 | 0.30–0.67 |
-| Dual-GNSS, ours | 0.07–0.19 | 0.03–0.09 | 0.05–0.10 | 0.25–0.59 | 0.22–0.69 |
+| Dual-GNSS, ours | 0.07–0.19 | 0.03–0.09 | 0.05–0.10 | 0.24–0.59 | 0.22–0.69 |
 | Dual-GNSS, Larus | 0.13–1.05 | 0.18–0.39 | 0.13–1.84 | 0.52–0.70 | 0.33–0.61 |
 
-Ours is better or equal in every run for pitch, heading and wind (equal:
-wind in winch3, Single-GNSS), and better for roll except `turbulence`
-(Single-GNSS 0.18–0.40, Dual-GNSS turbulence2 0.19, against Larus
-0.13–0.14).
+(Corrected 2026-12-09: the replay now feeds the heading filter the
+receiver velocity once per second as the device does; before it used the
+FLARM column of the log.) Ours is better for pitch in every run, for
+heading and wind except Single-GNSS `turbulence` (heading turbulence1 2.91
+against 2.67, wind 1.47 / 0.90 against 1.38 / 0.86), and for roll except
+`turbulence` (Single-GNSS 0.19–0.41, Dual-GNSS turbulence2 0.19, against
+Larus 0.13–0.14). Dual-GNSS: ours better in every run for heading and
+wind. Same nine flights with FLARM-GNSS (`-L` without `-G`): heading
+0.54–5.07, wind 0.30–2.41; in xc and winch within 0.08 deg / 0.07 m/s of
+Single-GNSS either way (xc1 heading 1.06 against 0.73), clearly worse in
+turbulence.
 
 The vario has no method that is best everywhere (air1s, Single-GNSS):
 
@@ -651,3 +658,11 @@ Our filter was protected before the check decided: its chi^2 gate (16,
 sigma 1 deg) rejects antenna headings more than about 4 deg off one by
 one. Offsets of about 1–4 deg pass the gate and are below the check's
 limit. Larus takes the wrong antenna heading until the check decides.
+
+**Vario selection (2026-12-09, replaces the order above).** No vario is
+best everywhere, so the pilot selects it for flight tests: `vario_fusion
+classic|fusion|larus`, quick menu "Vario source" (cycles). A selected vario
+that is not ready sends classic, never the other one. With `raw_log` the
+own receiver is logged next to it (`sensord-raw-*.gnss.csv`, the format of
+`simulate.py --gnss10`), so `fusion_replay -G` replays Fusion and Larus on
+real flights.

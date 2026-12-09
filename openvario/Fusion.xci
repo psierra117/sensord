@@ -4,11 +4,12 @@
 # OpenVario XCI overlay for sensord fusion
 # = openvario.xci + two entries at the end of the quick menu (key F1, also
 #   on the remote stick; operated with the cursor keys and Enter):
-#   Vario Classic/Enh. switches the vario of sensord_fusion between Classic
-#                      (pressure only, as the classic sensord) and Enhanced
-#                      (with IMU); instant, also in flight. A message shows
-#                      the selected mode. No function while the classic
-#                      sensord runs.
+#   Vario source       selects the next vario of sensord_fusion: Classic
+#                      (pressures only, as the classic sensord), Fusion
+#                      (IMU and pressures), Larus (GNSS/INS, own receiver);
+#                      instant, also in flight. A message shows the
+#                      selected vario and the status. No function while the
+#                      classic sensord runs.
 #   Fusion Status      shows what sensord fusion uses and sends: vario,
 #                      IMU, calibration, attitude, heading, wind, GPS.
 # Both run a Lua script from /usr/share/sensord-fusion.
@@ -150,7 +151,7 @@ type=key
 data=0
 event=Mode default
 event=RunLuaFile /usr/share/sensord-fusion/fusion-toggle.lua
-label=Vario\nClassic/Enh.
+label=Vario\nsource
 location=31
 
 mode=RemoteStick

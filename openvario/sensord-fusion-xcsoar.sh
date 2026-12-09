@@ -4,7 +4,7 @@
 # Text for the XCSoar quick menu entries of Fusion.xci (shown by the Lua
 # scripts in /usr/share/sensord-fusion):
 #   status  what sensord fusion uses and sends right now
-#   toggle  switch the vario between Classic and Enhanced, then the status
+#   toggle  select the next vario (Classic, Fusion, Larus), then the status
 # With the classic sensord running, toggle changes nothing.
 
 STATUS=/run/sensord-fusion-status
@@ -15,7 +15,7 @@ fusion_running() {
 
 classic_note() {
 	echo "The classic sensord is running."
-	echo "Vario Classic/Enhanced only works with sensord fusion."
+	echo "The vario selection only works with sensord fusion."
 	echo "Select it on the ground: Config > Setup > System Tools >"
 	echo "Sensor daemon: sensord fusion"
 }
@@ -43,11 +43,11 @@ case "$1" in
 			exit 0
 		fi
 		mode=$(/usr/bin/sensord-fusion-vario-mode toggle)
-		if [ "$mode" = enhanced ]; then
-			echo "Vario ENHANCED selected (with IMU)"
-		else
-			echo "Vario CLASSIC selected (pressure only)"
-		fi
+		case "$mode" in
+			fusion) echo "Vario FUSION selected (IMU and pressures)" ;;
+			larus) echo "Vario LARUS selected (GNSS/INS, own receiver)" ;;
+			*) echo "Vario CLASSIC selected (pressures only)" ;;
+		esac
 		# sensord_fusion writes the status right after the switch
 		sleep 1
 		echo

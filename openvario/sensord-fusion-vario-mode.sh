@@ -2,12 +2,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 The openvario project
 # Select the vario XCSoar gets from sensord_fusion ($PLARV on device A, also
-# used for the audio vario)
-#   classic:  vario as the classic sensord (Kalman filter, TEK pressure)
-#   enhanced: Vario Enhanced, the best stage that is ready (GNSS/INS or IMU)
-#   toggle:  switch between both
-#   status:  print the current mode
-# The fusion keeps running in both modes (LARUS output, wind, raw log), so
+# used for the audio vario), to find out in flight which is closest to the
+# real climb:
+#   classic: vario as the classic sensord (Kalman filter, TEK pressure)
+#   fusion:  IMU and pressures (sensord_fusion)
+#   larus:   GNSS/INS vario of the Larus navigator (needs the own receiver)
+#   toggle:  next one: classic -> fusion -> larus -> classic
+#   status:  print the selected one
+# A selected vario that is not ready sends Classic (the status says why).
+# The fusion keeps running in all modes (LARUS output, wind, raw log), so
 # switching is instant and works in flight: sensord re-reads the setting on
 # SIGHUP without a restart. Only the first switch from a config without
 # vario fusion restarts sensord.
@@ -18,18 +21,30 @@ CONF=$(readlink -f /opt/conf/sensord.conf)
 UNIT=sensord.service
 
 current() {
-	sed -n 's/^[[:space:]]*vario_fusion[[:space:]]\+\([a-z]*\).*/\1/p' "$CONF" | tail -n 1
+	m=$(sed -n 's/^[[:space:]]*vario_fusion[[:space:]]\+\([a-z]*\).*/\1/p' "$CONF" | tail -n 1)
+	case "$m" in
+		"") ;;
+		te|fusion) echo fusion ;;
+		larus) echo larus ;;
+		*) echo classic ;;
+	esac
 }
 
 cur=$(current)
 case "$1" in
-	classic|kalman) mode=on ;;
-	enhanced|fusion) mode=te ;;
-	toggle) if [ "$cur" = te ]; then mode=on; else mode=te; fi ;;
+	classic|kalman) mode=classic ;;
+	fusion|enhanced) mode=fusion ;;
+	larus) mode=larus ;;
+	toggle)
+		case "$cur" in
+			fusion) mode=larus ;;
+			larus) mode=classic ;;
+			*) mode=fusion ;;
+		esac ;;
 	status|"")
-		if [ "$cur" = te ]; then echo enhanced; else echo classic; fi
+		echo "${cur:-classic}"
 		exit 0 ;;
-	*) echo "usage: $0 classic|enhanced|toggle|status" >&2; exit 2 ;;
+	*) echo "usage: $0 classic|fusion|larus|toggle|status" >&2; exit 2 ;;
 esac
 
 if [ -n "$cur" ]; then
@@ -51,4 +66,4 @@ if systemctl -q is-active "$UNIT" && pidof sensord_fusion >/dev/null; then
 	fi
 fi
 
-if [ "$mode" = te ]; then echo enhanced; else echo classic; fi
+echo "$mode"

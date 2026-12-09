@@ -25,8 +25,8 @@ nennt für jedes Verfahren seine Herkunft und die zugrunde liegende Literatur.
 8. Steuerkurs- und Windschätzung
 9. Kalibrierverfahren
 10. Eigener GNSS-Empfänger
-11. Larus-Navigator (Vario-Stufe 2)
-12. Stufenwahl und Ausgabe an XCSoar
+11. Larus-Navigator (Vario Larus)
+12. Vario-Auswahl und Ausgabe an XCSoar
 13. Rückfallverhalten
 14. Werkzeuge zur Prüfung
 15. Herkunft der Verfahren und Literatur
@@ -62,7 +62,7 @@ sensord liefern hPa (Faktor 100 an den Übergabestellen).
 
 | Datei | Aufgabe |
 |---|---|
-| `fusion/main.c` | Messschleife, Konfiguration, Stufenwahl, Ausgabe, Status, Signale |
+| `fusion/main.c` | Messschleife, Konfiguration, Vario-Auswahl, Ausgabe, Status, Signale |
 | `fusion/mpu9150.c` | Treiber MPU-9150 (FIFO, 100 Hz) und AK8975 (Magnetometer, 10 Hz), Achsenzuordnung, Gyro-Nullpunkt beim Start |
 | `fusion/vario_fusion.c` | Lage (komplementäres Filter) und Kalman-Filter des Vertikalkanals |
 | `fusion/heading_wind.c` | erweitertes Kalman-Filter für Steuerkurs, Wind und Magnetometer-Modell |
@@ -123,16 +123,16 @@ führt zum Verwerfen des Satzes, nicht zum Warten.
  Sensorboard (I2C)                      Vorverarbeitung             Schätzung                    Ausgabe (Gerät A, TCP 8880)
  ─────────────────                      ───────────────             ─────────                    ───────────────────────────
  MS5611 statisch ─40 Hz─┐
- MS5611 TEK ─────40 Hz─┼─► Glitch-Komp. ─┬─► Kalman 1D (klassisch) ───────────── Stufe 3 ──┐
+ MS5611 TEK ─────40 Hz─┼─► Glitch-Komp. ─┬─► Kalman 1D (klassisch) ───────────── Classic ──┐
  AMS5915 q ──────80 Hz─┘   (klassisch)    │                                                  │
                                            └─► Druckhöhe, TAS ─┐                              │
- MPU-9150 f, ω ─100 Hz─► Achsen, Gyro-NP, ─┬─► AHRS (Mahony) ─┼─► Kalman Vertikalkanal ─ Stufe 1 ─┼─► $PLARV 20 Hz
+ MPU-9150 f, ω ─100 Hz─► Achsen, Gyro-NP, ─┬─► AHRS (Mahony) ─┼─► Kalman Vertikalkanal ─ Fusion ──┼─► $PLARV 20 Hz
                          Beschl.-Kal.,     │                  │                                  │
                          Einbaulage        │                  └─► EKF Steuerkurs/Wind ────────┬──┼─► $PLARA 10 Hz
  AK8975 m ──────10 Hz─► Achsen ────────────┴──────────────────────► (Magnetometer) ──────────┤  │   $PLARW 1 Hz
                                                                                               │  │
  FLARM ─► XCSoar ─► NMEA output (TCP 8881) ─► $GPRMC (1 Hz) ─► EKF Steuerkurs/Wind (GNSS)     │  │
- u-blox (USB) ─► NAV-PVT 10 Hz ─┬─► Larus-Navigator ─► Vario ─────────────────────── Stufe 2 ─────┘
+ u-blox (USB) ─► NAV-PVT 10 Hz ─┬─► Larus-Navigator ─► Vario ─────────────────────── Larus ──────┘
                                 ├─► 10 Hz an AHRS (Schwerkraft aus der Geschwindigkeitsänderung)
                                 ├─► 10 Hz Steuerkurs aus zwei Antennen an EKF Steuerkurs/Wind (Dual-GNSS)
                                 ├─► 1 Hz Geschwindigkeit an EKF Steuerkurs/Wind
@@ -422,8 +422,8 @@ Verfahren von einer rein pneumatischen TEK-Kompensation.
 | Divergenz | \|TE\| oder \|v_z\| > 40 m/s, Lage oder Ausgabe nicht endlich | Neustart der Fusion |
 | hängender Sensor | 20 Durchläufe (0,25 s) in Folge bitgleiche Werte von f oder ω | Neustart, bis die Werte wieder wechseln |
 | keine IMU-Daten | 40 Durchläufe (0,5 s) ohne FIFO-Daten | Neustart; Neueinrichtung des Chips nach 5 s, 30 s, 2 min |
-| Freigabe | Differenz zum klassischen Vario, geglättet τ = 3 s, 5 s lang unter 1 m/s | Stufe 1, Lage und Wind werden gesendet |
-| Dauerüberwachung | Differenz, geglättet τ = 30 s, über 3 m/s | Neustart; nach drei Neustarts bis zum Programmende Stufe 2 (Larus, falls in Gebrauch) oder 3 |
+| Freigabe | Differenz zum klassischen Vario, geglättet τ = 3 s, 5 s lang unter 1 m/s | Vario Fusion, Lage und Wind werden gesendet |
+| Dauerüberwachung | Differenz, geglättet τ = 30 s, über 3 m/s | Neustart; nach drei Neustarts bis zum Programmende aus (Vario Fusion sendet Classic) |
 
 Das klassische Vario (Kalman-Filter auf den TEK-Druck, unverändert) ist
 damit ein unabhängiger Vergleichskanal (analytische Redundanz). Die Schwellen
@@ -707,7 +707,7 @@ Verwendung in den Filtern von sensord_fusion:
 
 Das Replay rechnet mit `-G` ebenso (Voreinstellung `-F 36`).
 
-## 11. Larus-Navigator (Vario-Stufe 2)
+## 11. Larus-Navigator (Vario Larus)
 
 ### 11.1 Anbindung
 
@@ -743,7 +743,7 @@ falsche Lage.
 
 | Prüfung | Kriterium | Folge |
 |---|---|---|
-| Freigabe | 5 s lang: Vario-Differenz zum klassischen Vario (τ = 3 s) unter 1 m/s, Roll- und Nickdifferenz zur Fusion (τ = 3 s) unter 5°; mit einer Antenne zusätzlich Magnetometer-Kalibrierung vorhanden | Stufe 2 bereit (Rückfall) |
+| Freigabe | 5 s lang: Vario-Differenz zum klassischen Vario (τ = 3 s) unter 1 m/s, Roll- und Nickdifferenz zur Fusion (τ = 3 s) unter 5°; mit einer Antenne zusätzlich Magnetometer-Kalibrierung vorhanden | Larus in Gebrauch (Vario Larus, Rückfall für Lage, Steuerkurs und Wind) |
 | eine Antenne | Steuerkursdifferenz zum EKF (τ = 3 s) 5 s lang unter 3° | Larus-Vario in Gebrauch; über 6° sofort zurückgehalten |
 | Lagesprung | Roll- oder Nickdifferenz (τ = 3 s) über 8° | sofort zurückgehalten, erneute Freigabe nach 5 s Übereinstimmung |
 | Dauer | Vario-Differenz (τ = 30 s) über 3 m/s oder Lagedifferenz über 10° | Neustart; nach drei Neustarts aus, bis der Empfänger erneut in Gebrauch kommt |
@@ -760,24 +760,31 @@ Magnetometer-Modell des EKF. Grund: Im Simulator war die erste
 3D-Kalibrierung nach einem einzigen gleichmäßigen Kreis fast singulär
 (Steuerkursfehler 120°).
 
-## 12. Stufenwahl und Ausgabe an XCSoar
+## 12. Vario-Auswahl und Ausgabe an XCSoar
 
-### 12.1 Vario-Stufe
+### 12.1 Vario
+
+Der Pilot wählt (`vario_fusion classic|fusion|larus`, Schnellmenü
+„Vario source“, wirksam über SIGHUP ohne Neustart):
 
 ```
-Vario Classic gewählt                         → Stufe 3
-sonst: Fusion ausgerichtet und freigegeben    → Stufe 1
-sonst: Larus in Gebrauch (11.3)               → Stufe 2
-sonst                                         → Stufe 3
+Classic gewählt                                       → Classic
+Fusion gewählt, Fusion ausgerichtet und freigegeben   → Fusion
+Larus gewählt, Larus in Gebrauch (11.3)               → Larus
+sonst                                                 → Classic
 ```
 
-Grundlage der Reihenfolge ist der Simulator (Single-GNSS, air1s,
-`tools/sim/README.md`, „Vario order“): Das Vario von sensord_fusion war
-nach dem Windenstart (0,21–0,24 gegen 0,30–0,32 m/s), im gemischten Flug
+Ein gewähltes, nicht bereites Vario fällt immer auf Classic zurück, nie
+auf das andere; im Flugversuch zeigt XCSoar so entweder das gewählte oder
+das klassische Vario, und die Statuszeile nennt den Grund. Alle drei
+rechnen immer; `raw_log` mit `….gnss.csv` erlaubt, sie mit `fusion_replay
+-G` nachträglich nebeneinander auszuwerten.
+
+Simulator (Single-GNSS, air1s, `tools/sim/README.md`): Fusion war nach dem
+Windenstart (0,21–0,24 gegen 0,30–0,32 m/s), im gemischten Flug
 (0,34–0,36 gegen 0,67) und im Streckenflug (0,32–0,34 gegen 0,35–0,36)
-genauer, Larus nur bei starken waagerechten Böen (0,31–0,38 gegen
-0,68–0,82). Keines ist überall genauer; die Reihenfolge ist im Flugversuch
-zu prüfen.
+genauer, Larus bei starken waagerechten Böen (0,31–0,38 gegen 0,68–0,82).
+Keines ist überall genauer.
 
 ### 12.2 Lage, Steuerkurs und Wind
 
@@ -795,9 +802,11 @@ sonst                                 → nichts
 ```
 
 Im Standardaufbau (Single-GNSS, alle Bodenkalibrierungen, neun Flüge) waren
-die Filter von sensord_fusion in Nicken, Steuerkurs und Wind in jedem Lauf
-mindestens so genau wie Larus, im Rollen außer bei starker Turbulenz
-(0,18–0,40° gegen 0,13–0,14°).
+die Filter von sensord_fusion im Nicken in jedem Lauf genauer als Larus,
+in Steuerkurs und Wind außer bei starker Turbulenz (Steuerkurs 2,9° gegen
+2,7°, Wind 0,90–1,47 gegen 0,86–1,38 m/s), im Rollen außer bei starker
+Turbulenz (0,19–0,41° gegen 0,13–0,14°). Mit Dual-GNSS waren sie in
+Steuerkurs und Wind in jedem Lauf genauer.
 
 ### 12.3 Sätze
 
@@ -817,10 +826,10 @@ QNH).
 
 | Ereignis | Wirkung |
 |---|---|
-| Fusion nicht ausgerichtet oder nicht freigegeben | Stufe 2, wenn Larus in Gebrauch ist (dann Lage, Steuerkurs und Wind von Larus), sonst Stufe 3 ohne Lage und Wind |
-| IMU hängt oder liefert nichts | Stufe 3 nach 0,25 s bzw. 0,5 s |
-| Dauerhafte Abweichung zum klassischen Vario | Neustart, nach drei Neustarts bis zum Programmende Stufe 2 (Larus, falls in Gebrauch) oder 3 |
-| Empfänger schlecht, stumm oder abgezogen | ungültige Position an XCSoar; Stufe 1 weiter, Larus hält an; FLARM-GNSS |
+| Fusion nicht ausgerichtet oder nicht freigegeben | Vario Fusion sendet Classic; Lage, Steuerkurs und Wind von Larus, wenn Larus in Gebrauch ist, sonst keine |
+| IMU hängt oder liefert nichts | Vario Fusion sendet Classic nach 0,25 s bzw. 0,5 s |
+| Dauerhafte Abweichung zum klassischen Vario | Neustart, nach drei Neustarts bis zum Programmende aus (Vario Fusion sendet Classic) |
+| Empfänger schlecht, stumm oder abgezogen | ungültige Position an XCSoar; Fusion weiter, Larus hält an (Vario Larus sendet Classic); FLARM-GNSS |
 | Larus weicht ab | zurückgehalten oder Neustart (11.3); Vario, Lage, Steuerkurs und Wind von sensord_fusion unberührt |
 | Steuerkurs zweier Antennen weicht von den GNSS-Vektoren ab | nicht mehr verwendet (EKF und Larus), bis er wieder übereinstimmt (8.8) |
 | Steuerkurs von sensord_fusion weicht von den GNSS-Vektoren ab | Steuerkurs und Wind nicht gesendet, bis er wieder übereinstimmt (8.8) |

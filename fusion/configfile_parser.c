@@ -29,6 +29,24 @@
 #include <math.h>
 #include <ctype.h>
 
+int vario_source_parse(const char *mode)
+{
+	if (strcmp(mode, "fusion") == 0 || strcmp(mode, "te") == 0)
+		return VARIO_FUSION;
+	if (strcmp(mode, "larus") == 0)
+		return VARIO_LARUS;
+	return VARIO_CLASSIC;
+}
+
+const char *vario_source_name(int source)
+{
+	switch (source) {
+	case VARIO_FUSION: return "Fusion";
+	case VARIO_LARUS: return "Larus";
+	default: return "Classic";
+	}
+}
+
 int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_ams5915 *dynamic_sensor, t_ads1110 *voltage_sensor, t_ds2482 *temp_sensor, t_mpu9150 *imu_sensor, t_vario_fusion *fusion, t_config *config)
 {
 	char line[70];
@@ -223,16 +241,16 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 					}
 
 					// inertial vario fusion (needs imu_sensor and imu_orientation)
-					// format: vario_fusion [on|te]
-					//   on: compute it (raw log, comparison), $POV,E stays the Kalman vario
-					//   te: send the fusion result as $POV,E
+					// format: vario_fusion [classic|fusion|larus]
+					//   the fusion always runs; the value selects the vario
+					//   XCSoar gets ("on" = classic, "te" = fusion as before)
 					if (strcmp(tmp,"vario_fusion") == 0)
 					{
-						char mode[8] = "on";
+						char mode[8] = "classic";
 
 						sscanf(line, "%19s %7s", tmp, mode);
 						config->fusion_enabled = 1;
-						config->te_from_fusion = (strcmp(mode, "te") == 0);
+						config->vario_source = vario_source_parse(mode);
 					}
 
 					// format: fusion_aoa_coeff [mass / (wing area * dCL/dalpha), kg/m^2]

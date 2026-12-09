@@ -11,8 +11,9 @@ TE vario RMS against the true TE vario smoothed over 1 s and against the
 air mass (as evaluate.py "air1s"), wind vector RMS error (m/s); all after
 SKIP seconds while Larus is in use (released). "ours" is our fusion (with
 -G aided by the receiver as in sensord_fusion, -F 0: as with FLARM-GNSS);
-"sent" is what XCSoar gets while Larus is in use (attitude, heading,
-wind and the vario of stage 1 from ours; Larus is the fallback). Also: "use" = share of the airborne time after
+"sent" is what XCSoar gets while Larus is in use with vario Fusion
+selected (attitude, heading, wind and vario from ours; vario Larus is the
+"larus" row). Also: "use" = share of the airborne time after
 SKIP in which Larus is in use, "rmax"/"pmax" = largest roll/pitch error
 while in use (what XCSoar would show), "first" = first time in use (s).
 """

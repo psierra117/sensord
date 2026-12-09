@@ -41,7 +41,7 @@ add_fusion_defaults() {
 
 	# sensord_fusion defaults (added by sensord-variant)
 	imu_sensor 0x68 1
-	vario_fusion on
+	vario_fusion classic
 	xcsoar_port 4353
 	larus_output 8880
 	gnss_input 8881
