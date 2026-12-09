@@ -382,19 +382,22 @@ static float air_density(char *kind)
 /*
  * Vario stage XCSoar gets ("Vario Enhanced"), each the fallback of the one
  * before:
- *   1 GNSS/INS: own GNSS receiver (USB), IMU and pressures, Larus navigator
- *   2 IMU and pressures: our fusion (with the FLARM GNSS it only gets
- *     heading and wind, the vario is the same)
+ *   1 IMU and pressures: our fusion (with the own receiver its attitude is
+ *     aided by the GNSS velocity; with the FLARM GNSS the vario is the same)
+ *   2 GNSS/INS: own GNSS receiver (USB), IMU and pressures, Larus navigator
  *   3 Classic: pressures only, as the classic sensord
+ * The order follows the simulator (tools/sim/README.md, "Vario order"):
+ * our vario was closer to the true climb after the winch launch, in mixed
+ * and in cross country flights; the Larus navigator only in strong gusts.
  * "Vario Classic" (vario_fusion on) always sends stage 3.
  */
 static int vario_stage(void)
 {
 	if (!config.te_from_fusion)
 		return 3;
-	if (larus_in_use())
-		return 1;
 	if (fusion_active && fusion.kf_init && fusion.released)
+		return 1;
+	if (larus_in_use())
 		return 2;
 	return 3;
 }
@@ -450,15 +453,21 @@ static void larus_output(void)
 	 * Larus navigator with one and with two antennas (tools/sim/README.md,
 	 * "Best algorithm per quantity"). Larus only while ours is not ready. */
 	if (larus_link.connected && ours_attitude_ready()) {
+		/* heading and wind only while the heading agrees with the GNSS
+		 * vectors (heading_check.h); before our heading is valid the
+		 * checked Larus heading */
+		bool hbad = hw_heading_bad(&heading_wind);
+
 		if (nmea_counter % 8 == 0) {
-			// heading: ours, before it is valid the checked Larus heading
-			bool hv = heading_wind.heading_valid || larus_in_use();
+			bool hv = !hbad && (heading_wind.heading_valid || larus_in_use());
 			float hdg = heading_wind.heading_valid ? heading_wind.heading : larus_out.heading;
 			Compose_PLARA(s, fusion.roll * 57.29578f, fusion.pitch * 57.29578f,
 				      hv, hdg * 57.29578f);
 			link_send(&larus_link, s);
 		}
-		if (nmea_counter % 80 == 0 && heading_wind.wind_valid) {
+		if (hbad) {
+			// nothing
+		} else if (nmea_counter % 80 == 0 && heading_wind.wind_valid) {
 			float dir, speed;
 			hw_wind_from(&heading_wind, &dir, &speed);
 			Compose_PLARW(s, dir, speed);
@@ -505,12 +514,12 @@ static void larus_output(void)
 
 		stage = vario_stage();
 		if (stage == 1)
-			vario = larus_out.vario;
-		else if (stage == 2)
 			vario = fusion.te_vario;
+		else if (stage == 2)
+			vario = larus_out.vario;
 		// average over about 30 s (Larus: its own)
 		vario_avg += 0.05f / 30.0f * (vario - vario_avg);
-		average = stage == 1 ? larus_out.vario_average : vario_avg;
+		average = stage == 2 ? larus_out.vario_average : vario_avg;
 
 		if (imu_sensor.present) {
 			float acc[3], gyro[3];
@@ -712,6 +721,7 @@ static void larus_stop(void)
 }
 
 // receiver data of this message for Larus: the D-GNSS heading only if fresh
+// and if it agrees with the GNSS vectors (heading_check.h)
 static void larus_gnss(void)
 {
 	t_gnss_relpos r = usb_gnss.relpos;
@@ -721,7 +731,7 @@ static void larus_gnss(void)
 				     "in flight, from the attitude of our fusion",
 				     "in straight flight, as the Larus firmware" };
 
-	if (gnss_now - r.time > 0.5)
+	if (gnss_now - r.time > 0.5 || heading_wind.check_dual.state == HC_BAD)
 		r.valid = false;
 	if (larus_guard.running) {
 		larus_nav_gnss(&usb_gnss.fix, &r);
@@ -1022,7 +1032,7 @@ static void fusion_status_step(void)
 		fprintf(f, "Vario: Classic (selected)\n");
 	else if (vario_sent)
 		fprintf(f, "Vario: Enhanced, stage %s\n", vario_stage() == 1 ?
-			"1 GNSS/INS (Larus)" : "2 IMU/pressure");
+			"1 IMU/pressure" : "2 GNSS/INS (Larus)");
 	else {
 		if (!imu_sensor.present || imu_idle_loops >= 40)
 			why = "IMU without data";
@@ -1080,7 +1090,8 @@ static void fusion_status_step(void)
 		else if (!imu_trusted())
 			fprintf(f, "Larus: running, not used (accelerometer not calibrated)\n");
 		else
-			fprintf(f, "Larus: in use, heading %s, magnetometer %s\n",
+			fprintf(f, "Larus: %s, heading %s, magnetometer %s\n",
+				ours_attitude_ready() ? "ready (fallback)" : "in use",
 				larus_out.heading_dgnss ? "two antennas (D-GNSS)" : "GNSS + magnetometer",
 				mag[larus_out.mag_source]);
 	}
@@ -1090,10 +1101,30 @@ static void fusion_status_step(void)
 	else
 		fprintf(f, "Heading: %s%s\n", !attitude_sent ? "not sent" :
 			!heading_wind.heading_valid ? "not yet (needs GPS and airspeed)" :
+			hw_heading_bad(&heading_wind) ? "not sent (deviates from the GNSS vectors)" :
 			heading_wind.mag_state == HW_MAG_ON ? "GPS + IMU + magnetometer" : "GPS + IMU",
 			attitude_sent && heading_wind.heading_valid && usb_gnss.active &&
 			usb_gnss.relpos.valid ? " + two antennas" : "");
-	if (attitude_sent && heading_wind.wind_valid)
+	// check of the headings against the GNSS vectors (needs circling)
+	{
+		const t_heading_check *c = &heading_wind.check_out;
+		const t_heading_check *d = &heading_wind.check_dual;
+
+		if (c->state == HC_UNKNOWN)
+			fprintf(f, "Heading check (GNSS vectors): not yet (needs a circle)\n");
+		else
+			fprintf(f, "Heading check (GNSS vectors): %s, %.1f deg, %.0f s ago%s\n",
+				c->state == HC_OK ? "agrees" : "deviates", c->offset * 57.29578f,
+				heading_wind.t - c->t_observable,
+				c->state == HC_BAD ? ", heading and wind not sent" : "");
+		if (usb_gnss.active && usb_gnss.relpos.valid)
+			fprintf(f, "Two antennas: %s\n", d->state == HC_UNKNOWN ? "not checked yet" :
+				d->state == HC_OK ? "agree with the GNSS vectors" :
+				"deviate from the GNSS vectors, not used");
+	}
+	if (attitude_sent && ours_attitude_ready() && hw_heading_bad(&heading_wind))
+		fprintf(f, "Wind: not sent (heading deviates from the GNSS vectors)\n");
+	else if (attitude_sent && heading_wind.wind_valid)
 		fprintf(f, "Wind: sent\n");
 	else if (attitude_sent && larus_in_use())
 		fprintf(f, "Wind: %s\n", larus_out.airborne ? "Larus (average)" : "not sent (on ground)");

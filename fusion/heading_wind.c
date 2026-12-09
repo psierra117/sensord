@@ -80,6 +80,19 @@ void hw_init(t_heading_wind *hw)
 	hw->use_mag = true;
 	hw->mag_state = HW_MAG_NONE;
 	hw->mag_norm_lp = 1.0f;
+	hc_init(&hw->check_out);
+	hc_init(&hw->check_dual);
+	/* a wrong antenna heading costs little to drop (the GNSS vectors and
+	 * the gyro carry the heading), a wrong filter heading means no heading
+	 * and no wind: the antennas are checked more strictly. Offsets above
+	 * about 4 deg the filter rejects sample by sample anyway (chi^2 gate). */
+	hw->check_dual.bad_deg = 5.0f;
+	hw->check_dual.ok_deg = 3.0f;
+}
+
+bool hw_heading_bad(const t_heading_wind *hw)
+{
+	return hw->check_out.state == HC_BAD;
 }
 
 const char *hw_mag_state_name(int state)
@@ -404,6 +417,18 @@ int hw_update_gnss(t_heading_wind *hw, float vn, float ve)
 	}
 	hw->gnss_reject_run = 0;
 	hw->gnss_used++;
+
+	/* check the headings against the GNSS vectors: the filter heading
+	 * before this update, and the last heading of two antennas, carried
+	 * to the time of the velocity by the gyro */
+	{
+		double t_then = hw->hist[i].t;
+		hc_add(&hw->check_out, t_then, psi_then, hw->hist[i].ax, hw->hist[i].ay, vn, ve);
+		if (hw->dual_seen && fabs(hw->dual_t - t_then) <= 0.5)
+			hc_add(&hw->check_dual, t_then,
+			       hw->dual_heading + (hw->hist[i].psi_int - hw->dual_psi_int),
+			       hw->hist[i].ax, hw->hist[i].ay, vn, ve);
+	}
 	hw->t_gnss = hw->t;
 	hw->x[HW_LAT] = fmax(0.0, fmin(LATENCY_MAX, hw->x[HW_LAT]));
 	update_outputs(hw);
@@ -419,6 +444,13 @@ int hw_update_heading(t_heading_wind *hw, float heading, float latency, float si
 		return 0;
 	i = hist_find(hw, hw->t - latency);
 	if (i < 0)
+		return 0;
+	hw->dual_heading = heading;
+	hw->dual_t = hw->hist[i].t;
+	hw->dual_psi_int = hw->hist[i].psi_int;
+	hw->dual_seen = true;
+	// deviates from the GNSS vectors (antenna mounting, wrong fix): not used
+	if (hw->check_dual.state == HC_BAD)
 		return 0;
 	memset(H, 0, sizeof(H));
 	H[0][HW_PSI] = 1;

@@ -156,6 +156,10 @@ static int set_hw_param(t_heading_wind *hw, const char *name, float value)
 	P(gnss_latency) P(sig_gnss) P(sig_psi) P(sig_bpsi) P(sig_wind) P(sig_mag) P(sig_mag_earth)
 	P(sig_mag_bias) P(mag_off_deg) P(mag_on_deg) P(mag_on_time) P(mag_relearn_time) P(use_mag) P(latency_adapt)
 #undef P
+	// heading check, both (hc_tau, hc_bad_deg, hc_ok_deg, hc_hold, hc_coverage_max)
+#define P(field) if (!strcmp(name, "hc_" #field)) { hw->check_out.field = hw->check_dual.field = value; return 0; }
+	P(tau) P(bad_deg) P(ok_deg) P(hold) P(coverage_max)
+#undef P
 	return -1;
 }
 
@@ -280,21 +284,25 @@ static void larus_step(double t, const float f_body[3], const float w_body[3], c
 			lg_stop(&lg);
 		}
 		if (in_mode) {
+			// Larus gets no antenna heading that deviates from the GNSS vectors
+			t_gnss_relpos lrel = gnss_next_rel;
+			if (hw.check_dual.state == HC_BAD)
+				lrel.valid = false;
 			mode_on = true;
 			if (lg.running) {
-				larus_nav_gnss(&gnss_next, &gnss_next_rel);
+				larus_nav_gnss(&gnss_next, &lrel);
 			} else if (p_static > 10000) {
 				t_lg_ours o;
 				int mode;
 				ours(&o, p_dyn);
-				mode = lg_start_mode(&lg, &o, gnss_next_rel.valid);
+				mode = lg_start_mode(&lg, &o, lrel.valid);
 				if (mode == LG_START_OURS)
-					larus_nav_start_from(&gnss_next, &gnss_next_rel, vfp->roll, vfp->pitch,
-							     gnss_next_rel.valid ?
-							     gnss_next_rel.heading * (float)(M_PI / 180.0) : hw.heading,
+					larus_nav_start_from(&gnss_next, &lrel, vfp->roll, vfp->pitch,
+							     lrel.valid ?
+							     lrel.heading * (float)(M_PI / 180.0) : hw.heading,
 							     p_static);
 				else if (mode != LG_WAIT)
-					larus_nav_start(&gnss_next, &gnss_next_rel, f_body, mag, p_static);
+					larus_nav_start(&gnss_next, &lrel, f_body, mag, p_static);
 				if (mode != LG_WAIT) {
 					lg_started(&lg, mode);
 					fprintf(stderr, "t=%.1f s: Larus: started (%s)\n", t, how[mode]);
@@ -526,7 +534,8 @@ int main(int argc, char **argv)
 	kf.var_x_accel_ = 0.3f;
 
 	printf("t,te_old,te_new,te_new_raw,vz_new,tas,roll_deg,pitch_deg,bz,bx,acc_path,alpha_deg,acc_up,da_deg,acc_n,"
-	       "heading_deg,heading_valid,wind_n,wind_e,wind_valid,mag_state,mag_err_deg,fus_ok,te_sent,flight_state,released,w_air");
+	       "heading_deg,heading_valid,wind_n,wind_e,wind_valid,mag_state,mag_err_deg,fus_ok,te_sent,flight_state,released,w_air,"
+	       "hc_out,hc_out_deg,hc_dual,hc_dual_deg");
 	if (gnss_fp)
 		printf(",l_run,l_ok,l_roll_deg,l_pitch_deg,l_heading_deg,l_vario,l_vario_avg,l_wind_n,l_wind_e,"
 		       "l_wind_avg_n,l_wind_avg_e,l_circling,l_mag_dist,l_mag_src,l_hdg_ok");
@@ -713,7 +722,11 @@ int main(int argc, char **argv)
 		       hw.heading * 180 / M_PI, hw.heading_valid, hw.wind_n, hw.wind_e, hw.wind_valid,
 		       hw.mag_state, hw.mag_err * 180 / M_PI,
 		       vf.kf_init, vf.released ? vf.te_vario : vario_old, vf.flight_state, vf.released);
-		printf(",%.4f", vf.w_air);
+		printf(",%.4f,%d,%.2f,%d,%.2f", vf.w_air,
+		       hw.check_out.observable ? hw.check_out.state : -hw.check_out.state - 1,
+		       hw.check_out.offset * 180 / M_PI,
+		       hw.check_dual.observable ? hw.check_dual.state : -hw.check_dual.state - 1,
+		       hw.check_dual.offset * 180 / M_PI);
 		if (gnss_fp)
 			printf(",%d,%d,%.2f,%.2f,%.2f,%.4f,%.4f,%.3f,%.3f,%.3f,%.3f,%d,%.3f,%d,%d",
 			       lg.running, lg_in_use(&lg), larus_out.roll * 180 / M_PI, larus_out.pitch * 180 / M_PI,
@@ -729,6 +742,9 @@ int main(int argc, char **argv)
 		vf.align_waits, vf.restarts, vf.gnss_att_used);
 	fprintf(stderr, "heading/wind: GNSS latency %.2f s, %lu GNSS used, %lu rejected, %lu magnetometer rejected\n",
 		hw.x[HW_LAT], hw.gnss_used, hw.gnss_rejected, hw.mag_rejected);
+	fprintf(stderr, "heading check: filter %s (%.1f deg, airspeed factor %.3f), two antennas %s (%.1f deg)\n",
+		hc_state_name(hw.check_out.state), hw.check_out.offset * 180 / M_PI, hw.check_out.scale,
+		hc_state_name(hw.check_dual.state), hw.check_dual.offset * 180 / M_PI);
 	if (!have_orientation)
 		fprintf(stderr, "warning: no IMU orientation in the log and no -o option, fusion did not run\n");
 	fclose(fp);

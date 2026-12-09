@@ -33,9 +33,11 @@ sensord_fusion spricht mit XCSoar das **Protokoll des Larus-Flugsensors**:
 XCSoar behandelt es als Gerät mit dem Treiber „Larus“. Eine Larus-Hardware
 ist nicht erforderlich. Für jede Größe verwendet sensord_fusion das
 Verfahren, das mit den vorhandenen Sensoren im Simulator am genauesten war:
-Lage, Kurs und Wind kommen immer aus den Filtern von sensord_fusion, mit
-eigenem USB-Empfänger von diesem gestützt; das Vario der Stufe 1 kommt aus
-dem Larus-Navigator (Verfahren der Larus-Firmware), siehe 2.1 und 5.4.
+Vario, Lage, Kurs und Wind kommen aus den Filtern von sensord_fusion, mit
+eigenem USB-Empfänger von diesem gestützt. Der Kurs wird laufend gegen die
+GNSS-Geschwindigkeitsvektoren geprüft (5.5). Der Larus-Navigator (Verfahren
+der Larus-Firmware) läuft mit eigenem Empfänger als Rückfall mit, siehe 2.1
+und 5.4.
 
 sensord_fusion wird **zusammen mit dem klassischen sensord** gebaut und
 installiert, aus demselben Repository und demselben Rezept. Der klassische
@@ -80,12 +82,18 @@ Stufe, gilt automatisch die nächste:
 
 | Stufe | Quellen | Verfahren | Voraussetzung |
 |---|---|---|---|
-| **1 GNSS/INS** | Single- oder Dual-GNSS, IMU, Drücke | Larus-Navigator: GNSS/INS-Vario | eigener Empfänger in Gebrauch, Larus freigegeben (5.4) |
-| **2 IMU/Druck** | IMU, Drücke | Kalman-Vario von sensord_fusion mit IMU | IMU liefert Daten, Fusion stimmt mit dem klassischen Vario überein |
+| **1 IMU/Druck** | IMU, Drücke; mit eigenem Empfänger Lage von diesem gestützt | Kalman-Vario von sensord_fusion mit IMU | IMU liefert Daten, Fusion stimmt mit dem klassischen Vario überein |
+| **2 GNSS/INS** | Single- oder Dual-GNSS, IMU, Drücke | Larus-Navigator: GNSS/INS-Vario | eigener Empfänger in Gebrauch, Larus freigegeben (5.4) |
 | **3 Classic** | Drücke | wie im klassischen sensord | – |
 
+Die Reihenfolge folgt dem Simulator: Das Vario von sensord_fusion lag nach
+dem Windenstart, im gemischten Flug und im Streckenflug näher am wahren
+Steigen als das GNSS/INS-Vario von Larus, nur bei starken waagerechten
+Böen nicht (Abschnitt 11). Stufe 2 springt ein, solange Stufe 1 nicht
+freigegeben ist.
+
 Das FLARM-GPS (1 Hz, ohne Steigwert) verbessert das Vario nicht; es
-verbessert in Stufe 2 Kurs und Wind. Deshalb gibt es dafür keine eigene
+verbessert in Stufe 1 Kurs und Wind. Deshalb gibt es dafür keine eigene
 Vario-Stufe. **Vario Classic** (im Schnellmenü wählbar) sendet immer
 Stufe 3.
 
@@ -173,7 +181,7 @@ dort). Für die Einordnung genügt:
 | Ballast aus XCSoar | – | ja (`$PLARS`), für die Anstellwinkel-Schätzung |
 | Rohdaten-Log | – | optional (`raw_log`) |
 
-Ergebnisse im Simulator (Mittel über mehrere Flüge, Stufe 2):
+Ergebnisse im Simulator (Mittel über mehrere Flüge, Stufe 1):
 - **Vario-Verzögerung:** im Aufwind etwa 0,5 s statt 1,5 s.
 - **Fehler in Turbulenz:** etwa ein Drittel kleiner.
 - **Kursfehler:** etwa 1° (FLARM-GNSS), mit zwei Antennen in Turbulenz 0,1°.
@@ -183,10 +191,10 @@ Ergebnisse im Simulator (Mittel über mehrere Flüge, Stufe 2):
 
 | Ausbau | Aufwand | Gewinn |
 |---|---|---|
-| nur OpenVario mit IMU | – | Vario Stufe 2, Lage; Wind nur mit GNSS |
+| nur OpenVario mit IMU | – | Vario Stufe 1, Lage; Wind nur mit GNSS |
 | + FLARM über NMEA output | Konfiguration (Gerät D) | Kurs und Wind auch im Geradeausflug |
 | + Magnetometer-Bodenkalibrierung | Flugzeug einmal auf dem Hauptrad drehen | Kurs und Wind von Beginn an |
-| + Single-GNSS am USB | ca. 20–40 €, Antenne mit freier Sicht | Vario Stufe 1, glatterer und schneller folgender Track, Erdfeld-Modell |
+| + Single-GNSS am USB | ca. 20–40 €, Antenne mit freier Sicht | Lage, Kurs und Wind vom Empfänger gestützt, Rückfall-Vario Stufe 2 (Larus), glatterer und schneller folgender Track, Erdfeld-Modell |
 | + Dual-GNSS | ca. 400–500 €, zwei Antennen ≥ 1 m auf der Längsachse | Kurs ohne Magnetometer, bester Wind |
 | + Außentemperatur | ca. 10 €, Kabel zum Lufteinlass | etwas genauere Dichte und TAS (7.5) |
 
@@ -366,10 +374,11 @@ der Larus-Navigator (Verfahren der Larus-Firmware, Quellen unverändert in
 | Lage | sensord_fusion: Lagefilter, Schwerkraft aus der Geschwindigkeitsänderung des Empfängers (10 Hz) | Rollen 0,2–0,4° / 0,1–0,2° gegen 0,1–1,2° |
 | Kurs | sensord_fusion: Kursfilter mit GNSS-Geschwindigkeit und Magnetometer, bei Dual-GNSS zusätzlich der Kurs aus zwei Antennen (10 Hz) | 0,5–2,2° / 0,05–0,1° gegen 1,8–3,5° / 0,1–1,8° |
 | Wind | sensord_fusion: aus dem Kursfilter | 0,3–1,2 / 0,25–0,6 m/s gegen 0,6–2,1 / 0,5–0,7 m/s |
-| Vario (Stufe 1) | Larus: GNSS/INS-Vario (3D-Geschwindigkeit des Empfängers, Beschleunigung, Druckhöhe), fahrtkompensiert | siehe Abschnitt 11: kein Verfahren überall besser |
+| Vario | Stufe 1: sensord_fusion, Kalman-Vario mit IMU und Drücken; Stufe 2: Larus, GNSS/INS-Vario (3D-Geschwindigkeit des Empfängers, Beschleunigung, Druckhöhe) | air1s Single-GNSS: Windenstart 0,21–0,24 gegen 0,30–0,32 m/s, gemischt 0,34–0,36 gegen 0,67, Strecke 0,32–0,34 gegen 0,35–0,36; starke Böen 0,68–0,82 gegen 0,31–0,38 m/s |
 
 Nur wenn die Filter von sensord_fusion noch nicht freigegeben sind, gehen
-Lage, Kurs und Wind von Larus hinaus (solange Larus in Gebrauch ist).
+Vario, Lage, Kurs und Wind von Larus hinaus (solange Larus in Gebrauch
+ist).
 
 - **Start:** Am Boden startet Larus wie in der Firmware (Lage aus
   Beschleunigung und Magnetometer, mit zwei Antennen Kurs aus D-GNSS). Im
@@ -388,16 +397,16 @@ Lage, Kurs und Wind von Larus hinaus (solange Larus in Gebrauch ist).
   Grund: Das GNSS/INS-Vario rechnet mit dem Larus-Wind; ein Kursfehler
   verfälscht Wind **und** Vario. Im Simulator lag der Larus-Kurs mit einer
   Antenne im ersten Flug 4–5° daneben, und das Vario war schlechter als
-  Stufe 2. Ohne Magnetometer-Kalibrierung wird Larus mit einer Antenne nicht
-  verwendet.
+  das Vario von sensord_fusion. Ohne Magnetometer-Kalibrierung wird Larus
+  mit einer Antenne nicht verwendet.
 - **Überwachung:** Weicht die Lage im 3-s-Mittel um mehr als 8° ab, geht
-  sofort wieder das Vario von sensord_fusion (Stufe 2) hinaus, bis Larus 5 s lang
+  Larus sofort nicht mehr als Rückfall verwendet, bis es 5 s lang
   übereinstimmt. Dauerhafte Abweichung (30-s-Mittel: Vario über 3 m/s oder
   Lage über 10°) startet Larus neu; nach drei Neustarts bleibt Larus aus,
   bis der Empfänger das nächste Mal in Gebrauch kommt.
 - **An- und Abstecken im Flug** ist damit vorgesehen. Abziehen: sofort
-  „kein Fix“ an XCSoar, Übernahme durch Stufe 2; Vario, Lage und Wind
-  können dabei geringfügig springen.
+  „kein Fix“ an XCSoar; sensord_fusion rechnet ohne Empfänger weiter
+  (Stufe 1, FLARM-GNSS). Lage und Wind können dabei geringfügig springen.
 - Lage, Kurs und Wind gehen wie immer nur mit kalibriertem
   Beschleunigungssensor hinaus, das Vario von Larus nur mit **Vario
   Enhanced**.
@@ -416,6 +425,40 @@ Lage, Kurs und Wind von Larus hinaus (solange Larus in Gebrauch ist).
 
 Simulator-Ergebnisse und Unterschiede zur Larus-Firmware: Abschnitt 11,
 Technik-Dokument Abschnitt 11 und `tools/sim/README.md`.
+
+### 5.5 Kursprüfung mit den GNSS-Vektoren
+
+Der Kurs kommt je nach Ausstattung aus zwei Antennen (Dual-GNSS) oder aus
+Kreisel, GNSS-Geschwindigkeit und Magnetometer (Single- und FLARM-GNSS).
+In beiden Fällen prüft sensord_fusion ihn unabhängig vom Kursfilter gegen
+die Geschwindigkeitsvektoren des GNSS: Die Geschwindigkeit über Grund ist
+die Fahrt durch die Luft in Kursrichtung plus Wind (Winddreieck). Beim
+Kreisen ändert sich die Kursrichtung, der Wind nicht; daraus lassen sich
+Wind, ein Kursversatz und ein Fahrtfaktor getrennt bestimmen (Ausgleich
+über die letzten etwa 30 s, Technik-Dokument 8.8).
+
+Geprüft werden zwei Kurse:
+
+| Kurs | Grenze | Folge bei Abweichung |
+|---|---|---|
+| zwei Antennen (nur Dual-GNSS) | über 5° (und über dem Dreifachen der Unsicherheit) für 10 s | wird nicht mehr verwendet, auch nicht von Larus, bis er 10 s lang unter 3° liegt; das Kursfilter rechnet mit GNSS-Geschwindigkeit, Kreisel und Magnetometer weiter |
+| Kurs von sensord_fusion (der gesendete) | über 8° für 10 s | Kurs und Wind werden nicht gesendet, bis er 10 s lang unter 4° liegt |
+
+Der Magnetometer-Kurs wird zusätzlich wie bisher vom Kursfilter gegen den
+GNSS-Kurs überwacht und bei Abweichung abgeschaltet (7.4).
+
+Im Geradeausflug sind Kursversatz und Wind nicht zu trennen; dort gilt das
+Ergebnis der letzten Kreise. Die Statuszeilen `Heading check` und
+`Two antennas` (6.2) zeigen Ergebnis und Alter.
+
+Simulator (je neun Flüge Single- und Dual-GNSS): Abweichung ohne Fehler
+höchstens 1,6°, kein Fehlalarm. Zwei Antennen mit 10° Fehler: erkannt beim
+nächsten Kreisen (Windenstart 39 s nach Fehlerbeginn, Streckenflug erst
+beim nächsten Bart nach 380 s; im gemischten Flug endete das Kreisen 20 s
+nach Fehlerbeginn bei geschätzten 5,7°, noch ohne Entscheidung). Der
+gesendete Kurs blieb dabei auf 0,5° genau, weil das Kursfilter die Werte schon einzeln verworfen hat.
+Larus übernahm den falschen Kurs (Fehler 4–9°) und ist deshalb nur
+Rückfall.
 
 ## 6. Bedienung
 
@@ -469,16 +512,18 @@ Das Fenster wird mit Enter (OK) geschlossen.
 |---|---|
 | `XCSoar device A` | Port 8880 verbunden · nicht verbunden |
 | `GNSS source` | Dual-GNSS (USB) · Single-GNSS (USB) · FLARM-GNSS · none |
-| `Vario` | Classic (gewählt) · Enhanced, Stufe 1 GNSS/INS (Larus) · Stufe 2 IMU/pressure · Stufe 3 Classic (mit Grund: IMU ohne Daten, wartet auf ruhigen Flug, Vergleich mit dem klassischen Vario läuft, wich ab – bis zum Neustart klassisch) |
+| `Vario` | Classic (gewählt) · Enhanced, Stufe 1 IMU/pressure · Stufe 2 GNSS/INS (Larus) · Stufe 3 Classic (mit Grund: IMU ohne Daten, wartet auf ruhigen Flug, Vergleich mit dem klassischen Vario läuft, wich ab – bis zum Neustart klassisch) |
 | `IMU` | ok · keine Daten · Lage im Panel noch nicht erkannt |
 | `Accelerometer` | kalibriert (6 Seiten) · nicht kalibriert |
 | `Mounting` | Bodenmessung · nicht gemessen (Brett als waagerecht angenommen) |
 | `XCSoar` | MC, Ballast, Mücken, QNH, wie von XCSoar gesendet |
 | `Outside air` | Außentemperatur (nur mit Sensor) |
 | `Attitude` | gesendet (IMU, vom eigenen GNSS gestützt) · gesendet · gesendet (Larus) · nicht gesendet (Gerät A nicht verbunden, nicht kalibriert, wartet …) |
-| `Larus` | nur mit USB-Empfänger: in Gebrauch, liefert das Vario der Stufe 1 (Kurs aus zwei Antennen oder GNSS + Magnetometer; Magnetometer: nicht kalibriert · aus dem Modell von sensord_fusion · gespeichert · in diesem Flug kalibriert) · läuft, Vergleich mit dem klassischen Vario und der Lage der Fusion · nicht verwendet: eine Antenne und Kurs weicht ab · wartet auf Geradeausflug oder Freigabe der Fusion · wartet auf IMU · aus (`larus_nav off` oder dreimal abgewichen) |
-| `Heading` | GPS + IMU (+ Magnetometer) (+ zwei Antennen) · Larus (nur solange die Filter von sensord_fusion nicht freigegeben sind) · noch nicht (benötigt GPS und Fahrt) |
-| `Wind` | gesendet · Larus (Mittel, wie bei `Heading`) · nicht gesendet |
+| `Larus` | nur mit USB-Empfänger: bereit (Rückfall) oder in Gebrauch, solange Stufe 1 nicht freigegeben ist (Kurs aus zwei Antennen oder GNSS + Magnetometer; Magnetometer: nicht kalibriert · aus dem Modell von sensord_fusion · gespeichert · in diesem Flug kalibriert) · läuft, Vergleich mit dem klassischen Vario und der Lage der Fusion · nicht verwendet: eine Antenne und Kurs weicht ab · wartet auf Geradeausflug oder Freigabe der Fusion · wartet auf IMU · aus (`larus_nav off` oder dreimal abgewichen) |
+| `Heading` | GPS + IMU (+ Magnetometer) (+ zwei Antennen) · Larus (nur solange die Filter von sensord_fusion nicht freigegeben sind) · nicht gesendet (weicht von den GNSS-Vektoren ab) · noch nicht (benötigt GPS und Fahrt) |
+| `Heading check` | Prüfung des Kurses gegen die GNSS-Vektoren (5.5): stimmt überein / weicht ab, mit Abweichung in Grad und Alter der letzten Prüfung · noch nicht (benötigt einen Kreis) |
+| `Two antennas` | nur mit Dual-GNSS: stimmen mit den GNSS-Vektoren überein · weichen ab, nicht verwendet · noch nicht geprüft |
+| `Wind` | gesendet · Larus (Mittel, wie bei `Heading`) · nicht gesendet (Kurs weicht von den GNSS-Vektoren ab) · nicht gesendet |
 | `USB GNSS` | Empfänger, Fix, Satelliten, Rate, Geschwindigkeitsgenauigkeit; „in use (Single-GNSS)“ / „(Dual-GNSS)“ · „good, waiting 10 s“ · „waiting for UTC (leap seconds)“ · „not good enough“ (nur mit `gnss_usb`) |
 | `GPS` | eigener Empfänger an XCSoar über Gerät A · FLARM-RMC über XCSoar-Port 8881 mit Alter in s · Port nicht verbunden · noch kein RMC |
 
@@ -745,7 +790,7 @@ SI7021/HTU21D …), verwendet sensord_fusion ihn:
   Normatmosphäre sind es etwa 5 % Dichte, also 2,5 % TAS.
 - Temperatur und Feuchte gehen mit `$PLARB` an XCSoar.
 
-Ohne Sensor wird mit der Larus-Dichte (Stufe 1) oder der Normatmosphäre
+Ohne Sensor wird mit der Larus-Dichte (eigener Empfänger) oder der Normatmosphäre
 gerechnet. Der Sensor muss die Außenluft messen (Lufteinlass, Schatten),
 nicht das Cockpit.
 
@@ -755,10 +800,11 @@ nicht das Cockpit.
 |---|---|
 | **Start im Flug** (Dienstwechsel, Neustart) | Gyro-Kalibrierung nur bei etwa 1 g und ruhiger Drehrate, sonst gilt der zuletzt am Boden gespeicherte Gyro-Nullpunkt (`sensord.gyro` neben `sensord.conf`). Die Lage richtet sich erst bei 3 s ruhigem Geradeausflug aus; bis dahin wird Stufe 3 gesendet. |
 | **Unplausible Werte** | Die Fusion startet sich selbst neu und sendet bis dahin Stufe 3. |
-| **Freigabe** | Stufe 2, Lage und Wind werden erst gesendet, wenn das neue Vario 5 s lang mit dem klassischen übereinstimmt (im Mittel auf 1 m/s). Am Boden dauert das etwa 5 s, nach einem Start im Flug 10 bis 30 s. Stufe 1 zusätzlich wie in 5.4. |
-| **Dauerüberwachung** | Weicht das neue Vario im 30-s-Mittel um mehr als 3 m/s vom klassischen ab, startet die Fusion neu. Nach dem dritten Mal bleibt bis zum nächsten Programmstart Stufe 3. |
+| **Freigabe** | Stufe 1, Lage und Wind werden erst gesendet, wenn das neue Vario 5 s lang mit dem klassischen übereinstimmt (im Mittel auf 1 m/s). Am Boden dauert das etwa 5 s, nach einem Start im Flug 10 bis 30 s. Stufe 2 (Larus) zusätzlich wie in 5.4. |
+| **Dauerüberwachung** | Weicht das neue Vario im 30-s-Mittel um mehr als 3 m/s vom klassischen ab, startet die Fusion neu. Nach dem dritten Mal bleibt bis zum nächsten Programmstart Stufe 2 (Larus, falls in Gebrauch) oder Stufe 3. |
 | **IMU liefert nichts oder hängt** | Nach 0,5 s ohne Daten oder 0,25 s mit immer gleichen Werten gilt Stufe 3. sensord_fusion versucht nach 5 s, 30 s und 2 min, den Chip neu einzurichten. |
-| **USB-Empfänger fällt aus oder wird abgezogen** | sofort Stufe 2 und FLARM-GNSS; XCSoar übernimmt die Position vom FLARM. |
+| **USB-Empfänger fällt aus oder wird abgezogen** | sofort FLARM-GNSS; das Vario bleibt in Stufe 1, Larus (Stufe 2) hält an; XCSoar übernimmt die Position vom FLARM. |
+| **Kurs weicht von den GNSS-Vektoren ab** | Zwei Antennen: deren Kurs wird nicht mehr verwendet, bis er wieder übereinstimmt. Kurs von sensord_fusion: Kurs und Wind werden nicht gesendet, bis er wieder übereinstimmt (5.5). |
 | **Windenstart** | Die Fusion läuft durch (im Simulator bis 22 m/s Steigen geprüft). Beim Anrollen entsteht ein Lagefehler von etwa 4°, der im Steigflug wieder verschwindet. |
 | **FLARM/GPS fällt aus** | Vario und Lage laufen unverändert weiter. Der Kurs hält sich mit Magnetometer; ohne Magnetometer gilt er nach etwa 2 min als ungültig. Wind wird nach 30 s nicht mehr gesendet; XCSoar zeigt den letzten Wind noch 10 min. Kehrt das GPS zurück, ist alles sofort wieder verfügbar. |
 | **Magnetometer** | Mit Bodenkalibrierung (7.4) ab dem Start in Gebrauch, sonst kalibriert es sich im Kreisflug gegen den GPS-Kurs und schaltet sich nach einem Vollkreis ein. Bei mehr als 15° Abweichung oder 25 % Feldstärkeänderung schaltet es sich ab, nach 30 s ohne Auffälligkeiten wieder ein. Nach 120 s im abgeschalteten Zustand wird es neu gelernt. |
@@ -783,7 +829,7 @@ wichtigsten Schlüssel:
 | `larus_output [port]` | 8880 | Gerät A: alle Daten an XCSoar und der Rückkanal |
 | `gnss_input [port]` | 8881 | FLARM-GNSS von XCSoar (Gerät D) |
 | `gnss_usb auto\|off\|<gerät>` | `auto` | eigener u-blox-Empfänger (5.4); `auto` = `/dev/gnss-ublox` |
-| `larus_nav on\|off` | `on` | mit Single-/Dual-GNSS den Larus-Navigator verwenden (Stufe 1) |
+| `larus_nav on\|off` | `on` | mit Single-/Dual-GNSS den Larus-Navigator als Rückfall verwenden (Stufe 2) |
 | `imu_mag on\|off` | on | Magnetometer verwenden |
 | `imu_autocal on\|off` | on | Selbstkalibrierung ohne Befehl (sechs Seiten, Roll-Versatz im Flug); die Befehle aus 7.1/7.2/7.4 wirken immer |
 | `imu_require_cal on\|off` | on | Lage und Wind erst nach der Kalibrierung des Beschleunigungssensors senden |
@@ -853,14 +899,21 @@ Versuchsprotokolle und Ergebnisse: `tools/sim/README.md`.
   `raw_log` und zunächst **Vario Classic** vorgesehen, danach die Auswertung
   der Logs.
 - **Vario mit eigenem Empfänger – kein Verfahren überall am besten:** Im
-  Simulator (Single-GNSS, air1s) ist Stufe 2 nach dem Windenstart
-  (0,21–0,24 gegen 0,30–0,32 m/s) und im gemischten Flug (0,34–0,36 gegen
-  0,67 m/s) besser, Stufe 1 (Larus) bei starken waagerechten Böen
-  (0,31–0,38 gegen 0,68–0,82 m/s); im Streckenflug liegen beide gleich
-  (0,32–0,36 m/s). Drei Verfahren für eine selbsttätige Gewichtung beider
-  Varios wurden untersucht und verworfen (`tools/sim/README.md`). Derzeit
-  gilt die Reihenfolge Stufe 1 vor Stufe 2; sie ist im Flugversuch zu
-  prüfen.
+  Simulator (Single-GNSS, air1s) ist das Vario von sensord_fusion nach dem
+  Windenstart (0,21–0,24 gegen 0,30–0,32 m/s), im gemischten Flug
+  (0,34–0,36 gegen 0,67 m/s) und im Streckenflug (0,32–0,34 gegen
+  0,35–0,36 m/s) näher am wahren Steigen, das GNSS/INS-Vario von Larus bei
+  starken waagerechten Böen (0,31–0,38 gegen 0,68–0,82 m/s). Deshalb ist
+  sensord_fusion Stufe 1 und Larus Stufe 2. Drei Verfahren für eine
+  selbsttätige Gewichtung beider Varios wurden untersucht und verworfen
+  (`tools/sim/README.md`). Die Reihenfolge ist im Flugversuch zu prüfen.
+- **Kursprüfung (5.5):** Sie braucht Kreisflug; im Geradeausflug lässt
+  sich ein Kursfehler nicht vom Wind trennen, es gilt die letzte Prüfung.
+  Ein Fehler der zwei Antennen zwischen etwa 1° und 4° wird nicht erkannt
+  (darüber verwirft das Kursfilter die Werte ohnehin einzeln). Im
+  Simulator gibt es keinen Schiebewinkel; im Flug verschiebt ein
+  Schiebewinkel im Kreis das Ergebnis. Die Grenzen (5° Antennen, 8° Filter)
+  sind deshalb im Flugversuch zu prüfen.
 - **Magnetometer:** Das Kursfilter von sensord_fusion lernt Verschiebung und
   Kursversatz, aber keine richtungsabhängige Verzerrung durch Eisen direkt
   am Board. Die 3D-Magnetometer-Kalibrierung von Larus ist für FLARM-GNSS
@@ -883,7 +936,7 @@ Versuchsprotokolle und Ergebnisse: `tools/sim/README.md`.
   Ballast kommt als Anteil, nicht als Überladung; deshalb die Schlüssel
   `fusion_mass` und `fusion_ballast_max`.
 - **Bekannte Schwächen:** 3–5° Nickfehler beim Anrollen (verschwindet im
-  Steigflug); ein blockiertes Staurohr macht Stufe 2 unkompensiert; ein
+  Steigflug); ein blockiertes Staurohr macht Stufe 1 unkompensiert; ein
   Sprung im Gyro-Nullpunkt wird erst nach etwa 95 s erkannt.
 
 ## 12. Herkunft und Lizenzen
@@ -919,7 +972,7 @@ Literaturverzeichnis stehen im Technik-Dokument, Abschnitt 15. Kurzfassung:
   Lizenz. Änderungen gegenüber Larus: automatische Auslösung statt
   Menübefehl, weiteres Fangband und Schräglagenkorrektur bei den sechs
   Lagen, Speicherung in einer Datei, Plausibilitätsprüfungen.
-- **Larus-Navigator (Stufe 1, Single-/Dual-GNSS):** Die Quellen in `larus/`
+- **Larus-Navigator (Stufe 2, Single-/Dual-GNSS):** Die Quellen in `larus/`
   stammen **unverändert** aus sw_algorithms_lib (Stand ff3db42, Copyright
   Dr. Klaus Schaefer und Larus-Mitwirkende, GPL-3.0-or-later; Liste in
   `larus/README.md`). Enthalten sind Matrixfunktionen aus ARM CMSIS-DSP

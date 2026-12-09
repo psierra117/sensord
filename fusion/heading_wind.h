@@ -50,6 +50,8 @@
 
 #include <stdbool.h>
 
+#include "heading_check.h"
+
 #define HW_NX 12
 enum { HW_PSI, HW_BPSI, HW_WN, HW_WE, HW_MN, HW_ME, HW_MD, HW_BX, HW_BY, HW_BZ, HW_DM, HW_LAT };
 
@@ -124,6 +126,16 @@ typedef struct {
 	unsigned long gnss_used;
 	int gnss_reject_run;
 
+	// check of the headings against the GNSS vectors (heading_check.h):
+	// the heading of this filter (with the magnetometer and the antennas)
+	// and the heading of two antennas alone; a bad antenna heading is not used
+	t_heading_check check_out;
+	t_heading_check check_dual;
+	float dual_heading;      // rad, last heading of two antennas ...
+	double dual_t;           // ... its time (history time base)
+	double dual_psi_int;     // ... and the heading integral then
+	bool dual_seen;
+
 	// --- outputs ---
 	bool heading_valid;
 	bool wind_valid;
@@ -150,13 +162,18 @@ int hw_update_gnss(t_heading_wind *hw, float vn, float ve);
 void hw_set_mag_prior(t_heading_wind *hw, const float bias[3], bool vertical, const float earth_ned[3]);
 
 // heading of two GNSS antennas on the longitudinal axis (rad, true
-// north), latency (s), sigma (rad). Returns 1 if used.
+// north), latency (s), sigma (rad). Returns 1 if used; not used while it
+// deviates from the GNSS vectors (check_dual).
 int hw_update_heading(t_heading_wind *hw, float heading, float latency, float sigma);
 
 // magnetometer in the body frame (uT). Returns 1 if used.
 int hw_update_mag(t_heading_wind *hw, const float m_body[3]);
 
 const char *hw_mag_state_name(int state);
+
+// the heading of the filter deviates from the GNSS vectors: neither heading
+// nor wind should be sent
+bool hw_heading_bad(const t_heading_wind *hw);
 
 // wind for display: direction it comes from (deg, 0..360) and speed (km/h)
 void hw_wind_from(const t_heading_wind *hw, float *dir_deg, float *speed_kmh);

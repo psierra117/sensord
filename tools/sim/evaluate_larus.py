@@ -11,8 +11,8 @@ TE vario RMS against the true TE vario smoothed over 1 s and against the
 air mass (as evaluate.py "air1s"), wind vector RMS error (m/s); all after
 SKIP seconds while Larus is in use (released). "ours" is our fusion (with
 -G aided by the receiver as in sensord_fusion, -F 0: as with FLARM-GNSS);
-"sent" is what XCSoar gets while Larus is in use (attitude, heading and
-wind from ours, the vario of stage 1 from Larus). Also: "use" = share of the airborne time after
+"sent" is what XCSoar gets while Larus is in use (attitude, heading,
+wind and the vario of stage 1 from ours; Larus is the fallback). Also: "use" = share of the airborne time after
 SKIP in which Larus is in use, "rmax"/"pmax" = largest roll/pitch error
 while in use (what XCSoar would show), "first" = first time in use (s).
 """
@@ -62,7 +62,7 @@ def main():
             ("ours", "roll_deg", "pitch_deg", "heading_deg", "te_new", "wind_n", "wind_e"),
             ("larus", "l_roll_deg", "l_pitch_deg", "l_heading_deg", "l_vario", "l_wind_n", "l_wind_e"),
             ("larus_avg", None, None, None, "l_vario_avg", "l_wind_avg_n", "l_wind_avg_e"),
-            ("sent", "roll_deg", "pitch_deg", "heading_deg", "l_vario", "wind_n", "wind_e")):
+            ("sent", "roll_deg", "pitch_deg", "heading_deg", "te_new", "wind_n", "wind_e")):
         r = dict(name=name)
         r["roll"] = rms(rp[roll][k] - tr["roll_deg"][k]) if roll else float("nan")
         r["pitch"] = rms(rp[pitch][k] - tr["pitch_deg"][k]) if pitch else float("nan")

@@ -613,3 +613,41 @@ prototypes, not in the repository):
 
 Larus is worse in `mixed` while circling and in straight flight alike
 (0.65–0.69); ours is worse only with strong horizontal gusts.
+
+## Vario order and heading check (2026-12-09)
+
+**Vario order.** Decision: the vario closest to the true climb is the
+default. From the table above ours is better after the winch launch, in
+mixed and in xc, Larus only in strong horizontal gusts. sensord_fusion now
+sends our vario as stage 1 and the Larus navigator as stage 2 (fallback
+while ours is not released); `evaluate_larus.py` "sent" uses `te_new`.
+
+**Heading check** (`fusion/heading_check.c`, in `heading_wind.c`): wind
+triangle fit with forgetting (tau 30 s) of a tested heading against the
+GNSS velocity (1 Hz): v = R(-e) k R(psi) a + w, linear in (k cos e,
+k sin e, wn, we). Tested: the heading of two antennas (bad > 5 deg: not
+used by the filter nor by Larus) and the filter heading (bad > 8 deg: no
+heading or wind sent); both also > 3 sigma for 10 s. Only observable while
+circling. `fusion_replay` columns `hc_out,hc_out_deg,hc_dual,hc_dual_deg`
+(state 0 unknown, 1 ok, 2 bad; negative -state-1 while not observable),
+parameters `-p hc_tau=…` etc.
+
+Standard setup (nine flights each, Single and Dual): largest offset while
+observable 1.6 deg (Single winch3), 1.0 deg Dual; no false alarm; heading,
+wind and vario results identical to before. The simulator has no
+sideslip; in flight a sideslip while circling adds to the offset.
+
+Faults (`simulate.py --dgnss-offset T0 DEG`, `--mag-disturb T0 T1`):
+
+| run | fault | antennas bad after | heading / wind ours | heading / wind Larus |
+|---|---|---|---|---|
+| winch1 Dual | +10 deg from 120 s | 39 s | 0.51 deg / 0.28 m/s (no fault 0.08 / 0.27) | 4.35 / 1.63 (1.59 / 0.64) |
+| xc1 Dual | +10 deg from 300 s | 380 s (next thermal) | 0.47 / 0.47 (0.07 / 0.35) | 8.69 / 4.92 (1.40 / 0.54) |
+| mixed1 Dual | +10 deg from 200 s | not decided (run ends 20 s later at 5.7 deg) | 0.17 / 0.35 (0.10 / 0.35) | 6.59 / 3.52 (1.84 / 0.63) |
+| mixed1 Single | magnetometer 200–900 s | – | filter check ok, max 0.8 deg | – |
+| winch1 Single | magnetometer 120–2000 s | – | filter check ok, max 0.4 deg | – |
+
+Our filter was protected before the check decided: its chi^2 gate (16,
+sigma 1 deg) rejects antenna headings more than about 4 deg off one by
+one. Offsets of about 1–4 deg pass the gate and are below the check's
+limit. Larus takes the wrong antenna heading until the check decides.

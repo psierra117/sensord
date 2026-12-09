@@ -25,7 +25,7 @@ nennt für jedes Verfahren seine Herkunft und die zugrunde liegende Literatur.
 8. Kurs- und Windschätzung
 9. Kalibrierverfahren
 10. Eigener GNSS-Empfänger
-11. Larus-Navigator (Vario-Stufe 1)
+11. Larus-Navigator (Vario-Stufe 2)
 12. Stufenwahl und Ausgabe an XCSoar
 13. Rückfallverhalten
 14. Werkzeuge zur Prüfung
@@ -61,6 +61,7 @@ sensord liefern hPa (Faktor 100 an den Übergabestellen).
 | `fusion/mpu9150.c` | Treiber MPU-9150 (FIFO, 100 Hz) und AK8975 (Magnetometer, 10 Hz), Achsenzuordnung, Gyro-Nullpunkt beim Start |
 | `fusion/vario_fusion.c` | Lage (komplementäres Filter) und Kalman-Filter des Vertikalkanals |
 | `fusion/heading_wind.c` | erweitertes Kalman-Filter für Kurs, Wind und Magnetometer-Modell |
+| `fusion/heading_check.c` | Prüfung eines Kurses gegen die GNSS-Geschwindigkeitsvektoren (Winddreieck) |
 | `fusion/imu_cal.c`, `fusion/imu_eeprom.c` | Kalibrierung des Beschleunigungssensors, Einbaulage, Speicherung |
 | `fusion/mag_ground.c` | Magnetometer-Bodenkalibrierung |
 | `fusion/usb_gnss.c` | eigener u-blox-Empfänger (UBX-Protokoll) |
@@ -120,13 +121,13 @@ führt zum Verwerfen des Satzes, nicht zum Warten.
  MS5611 TEK ─────40 Hz─┼─► Glitch-Komp. ─┬─► Kalman 1D (klassisch) ───────────── Stufe 3 ──┐
  AMS5915 q ──────80 Hz─┘   (klassisch)    │                                                  │
                                            └─► Druckhöhe, TAS ─┐                              │
- MPU-9150 f, ω ─100 Hz─► Achsen, Gyro-NP, ─┬─► AHRS (Mahony) ─┼─► Kalman Vertikalkanal ─ Stufe 2 ─┼─► $PLARV 20 Hz
+ MPU-9150 f, ω ─100 Hz─► Achsen, Gyro-NP, ─┬─► AHRS (Mahony) ─┼─► Kalman Vertikalkanal ─ Stufe 1 ─┼─► $PLARV 20 Hz
                          Beschl.-Kal.,     │                  │                                  │
                          Einbaulage        │                  └─► EKF Kurs/Wind ──────────────┬──┼─► $PLARA 10 Hz
  AK8975 m ──────10 Hz─► Achsen ────────────┴──────────────────────► (Magnetometer) ──────────┤  │   $PLARW 1 Hz
                                                                                               │  │
  FLARM ─► XCSoar ─► NMEA output (TCP 8881) ─► $GPRMC (1 Hz) ─► EKF Kurs/Wind (GNSS)           │  │
- u-blox (USB) ─► NAV-PVT 10 Hz ─┬─► Larus-Navigator ─► Vario ─────────────────────── Stufe 1 ─────┘
+ u-blox (USB) ─► NAV-PVT 10 Hz ─┬─► Larus-Navigator ─► Vario ─────────────────────── Stufe 2 ─────┘
                                 ├─► 10 Hz an AHRS (Schwerkraft aus der Geschwindigkeitsänderung)
                                 ├─► 10 Hz Kurs aus zwei Antennen an EKF Kurs/Wind (Dual-GNSS)
                                 ├─► 1 Hz Geschwindigkeit an EKF Kurs/Wind
@@ -416,8 +417,8 @@ Verfahren von einer rein pneumatischen TEK-Kompensation.
 | Divergenz | \|TE\| oder \|v_z\| > 40 m/s, Lage oder Ausgabe nicht endlich | Neustart der Fusion |
 | hängender Sensor | 20 Durchläufe (0,25 s) in Folge bitgleiche Werte von f oder ω | Neustart, bis die Werte wieder wechseln |
 | keine IMU-Daten | 40 Durchläufe (0,5 s) ohne FIFO-Daten | Neustart; Neueinrichtung des Chips nach 5 s, 30 s, 2 min |
-| Freigabe | Differenz zum klassischen Vario, geglättet τ = 3 s, 5 s lang unter 1 m/s | Stufe 2, Lage und Wind werden gesendet |
-| Dauerüberwachung | Differenz, geglättet τ = 30 s, über 3 m/s | Neustart; nach drei Neustarts bis zum Programmende Stufe 3 |
+| Freigabe | Differenz zum klassischen Vario, geglättet τ = 3 s, 5 s lang unter 1 m/s | Stufe 1, Lage und Wind werden gesendet |
+| Dauerüberwachung | Differenz, geglättet τ = 30 s, über 3 m/s | Neustart; nach drei Neustarts bis zum Programmende Stufe 2 (Larus, falls in Gebrauch) oder 3 |
 
 Das klassische Vario (Kalman-Filter auf den TEK-Druck, unverändert) ist
 damit ein unabhängiger Vergleichskanal (analytische Redundanz). Die Schwellen
@@ -520,6 +521,42 @@ GNSS-Messung jünger als 30 s und Betrag unter 60 m/s.
 Ein Kursfehler Δψ erzeugt einen Querwindfehler von etwa v · Δψ: 1° bei
 100 km/h entspricht 0,48 m/s. Deshalb ist der Kurs die bestimmende Größe für
 den Wind im Geradeausflug.
+
+### 8.8 Prüfung gegen die GNSS-Vektoren
+
+`fusion/heading_check.c`, unabhängig vom EKF. Geprüft wird ein Kurs ψ_t
+(Kurs der zwei Antennen oder der Kurs des EKF vor der jeweiligen
+GNSS-Messung). Ist er um e versetzt und die Fahrt um einen Faktor k, gilt
+mit p = R(ψ_t) · a (Luftgeschwindigkeit a im Kurssystem, wie in 8.3, mit
+ψ_t gedreht) das Winddreieck
+
+```
+v_N =  c · p_N + s · p_E + w_N        c = k cos e
+v_E = −s · p_N + c · p_E + w_E        s = k sin e
+```
+
+Das ist linear in (c, s, w_N, w_E). Je GNSS-Geschwindigkeit (1 Hz) werden
+die Normalgleichungen mit Vergessensfaktor exp(−Δt/τ), τ = 30 s,
+fortgeschrieben und gelöst; e = atan2(s, c), k = √(c² + s²). Der Kurs der
+zwei Antennen wird dazu mit dem Kreisel auf den Zeitpunkt der
+GNSS-Geschwindigkeit fortgeschrieben (höchstens 0,5 s).
+
+| Größe | Wert |
+|---|---|
+| beobachtbar | mindestens 15 (gewichtete) Messungen und Länge des mittleren Kurs-Einheitsvektors unter 0,5 (Kreisflug) |
+| Unsicherheit σ_e | aus der Restvarianz und (AᵀA)⁻¹, Varianz ×5 wegen der zeitlich korrelierten Reste |
+| zwei Antennen | schlecht bei \|e\| > 5° und > 3 σ_e für 10 s, gut bei \|e\| < 3° für 10 s; schlecht: `hw_update_heading` verwirft den Kurs, Larus erhält ihn nicht |
+| Kurs des EKF | schlecht bei \|e\| > 8° und > 3 σ_e für 10 s, gut bei \|e\| < 4° für 10 s; schlecht: Kurs und Wind werden nicht gesendet |
+| erste Prüfung | gut sofort, schlecht nach 10 s |
+
+Im Geradeausflug ist e nicht vom Wind zu trennen; der letzte Zustand
+bleibt. Antennenfehler über etwa 4° verwirft schon das Innovationstor des
+EKF Wert für Wert (χ² 16, σ 1°); die Prüfung sorgt dafür, dass ein
+dauerhaft falscher Antennenkurs auch nach einer Pause im Tor nicht wieder
+einfließt, und hält ihn von Larus fern. Fehler zwischen etwa 1° und 4°
+erkennt sie nicht. Ein Schiebewinkel im Kreisflug geht als Versatz in e
+ein; der Simulator kennt keinen Schiebewinkel. Ergebnisse:
+`tools/sim/README.md`, „Heading check“.
 
 ## 9. Kalibrierverfahren
 
@@ -656,7 +693,7 @@ Verwendung in den Filtern von sensord_fusion:
 
 Das Replay rechnet mit `-G` ebenso (Voreinstellung `-F 36`).
 
-## 11. Larus-Navigator (Vario-Stufe 1)
+## 11. Larus-Navigator (Vario-Stufe 2)
 
 ### 11.1 Anbindung
 
@@ -692,7 +729,7 @@ falsche Lage.
 
 | Prüfung | Kriterium | Folge |
 |---|---|---|
-| Freigabe | 5 s lang: Vario-Differenz zum klassischen Vario (τ = 3 s) unter 1 m/s, Roll- und Nickdifferenz zur Fusion (τ = 3 s) unter 5°; mit einer Antenne zusätzlich Magnetometer-Kalibrierung vorhanden | Stufe 1 |
+| Freigabe | 5 s lang: Vario-Differenz zum klassischen Vario (τ = 3 s) unter 1 m/s, Roll- und Nickdifferenz zur Fusion (τ = 3 s) unter 5°; mit einer Antenne zusätzlich Magnetometer-Kalibrierung vorhanden | Stufe 2 bereit (Rückfall) |
 | eine Antenne | Kursdifferenz zum EKF (τ = 3 s) 5 s lang unter 3° | Larus-Vario in Gebrauch; über 6° sofort zurückgehalten |
 | Lagesprung | Roll- oder Nickdifferenz (τ = 3 s) über 8° | sofort zurückgehalten, erneute Freigabe nach 5 s Übereinstimmung |
 | Dauer | Vario-Differenz (τ = 30 s) über 3 m/s oder Lagedifferenz über 10° | Neustart; nach drei Neustarts aus, bis der Empfänger erneut in Gebrauch kommt |
@@ -715,13 +752,18 @@ Magnetometer-Modell des EKF. Grund: Im Simulator war die erste
 
 ```
 Vario Classic gewählt                         → Stufe 3
-sonst: Larus in Gebrauch (11.3)               → Stufe 1
-sonst: Fusion ausgerichtet und freigegeben    → Stufe 2
+sonst: Fusion ausgerichtet und freigegeben    → Stufe 1
+sonst: Larus in Gebrauch (11.3)               → Stufe 2
 sonst                                         → Stufe 3
 ```
 
-Die Reihenfolge von Stufe 1 und 2 ist eine Annahme: Im Simulator ist keine
-der beiden überall genauer (Anleitung Abschnitt 11, `tools/sim/README.md`).
+Grundlage der Reihenfolge ist der Simulator (Single-GNSS, air1s,
+`tools/sim/README.md`, „Vario order“): Das Vario von sensord_fusion war
+nach dem Windenstart (0,21–0,24 gegen 0,30–0,32 m/s), im gemischten Flug
+(0,34–0,36 gegen 0,67) und im Streckenflug (0,32–0,34 gegen 0,35–0,36)
+genauer, Larus nur bei starken waagerechten Böen (0,31–0,38 gegen
+0,68–0,82). Keines ist überall genauer; die Reihenfolge ist im Flugversuch
+zu prüfen.
 
 ### 12.2 Lage, Kurs und Wind
 
@@ -731,6 +773,8 @@ Unabhängig von der Vario-Wahl, nur mit kalibriertem Beschleunigungssensor
 ```
 Fusion ausgerichtet und freigegeben   → Lage aus 5, Kurs und Wind aus 8
                                         (mit eigenem Empfänger gestützt, 5.5, 10)
+                                        Kurs weicht von den GNSS-Vektoren ab (8.8)
+                                          → kein Kurs, kein Wind
                                         Wind ungültig, Larus in Gebrauch → Larus-Wind
 sonst: Larus in Gebrauch              → Lage, Kurs, Wind von Larus
 sonst                                 → nichts
@@ -759,11 +803,13 @@ QNH).
 
 | Ereignis | Wirkung |
 |---|---|
-| Fusion nicht ausgerichtet oder nicht freigegeben | Stufe 3; keine Lage und kein Wind |
+| Fusion nicht ausgerichtet oder nicht freigegeben | Stufe 2, wenn Larus in Gebrauch ist (dann Lage, Kurs und Wind von Larus), sonst Stufe 3 ohne Lage und Wind |
 | IMU hängt oder liefert nichts | Stufe 3 nach 0,25 s bzw. 0,5 s |
-| Dauerhafte Abweichung zum klassischen Vario | Neustart, nach drei Neustarts Stufe 3 bis zum Programmende |
-| Empfänger schlecht, stumm oder abgezogen | ungültige Position an XCSoar; Stufe 2; FLARM-GNSS |
-| Larus weicht ab | zurückgehalten oder Neustart (11.3), Vario Stufe 2; Lage, Kurs und Wind unberührt |
+| Dauerhafte Abweichung zum klassischen Vario | Neustart, nach drei Neustarts bis zum Programmende Stufe 2 (Larus, falls in Gebrauch) oder 3 |
+| Empfänger schlecht, stumm oder abgezogen | ungültige Position an XCSoar; Stufe 1 weiter, Larus hält an; FLARM-GNSS |
+| Larus weicht ab | zurückgehalten oder Neustart (11.3); Vario, Lage, Kurs und Wind von sensord_fusion unberührt |
+| Kurs zweier Antennen weicht von den GNSS-Vektoren ab | nicht mehr verwendet (EKF und Larus), bis er wieder übereinstimmt (8.8) |
+| Kurs von sensord_fusion weicht von den GNSS-Vektoren ab | Kurs und Wind nicht gesendet, bis er wieder übereinstimmt (8.8) |
 | GNSS fällt ganz aus | Kurs aus Gyro und Magnetometer; Wind nach 30 s nicht mehr gesendet |
 | Magnetometer gestört | aus, Kurs aus GNSS und Gyro; Wiedereinschalten nach 30 s Übereinstimmung |
 | XCSoar nicht verbunden | Messung läuft weiter; Verbindungsversuch alle 2 s |
@@ -817,6 +863,7 @@ Versuchsprotokolle: `tools/sim/README.md`.
 | Innovationstor (χ², NIS) | `vario_fusion.c`, `heading_wind.c` | Standardverfahren | [BarShalom] |
 | Verzögerte Messungen über Zustandsverlauf, Verzögerung als Zustand | `heading_wind.c` | Standardverfahren | [BarShalom2002], [Groves] |
 | Windschätzung aus GNSS-Geschwindigkeit, Fahrt und Kurs (Winddreieck) | `heading_wind.c` | Standardverfahren | [Langelaan], [Groves] |
+| Kursversatz und Fahrtfaktor aus dem Winddreieck im Kreisflug (Ausgleichsrechnung) | `fusion/heading_check.c` | Standardverfahren, angepasst: Kursversatz als Prüfgröße | [Lenschow], [Cho]; Ausgleich mit Vergessensfaktor: [Ljung] |
 | Magnetometer-Kurs mit Neigungsausgleich, Störfeld (hard iron) | `heading_wind.c` | Standardverfahren | [Caruso] |
 | Kreis-/Ellipsenausgleich, Deviationsbestimmung durch Drehen am Boden | `fusion/mag_ground.c` | Standardverfahren | [Gander], [FAA4313] |
 | Energiehöhe h + v²/(2g), TE-Vario, TEK-Druck p_s − k q | `vario_fusion.c` | Grundlagen der Flugmechanik | [Anderson] |
@@ -861,6 +908,10 @@ Versuchsprotokolle: `tools/sim/README.md`.
 - **[ISA]** ICAO: *Manual of the ICAO Standard Atmosphere*, Doc 7488;
   ISO 2533:1975 *Standard Atmosphere.*
 - **[Isermann]** R. Isermann: *Fault-Diagnosis Systems.* Springer, 2006.
+- **[Cho]** A. Cho, J. Kim, S. Lee, C. Kee: *Wind Estimation and Airspeed
+  Calibration using a UAV with a Single-Antenna GPS Receiver and Pitot
+  Tube.* IEEE Transactions on Aerospace and Electronic Systems 47 (1),
+  2011.
 - **[Kalman]** R. E. Kalman: *A New Approach to Linear Filtering and
   Prediction Problems.* Transactions of the ASME, Journal of Basic
   Engineering 82, 1960.
@@ -872,6 +923,11 @@ Versuchsprotokolle: `tools/sim/README.md`.
   Copyright 2021–2026 Dr. Klaus Schaefer und Mitwirkende, GPL-3.0-or-later.
 - **[LarusNMEA]** larus-breeze: *Larus NMEA Protocol*,
   https://github.com/larus-breeze/doc_larus (CC-BY-SA-4.0).
+- **[Lenschow]** D. H. Lenschow: *Aircraft Measurements in the Boundary
+  Layer.* In: D. H. Lenschow (Hrsg.), *Probing the Atmospheric Boundary
+  Layer.* American Meteorological Society, 1986.
+- **[Ljung]** L. Ljung, T. Söderström: *Theory and Practice of Recursive
+  Identification.* MIT Press, 1983.
 - **[Mahony]** R. Mahony, T. Hamel, J.-M. Pflimlin: *Nonlinear
   Complementary Filters on the Special Orthogonal Group.* IEEE Transactions
   on Automatic Control 53 (5), 2008.

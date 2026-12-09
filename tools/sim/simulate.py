@@ -305,7 +305,7 @@ def mount_matrix(spec):
 def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_noise=SIG_ACC, cla=CL_ALPHA,
         vib_freq=0.0, vib_acc=0.0, vib_rot=0.0, flex=0.0,
         mag_disturb=None, gnss_dt=GNSS_DT, gnss_latency=GNSS_LATENCY, no_mag=False, acc_bias_sig=0.15, device=None,
-        gnss10=False, dgnss=False):
+        gnss10=False, dgnss=False, dgnss_offset=None):
     rng = random.Random(seed)
     duration, air_cfg, pilot = scenario(name)
     air = Air(rng, **air_cfg)
@@ -556,7 +556,8 @@ def run(name, prefix, seed, tilt=0.0, aoa0=ALPHA0, tek_factor=TEK_FACTOR, acc_no
                 hmsl = old[3] + pos_err[2]
                 hdg = ""
                 if dgnss:
-                    hdg = "%.2f" % ((old[7] + rng.gauss(0, SIG_DGNSS_HDG)) % 360.0)
+                    off = dgnss_offset[1] if dgnss_offset is not None and t >= dgnss_offset[0] else 0.0
+                    hdg = "%.2f" % ((old[7] + off + rng.gauss(0, SIG_DGNSS_HDG)) % 360.0)
                 gnss10_file.write("%.6f,%.8f,%.8f,%.2f,%.2f,%.3f,%.3f,%.3f,0.15,1.2,18,3,%s\n" % (
                     t, lat, lon, hmsl, hmsl + 47.5, old[4] + rng.gauss(0, SIG_GNSS10_V),
                     old[5] + rng.gauss(0, SIG_GNSS10_V), old[6] + rng.gauss(0, SIG_GNSS10_VD), hdg))
@@ -640,10 +641,12 @@ def main():
     ap.add_argument("--device", type=int, default=None, help="device number: accelerometer offset independent of the seed")
     ap.add_argument("--gnss10", action="store_true", help="own receiver at 10 Hz: also write OUT_PREFIX.gnss.csv")
     ap.add_argument("--dgnss", action="store_true", help="with --gnss10: heading from two antennas")
+    ap.add_argument("--dgnss-offset", type=float, nargs=2, metavar=("T0", "DEG"),
+                    help="fault: heading of two antennas off by DEG from T0 (s) on")
     a = ap.parse_args()
     run(a.scenario, a.prefix, a.seed, a.tilt, math.radians(a.aoa0), a.tek_factor, a.acc_noise, a.cla,
         a.vib_freq, a.vib_acc, a.vib_rot, a.flex, a.mag_disturb, a.gnss_dt, a.gnss_latency, a.no_mag, a.acc_bias, a.device,
-        a.gnss10 or a.dgnss, a.dgnss)
+        a.gnss10 or a.dgnss, a.dgnss, a.dgnss_offset)
 
 
 if __name__ == "__main__":
