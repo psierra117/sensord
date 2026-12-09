@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The openvario project
 """Our fusion against Larus over the whole airborne time, per quantity.
 
 Usage: evaluate_all.py TRUTH.csv REPLAY.csv [--skip 60] [--name RUN] [--header]

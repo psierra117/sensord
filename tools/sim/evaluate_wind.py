@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The openvario project
 """Compare heading and wind of fusion_replay with the simulator truth.
 
 Usage: evaluate_wind.py TRUTH.csv REPLAY.csv [--plot OUT.png] [--quiet]

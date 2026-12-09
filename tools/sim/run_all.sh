@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The openvario project
 # Simulate all scenarios, replay them and print the metrics.
 # usage: tools/sim/run_all.sh OUTDIR [fusion_replay options]
 set -e

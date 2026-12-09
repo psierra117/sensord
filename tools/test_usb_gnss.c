@@ -1,4 +1,23 @@
 /*
+	sensord - Sensor Interface for XCSoar Glide Computer - http://www.openvario.org/
+    Copyright (C) 2014-2026  The openvario project
+    A detailed list of copyright holders can be found in the file "AUTHORS"
+
+    This program is free software; you can redistribute it and/or
+    modify it under the terms of the GNU General Public License
+    as published by the Free Software Foundation; either version 3
+    of the License, or (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program; if not, see <http://www.gnu.org/licenses/>.
+*/
+
+/*
  * Test of fusion/usb_gnss.c without hardware: a pseudo terminal plays the
  * u-blox receiver (NAV-PVT at 10 and 5 Hz, bad accuracy, unplugging).
  * make test_usb_gnss && ./test_usb_gnss
@@ -62,7 +81,7 @@ int main(void)
 		if (g.active && !k) { k = i; }
 	}
 	printf("  active after %d fixes (%.1f s), rate %.0f Hz\n", k, k / 10.0, g.rate);
-	CHECK(k >= 105 && k <= 110, "10 Hz mode 10 s after the 8-Hz rate was reached");
+	CHECK(k >= 105 && k <= 110, "in use 10 s after the 8-Hz rate was reached");
 	CHECK(g.fix.lat > 48.49 && g.fix.lat < 48.50 && g.fix.vd < -0.99 && g.fix.vd > -1.01, "NAV-PVT decoded");
 
 	char s[128];

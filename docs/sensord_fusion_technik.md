@@ -1,0 +1,867 @@
+# sensord_fusion – Funktionsweise, Datenpfade und Algorithmen
+
+Stand: 2026-12-09 · Branch `sensord-fusion` des sensord-Repositorys
+
+Dieses Dokument beschreibt die internen Abläufe von sensord_fusion: welche
+Daten wann gelesen werden, welche Wege sie nehmen, welche Schätzverfahren sie
+verarbeiten und welche Prüfungen über die Ausgabe entscheiden. Die Bedienung
+steht in der Anleitung [`sensord_fusion.md`](sensord_fusion.md). Abschnitt 15
+nennt für jedes Verfahren seine Herkunft und die zugrunde liegende Literatur.
+
+> **Status:** Alle angegebenen Güten stammen aus dem Simulator
+> (`tools/sim/`). Eine Erprobung auf der Hardware und im Flug steht aus.
+> Zahlenwerte von Parametern sind die Voreinstellungen im Quelltext; die
+> Quelltextstellen sind jeweils angegeben.
+
+## Inhalt
+
+1. Begriffe und Koordinatensysteme
+2. Programmaufbau und Zeitablauf
+3. Datenpfade
+4. Vorverarbeitung der Sensordaten
+5. Lageschätzung (AHRS)
+6. Vertikalkanal und TE-Vario
+7. Überwachung und Freigabe
+8. Kurs- und Windschätzung
+9. Kalibrierverfahren
+10. Eigener GNSS-Empfänger
+11. Larus-Navigator (Vario-Stufe 1)
+12. Stufenwahl und Ausgabe an XCSoar
+13. Rückfallverhalten
+14. Werkzeuge zur Prüfung
+15. Herkunft der Verfahren und Literatur
+
+---
+
+## 1. Begriffe und Koordinatensysteme
+
+| Begriff | Bedeutung |
+|---|---|
+| Körperfestes System (body) | x nach vorn (Flugrichtung), y nach rechts, z nach unten |
+| Erdfestes System (NED) | Nord, Ost, unten (*north, east, down*) |
+| Spezifische Kraft **f** | Messwert des Beschleunigungssensors: **f** = **a** − **g**; in Ruhe zeigt sie nach oben (im Körpersystem −**g**) |
+| Drehrate **ω** | Messwert des Gyroskops im Körpersystem |
+| φ, θ, ψ | Roll-, Nick- und Kurswinkel (Euler-Folge z-y-x) |
+| q | Staudruck (Pa) |
+| TAS | wahre Fahrt (*true airspeed*) |
+| TE-Vario | Änderung der Energiehöhe h + v²/(2g) |
+| GNSS | Satellitennavigation; Quelle FLARM (1 Hz) oder eigener u-blox-Empfänger (10 Hz) |
+
+Winkel sind im Quelltext im Bogenmaß, in Ausgaben und Protokollen in Grad.
+Drücke werden in Pa geführt; die Treiber der Drucksensoren des klassischen
+sensord liefern hPa (Faktor 100 an den Übergabestellen).
+
+## 2. Programmaufbau und Zeitablauf
+
+### 2.1 Module
+
+| Datei | Aufgabe |
+|---|---|
+| `fusion/main.c` | Messschleife, Konfiguration, Stufenwahl, Ausgabe, Status, Signale |
+| `fusion/mpu9150.c` | Treiber MPU-9150 (FIFO, 100 Hz) und AK8975 (Magnetometer, 10 Hz), Achsenzuordnung, Gyro-Nullpunkt beim Start |
+| `fusion/vario_fusion.c` | Lage (komplementäres Filter) und Kalman-Filter des Vertikalkanals |
+| `fusion/heading_wind.c` | erweitertes Kalman-Filter für Kurs, Wind und Magnetometer-Modell |
+| `fusion/imu_cal.c`, `fusion/imu_eeprom.c` | Kalibrierung des Beschleunigungssensors, Einbaulage, Speicherung |
+| `fusion/mag_ground.c` | Magnetometer-Bodenkalibrierung |
+| `fusion/usb_gnss.c` | eigener u-blox-Empfänger (UBX-Protokoll) |
+| `fusion/larus_nav.cpp`, `fusion/larus_guard.c` | Anbindung, Start und Überwachung des Larus-Navigators |
+| `fusion/xcsoar_link.c`, `fusion/nmea.c` | nicht blockierende TCP-Verbindungen, NMEA-Sätze |
+| `larus/` | Quellen des Larus-Navigators, unverändert übernommen |
+| Hauptordner | Treiber der Drucksensoren und klassisches Vario (`KalmanFilter1d.c`), gemeinsam mit dem klassischen sensord genutzt und unverändert |
+
+### 2.2 Messschleife
+
+Eine einzige Schleife ohne Threads läuft mit einer Periode von 12,5 ms
+(80 Hz), vorgegeben durch die Wandlungszeit der MS5611-Drucksensoren
+(`sensor_wait(12500)`). In jedem Durchlauf:
+
+1. **Drucksensoren** (klassischer Code): Die beiden MS5611 werden
+   abwechselnd gelesen; ungerade Durchläufe liefern den statischen Druck,
+   gerade den TEK-Druck. Jeder Sensor liefert also 40 Hz. Der AMS5915
+   (Differenzdruck) wird in jedem Durchlauf gelesen, der ADS1110
+   (Bordspannung) in jedem vierten.
+2. **IMU-FIFO leeren** (`mpu9150_read_fifo`), erst nachdem die nächsten
+   Druckwandlungen gestartet sind, damit der zusätzliche Busverkehr deren
+   Zeitbezug nicht verschiebt. Der MPU-9150 tastet mit 100 Hz ab; pro
+   Durchlauf liegen daher ein oder zwei Abtastwerte vor. Weiterverarbeitet
+   wird ihr Mittelwert, und der Zeitschritt ist die von den Abtastwerten
+   überdeckte Zeit (n/100 s), nicht die Schleifenzeit.
+3. **Kalibrierschritt** (sechs Seiten, Bodenmessungen) und **Fusionsschritt**
+   (Lage, Vertikalkanal, Kursfilter-Vorhersage).
+4. **Magnetometer, GNSS, Verbindungen** (`heading_wind_step`): AK8975 alle
+   acht Durchläufe (10 Hz), USB-Empfänger und TCP-Verbindungen nicht
+   blockierend abfragen.
+5. **Status** einmal pro Sekunde nach `/run/sensord-fusion-status`.
+6. **Ausgabe** an XCSoar (`larus_output`, Abschnitt 12).
+
+Keine Operation in der Schleife wartet auf eine Gegenstelle: Sockets und der
+USB-Empfänger sind nicht blockierend geöffnet; ein Sendepuffer, der voll ist,
+führt zum Verwerfen des Satzes, nicht zum Warten.
+
+### 2.3 Start
+
+1. Konfiguration lesen, Signale einrichten (`SIGHUP`: Vario-Modus neu lesen;
+   `SIGUSR1`, `SIGUSR2`, `SIGRTMIN+1`: Kalibrierungen starten).
+2. Drucksensoren und IMU einrichten; Kalibrierdatei und EEPROM-Block lesen
+   und abgleichen (Abschnitt 9.6).
+3. 120 Durchläufe (1,5 s) ohne Ausgabe: Temperaturfilter der MS5611 füllen,
+   Gyro-Nullpunkt messen (Abschnitt 4.3), Einbaulage im Instrumentenbrett aus
+   der Schwerkraft erkennen.
+4. Messschleife.
+
+## 3. Datenpfade
+
+### 3.1 Übersicht
+
+```
+ Sensorboard (I2C)                      Vorverarbeitung             Schätzung                    Ausgabe (Gerät A, TCP 8880)
+ ─────────────────                      ───────────────             ─────────                    ───────────────────────────
+ MS5611 statisch ─40 Hz─┐
+ MS5611 TEK ─────40 Hz─┼─► Glitch-Komp. ─┬─► Kalman 1D (klassisch) ───────────── Stufe 3 ──┐
+ AMS5915 q ──────80 Hz─┘   (klassisch)    │                                                  │
+                                           └─► Druckhöhe, TAS ─┐                              │
+ MPU-9150 f, ω ─100 Hz─► Achsen, Gyro-NP, ─┬─► AHRS (Mahony) ─┼─► Kalman Vertikalkanal ─ Stufe 2 ─┼─► $PLARV 20 Hz
+                         Beschl.-Kal.,     │                  │                                  │
+                         Einbaulage        │                  └─► EKF Kurs/Wind ──────────────┬──┼─► $PLARA 10 Hz
+ AK8975 m ──────10 Hz─► Achsen ────────────┴──────────────────────► (Magnetometer) ──────────┤  │   $PLARW 1 Hz
+                                                                                              │  │
+ FLARM ─► XCSoar ─► NMEA output (TCP 8881) ─► $GPRMC (1 Hz) ─► EKF Kurs/Wind (GNSS)           │  │
+ u-blox (USB) ─► NAV-PVT 10 Hz ─┬─► Larus-Navigator ─► Lage, Kurs, Wind, Vario ── Stufe 1 ───┴──┘
+                                ├─► 1 Hz an EKF Kurs/Wind
+                                └─► $GPRMC/$GPGGA 10 Hz ─────────────────────────────────────────► Position
+ XCSoar ─► $PLARS (MC, Ballast, Mücken, QNH) ─► Anstellwinkel-Modell (Ballast), Status
+ Temperatursensor (optional) ─► Luftdichte ─► TAS, Dichte ─────────────────────────────────────► $PLARB, $PLARD 1 Hz
+```
+
+### 3.2 Datenquellen
+
+| Quelle | Rate | Verbindung | Verwendung |
+|---|---|---|---|
+| MS5611 (statisch) | 40 Hz | I2C | Druckhöhe, Vertikalkanal, Luftdichte |
+| MS5611 (TEK) | 40 Hz | I2C | klassisches Vario, Vertikalkanal (geringes Gewicht) |
+| AMS5915 | 80 Hz | I2C | Staudruck: TAS, Fahrt im Vertikalkanal, Anstellwinkel, Boden/Flug |
+| MPU-9150 | 100 Hz | I2C, FIFO | Lage, Vertikalbeschleunigung, Bahnbeschleunigung, Kursänderung |
+| AK8975 | 10 Hz | I2C (über MPU-9150) | Kurs |
+| Temperatur/Feuchte (optional) | 0,5–1 Hz | I2C / 1-Wire | Luftdichte, `$PLARB` |
+| FLARM über XCSoar | 1 Hz | TCP 8881 (XCSoar „NMEA output“) | Grundgeschwindigkeit und Position (`$GPRMC`) |
+| u-blox am USB | 10 Hz | CDC-ACM oder USB-UART | NAV-PVT, NAV-RELPOSNED (zwei Antennen) |
+| XCSoar | bei Änderung | TCP 8880 (Rückkanal Gerät A) | `$PLARS`: MacCready, Ballast, Mücken, QNH |
+
+### 3.3 Datensenken
+
+| Ziel | Inhalt |
+|---|---|
+| XCSoar Gerät A (TCP 8880, Treiber Larus) | `$PLARV`, `$PLARA`, `$PLARW`, `$PLARB`, `$PLARD`, bei eigenem Empfänger `$GPRMC`, `$GPGGA` |
+| `/run/sensord-fusion-status` | Zustand für Statusanzeige (1 Hz) |
+| `/run/sensord-fusion-imucal` | Fortschritt der Kalibrierungen (2 Hz) |
+| `<config>.cal`, EEPROM 0x80 | Kalibrierung (Abschnitt 9.6) |
+| `<config>.gyro` | letzter guter Gyro-Nullpunkt |
+| `<config>.larus` | 3D-Magnetometer-Kalibrierung des Larus-Navigators |
+| `raw_log` (optional) | Rohdaten pro Durchlauf, Format für `fusion_replay` |
+| Systemjournal (stderr) | Ereignisse: Ausrichtung, Freigabe, Neustarts, Kalibrierungen, Verbindungen |
+
+## 4. Vorverarbeitung der Sensordaten
+
+### 4.1 Drucksensoren
+
+Lesen, Temperaturkompensation und die Korrektur von Zeitfehlern der MS5611
+(„glitch“-Kompensation) sind unveränderter Code des klassischen sensord.
+Messwerte, die sich gegenüber dem vorherigen Rohwert um mehr als 100 000
+Zählerstufen ändern, werden verworfen (`reject`).
+
+Die **Druckhöhe** folgt der internationalen Standardatmosphäre (ISA,
+Troposphäre):
+
+```
+h = 44330,77 m · (1 − (p / 101325 Pa)^0,190263)
+```
+
+### 4.2 Luftdichte und wahre Fahrt
+
+Die Dichte folgt aus der Zustandsgleichung des idealen Gases mit
+R = 287,05 J/(kg·K). Die Temperatur stammt, in dieser Reihenfolge:
+
+1. vom Außentemperatursensor (Messwert jünger als 10 s): Dichte „gemessen“;
+2. aus dem Larus-Navigator, solange dieser in Gebrauch ist (Dichte aus dem
+   Vergleich von GNSS-Höhe und Druck): „gemessen“;
+3. aus der Standardatmosphäre, T = 288,15 K − 0,0065 K/m · h: „geschätzt“.
+
+Wahre Fahrt: `TAS = √(2 q / ρ)`. Unter 30 Pa Staudruck (etwa 25 km/h) gilt
+das Flugzeug als am Boden; die Fahrt wird dann im Vertikalkanal nicht
+verwendet.
+
+### 4.3 IMU
+
+**Messbereiche:** ±8 g, ±500 °/s, digitales Tiefpassfilter des Chips 42 Hz,
+Abtastrate 100 Hz.
+
+**Achsenzuordnung:** Die Lage der Platine im Gehäuse (Standard-Aufbau) ist
+fest hinterlegt; die Drehung des Geräts im Instrumentenbrett (vier
+Richtungen, Quer- oder Hochformat) wird beim Start aus der Richtung der
+Schwerkraft bestimmt. Beides ergibt eine Permutation mit Vorzeichen von
+Sensor- auf Körperachsen.
+
+**Gyro-Nullpunkt beim Start:** Mittelwert über etwa 1,25 s Ruhe. Ist die
+Streuung größer als 3 °/s oder weicht der Betrag der spezifischen Kraft um
+mehr als 2 % von der 1-g-Referenz ab, gilt die Messung als gestört. Dann wird der zuletzt
+gespeicherte gute Wert (`<config>.gyro`) verwendet. Weicht eine Messung mit
+erhöhter Streuung um mehr als 2 °/s vom gespeicherten Wert ab (etwa bei
+einem Neustart in einer gleichmäßigen Kurve), wird ebenfalls der
+gespeicherte Wert verwendet. Im Flug führt das Lagefilter den Nullpunkt nach
+(Abschnitt 5).
+
+**Beschleunigungssensor:** Auf jeden Rohwert wird die Kalibrierung aus
+sechs Lagen angewendet (Abschnitt 9.1):
+
+```
+a_kal,i = (a_roh,i − o_i) / s_i        (o: Nullpunkt, s: Empfindlichkeit, je Achse)
+```
+
+**Einbaulage:** Das Ergebnis der Bodenmessung (Roll- und Nickwinkel des
+Instrumentenbretts, Abschnitt 9.2) dreht die Messwerte in das Flugzeugsystem:
+`v_body = R_y(θ_m) · R_x(φ_m) · v_board`.
+
+**Magnetometer:** AK8975 im Einzelmessbetrieb, 10 Hz, 0,3 µT pro Stufe, mit
+den werkseitigen Empfindlichkeitskorrekturen aus dem Fuse-ROM des Chips und
+derselben Achsenzuordnung wie der Beschleunigungssensor.
+
+## 5. Lageschätzung (AHRS)
+
+`fusion/vario_fusion.c`, Funktionen `ahrs_update`, `vf_predict`.
+
+### 5.1 Verfahren
+
+Die Lage wird als Einheitsquaternion geführt und mit der gemessenen Drehrate
+integriert. Ein nichtlineares komplementäres Filter mit
+Proportional-Integral-Rückführung nach Mahony et al. (2008) zieht sie zur
+gemessenen Richtung der Schwerkraft:
+
+```
+e   = d_gemessen × d_geschätzt                      (Fehlervektor, Körpersystem)
+ω_k = ω − b + k_p · e                               (korrigierte Drehrate)
+b   ← b − k_i · e · Δt                              (Gyro-Nullpunkt, nur unter Bedingungen, s. u.)
+q   ← normiere(q + ½ · q ⊗ (0, ω_k) · Δt)
+```
+
+Hier ist `d_geschätzt` die dritte Zeile der Richtungskosinusmatrix
+(Abwärtsrichtung im Körpersystem). Voreinstellung: k_p = 0,15 1/s
+(k_p = 1,0 1/s in den ersten 5 s nach der Ausrichtung), k_i = 0,01 1/s².
+
+### 5.2 Schwerkraft im Flug
+
+Im Kurvenflug enthält die spezifische Kraft neben der Schwerkraft die
+Bahnbeschleunigung. Bei koordiniertem Flug (ohne Schiebewinkel) liegt der
+Geschwindigkeitsvektor im Körpersystem in Richtung (cos α, 0, sin α) mit dem
+Anstellwinkel α. Die Trägheitsbeschleunigung ist dann
+
+```
+a = v̇ · e_v + ω × (v · e_v)
+```
+
+mit v = TAS und v̇ aus dem Kalman-Filter (Abschnitt 6). Die Schwerkraft
+ergibt sich als `g = a − f`. Für die Kreuzprodukte werden Drehraten und
+spezifische Kraft zweistufig mit 3 Hz tiefpassgefiltert: Schwingungen des
+Instrumentenbretts erzeugen sonst große Scheinbeschleunigungen v·ω.
+
+Die gemessene Schwerkraft wird nur verwendet, wenn ihr Betrag weniger als
+0,2 g vom Referenzwert abweicht.
+
+### 5.3 Kreisflugerkennung und Nullpunktnachführung
+
+Nach dem Vorbild des Larus-AHRS (Abschnitt 15): Die Drehrate um die
+Senkrechte wird mit τ = 0,5 s geglättet. Ein Zähler steigt, solange ihr
+Betrag über 4 °/s liegt, und fällt unter 0,5 °/s, jeweils bis zur Grenze von
+10 s. Zählerstand 0 bedeutet Geradeausflug, 10 s Kreisflug, dazwischen
+Übergang.
+
+Der Gyro-Nullpunkt wird nur im Geradeausflug, 5 s nach der Ausrichtung und
+bei einer Gesamtdrehrate unter 3 °/s nachgeführt. Im Kreis hätte der
+Schwerkraftbezug kleine systematische Fehler, die der Integrator sonst als
+Nullpunkt sammelt (im Simulator bis zu 11° Lagefehler nach dem Kreisen).
+
+### 5.4 Ausrichtung
+
+1. Mittelwert von **f** und **ω** über 0,5 s.
+2. Ausrichtung, wenn |**f**| höchstens 4 % von der 1-g-Referenz abweicht
+   und die mittlere Drehrate unter 3 °/s liegt. Im Flug (Fahrt über 15 m/s)
+   gilt zusätzlich ein Fenster von 3 s und eine Fahrtänderung unter
+   0,3 m/s²: Ein Abfangen oder Andrücken sähe sonst wie ein Nickwinkel aus.
+3. Anfangslage aus der Schwerkraftrichtung: θ = asin(f_x/|f|),
+   φ = atan2(−f_y, −f_z), ψ = 0.
+4. Anderenfalls wird verworfen und neu gemittelt (gezählt als
+   `align_waits`).
+
+**1-g-Referenz:** Ein nicht kalibrierter MPU-9150 kann 1 g um bis zu 15 %
+falsch anzeigen. Am Boden in Ruhe (Drehrate unter 1 °/s, |**f**| innerhalb
+25 % von g) lernt das Filter deshalb mit τ = 1 s, was der Sensor als 1 g
+zeigt. Der Wert wird je Einbaurichtung gespeichert. Mit kalibriertem Sensor
+gilt 9,80665 m/s².
+
+### 5.5 GNSS-gestützte Lage (nur im Replay)
+
+`vf_update_gnss_velocity`: Die Schwerkraft wird aus der Änderung der
+Empfängergeschwindigkeit über 0,5 s abzüglich des Integrals der in NED
+gedrehten spezifischen Kraft bestimmt, statt aus dem Modell der
+Bahnbeschleunigung. Das Verfahren ist im Replay (`fusion_replay -F 32`)
+untersucht und auf dem Gerät noch nicht eingeschaltet.
+
+## 6. Vertikalkanal und TE-Vario
+
+`fusion/vario_fusion.c`, Funktionen `kf_predict`, `kf_update`,
+`vf_update_static`, `vf_update_tek`, `vf_update_dynamic`, `compute_output`.
+
+### 6.1 Zustände
+
+Lineares Kalman-Filter mit sechs Zuständen:
+
+| Index | Zustand | Einheit |
+|---|---|---|
+| 0 | Höhe h | m |
+| 1 | Steiggeschwindigkeit v_z | m/s |
+| 2 | Nullpunkt der Vertikalbeschleunigung b_z | m/s² |
+| 3 | wahre Fahrt v | m/s |
+| 4 | Nullpunkt der Bahnbeschleunigung b_x | m/s² |
+| 5 | Anstellwinkel-Versatz Δα | rad |
+
+### 6.2 Eingänge
+
+Aus jeder IMU-Messung, mit der aktuellen Lage R (Körper → NED):
+
+```
+a_up   = −(R₃ · f + g)                                 (Vertikalbeschleunigung, oben positiv)
+a_path = (f_x + R₃₁ g) cos α + (f_z + R₃₃ g) sin α     (Beschleunigung längs der Bahn)
+a_n    = (f_z + R₃₃ g) cos α − (f_x + R₃₁ g) sin α     (senkrecht zur Bahn, multipliziert Δα)
+```
+
+Diese Größen werden mit voller Rate im Erd- bzw. Bahnsystem gebildet, wo
+Brettschwingungen mittelwertfrei sind, und danach zweistufig mit 30 Hz
+geglättet.
+
+**Anstellwinkel** aus dem Auftrieb (Lastvielfaches aus f_z, geglättet mit
+10 Hz):
+
+```
+α = c_α · (−f_z) / q,       c_α = m / (S · c_Lα)   (Konfiguration fusion_aoa_coeff, Standard 6 kg/m²)
+```
+
+begrenzt auf ±0,3 rad. Mit Wasserballast aus XCSoar wird c_α mit der
+Überladung (m + Ballast)/m multipliziert. Der konstante Anteil (Nullauftriebswinkel,
+Nickwinkel des Einbaus) wird im Zustand Δα gelernt (begrenzt auf ±0,26 rad).
+
+### 6.3 Vorhersage
+
+```
+h   ← h + v_z Δt + ½ (a_up − b_z) Δt²
+v_z ← v_z + (a_up − b_z) Δt
+v   ← v + (a_path − b_x + Δα · a_n) Δt                   (nur mit gültiger Fahrt)
+```
+
+Prozessrauschen (Voreinstellung): Vertikalbeschleunigung 0,3 m/s²,
+Bahnbeschleunigung 0,3 m/s², b_z 0,02 m/s²/√s, b_x 0,01 m/s²/√s,
+Δα 0,0005 rad/√s.
+
+### 6.4 Messungen
+
+| Messung | Modell | Rauschen |
+|---|---|---|
+| statischer Druck (40 Hz) | h | 0,15 m |
+| TEK-Druck (40 Hz) | h + k · v² / (2g), k = `fusion_tek` | 1,0 m |
+| Staudruck (80 Hz) | v, aus q = ½ ρ v² | σ_q / (ρ v) mit σ_q = 0,5 Pa, mindestens 0,05 m/s |
+
+Die TEK-Messung beruht darauf, dass eine TEK-Düse den Druck p_s − k·q
+liefert; als Höhe gelesen entspricht das der Energiehöhe. Sie hat geringes
+Gewicht und dient vor allem der Stützung von Fahrt und Δα.
+
+**Innovationstor:** Eine Messung, deren Innovation y die Bedingung
+y² > 36 · S erfüllt (6 σ), wird verworfen; nach 40 Verwerfungen in Folge
+wird sie dennoch angenommen, damit das Filter aus einem falschen Zustand
+zurückfindet.
+
+**Aktualisierung der Kovarianz:** P ← P − K H P, anschließend symmetrisiert.
+
+### 6.5 Ausgabe
+
+```
+TE = v_z + v · (a_path − b_x + Δα · a_n) / g
+```
+
+Das ist die zeitliche Ableitung der Energiehöhe h + v²/(2g). Geglättet wird
+mit zwei Tiefpassstufen erster Ordnung zu je τ/2 (τ = `fusion_output_tau`,
+Standard 0,5 s): gleiche Verzögerung wie eine Stufe mit τ, stärkere
+Dämpfung von Brettschwingungen.
+
+Die Nullpunktschätzung b_x folgt langsam. Dadurch wird der Energieaustausch
+des Piloten (Ziehen, Drücken) aus der IMU kompensiert, während Fahrtänderungen
+durch waagerechte Böen nicht als Steigen erscheinen. Das unterscheidet das
+Verfahren von einer rein pneumatischen TEK-Kompensation.
+
+## 7. Überwachung und Freigabe
+
+| Prüfung | Kriterium | Folge |
+|---|---|---|
+| Divergenz | \|TE\| oder \|v_z\| > 40 m/s, Lage oder Ausgabe nicht endlich | Neustart der Fusion |
+| hängender Sensor | 20 Durchläufe (0,25 s) in Folge bitgleiche Werte von f oder ω | Neustart, bis die Werte wieder wechseln |
+| keine IMU-Daten | 40 Durchläufe (0,5 s) ohne FIFO-Daten | Neustart; Neueinrichtung des Chips nach 5 s, 30 s, 2 min |
+| Freigabe | Differenz zum klassischen Vario, geglättet τ = 3 s, 5 s lang unter 1 m/s | Stufe 2, Lage und Wind werden gesendet |
+| Dauerüberwachung | Differenz, geglättet τ = 30 s, über 3 m/s | Neustart; nach drei Neustarts bis zum Programmende Stufe 3 |
+
+Das klassische Vario (Kalman-Filter auf den TEK-Druck, unverändert) ist
+damit ein unabhängiger Vergleichskanal (analytische Redundanz). Die Schwellen
+wurden im Simulator bestimmt: Größter Wert der langsamen Differenz in 37
+fehlerfreien Läufen 0,94 m/s, darunter Brettschwingungen, TEK-Faktoren 0,8
+und 1,2 und ein nicht kalibrierter Beschleunigungssensor.
+
+## 8. Kurs- und Windschätzung
+
+`fusion/heading_wind.c`. Erweitertes Kalman-Filter (EKF) mit zwölf
+Zuständen.
+
+### 8.1 Zustände
+
+| Zustand | Bedeutung |
+|---|---|
+| ψ | Kurs (Rumpflängsachse) |
+| b_ψ | Nullpunkt der Kursänderungsrate |
+| w_N, w_E | Wind |
+| m_N, m_E, m_D | Erdmagnetfeld in NED |
+| b_x, b_y, b_z | Störfeld des Cockpits im Körpersystem (*hard iron*) |
+| δ_m | Kursversatz des Magnetometers |
+| L | Verzögerung der GNSS-Geschwindigkeit |
+
+### 8.2 Vorhersage
+
+Die Kursänderung folgt aus den korrigierten Drehraten und der Lage des AHRS
+(Kinematik der Euler-Winkel):
+
+```
+ψ̇ = (sin φ · ω_y + cos φ · ω_z) / cos θ          (cos θ nach unten auf 0,2 begrenzt)
+```
+
+Für die verzögerte GNSS-Messung wird ein Verlauf von Zeit, integriertem Kurs,
+Drehrate und waagerechter Luftgeschwindigkeit im Kurssystem gespeichert. Die
+Luftgeschwindigkeit ist der Körpervektor v·(cos α, 0, sin α), gedreht mit
+Roll- und Nickwinkel.
+
+Prozessrauschen (Voreinstellung): ψ 0,002 rad/√s, b_ψ 0,0002 rad/s/√s, Wind
+0,1 m/s/√s, Erdfeld 0,005 µT/√s, Störfeld 0,02 µT/√s, L 0,001 s/√s; δ_m
+0,0005 rad/√s zuzüglich eines Anteils proportional zur Drehrate über 4 °/s
+(der Versatz hängt vom Kurs ab).
+
+### 8.3 GNSS-Messung
+
+```
+v_GNSS(t − L) = R_z(ψ(t − L)) · v_Luft,h(t − L) + w
+```
+
+Der Kurs zum Messzeitpunkt ergibt sich aus dem aktuellen Kurs abzüglich der
+seither integrierten Kursänderung. Die Ableitung nach L ist die Drehrate zum
+Messzeitpunkt mal der quer stehenden Luftgeschwindigkeit; so wird die
+Verzögerung der GNSS-Quelle (FLARM, XCSoar, TCP) im Kreisflug geschätzt
+(Startwert `gnss_latency` 0,3 s, Bereich 0–1,5 s). Messrauschen 1 m/s je
+Komponente, Tor χ² = 25 (zwei Freiheitsgrade). Nach 20 verworfenen Messungen
+in Folge beginnt das Filter neu.
+
+**Initialisierung:** bei TAS ≥ 15 m/s und Grundgeschwindigkeit ≥ 8 m/s,
+Annahme Windstille: Kurs = Bahnwinkel minus Seitenwinkel der
+Luftgeschwindigkeit, Unsicherheit 40°, Wind 7 m/s je Komponente.
+
+Im Geradeausflug sind Kurs und Wind aus einer einzelnen GNSS-Messung nicht
+trennbar, erst über Kursänderungen. Im Geradeausflug stützt das
+Magnetometer den Kurs.
+
+### 8.4 Magnetometer
+
+1. **Feldmodell lernen** (nur in Kurven über 4 °/s bei bekanntem Kurs): Die
+   Messung **m** = R^T(ψ, θ, φ) · **m**_NED + **b** korrigiert nur Erdfeld und
+   Störfeld (Kurs fest); die Kursunsicherheit geht als zusätzliches
+   Messrauschen ein. Tor χ² = 30 (drei Freiheitsgrade).
+2. **Kursmessung:** Das um **b** korrigierte Feld wird mit Roll- und
+   Nickwinkel in die Waagerechte gedreht, der magnetische Kurs ist
+   ψ_m = δ − atan2(l_y, l_x) mit der Deklination δ aus dem Erdfeldzustand.
+   Messung ψ_m = ψ + δ_m, Rauschen 3°, Tor χ² = 16.
+3. **Zustandsautomat:** *lernen* → *an* nach einem Vollkreis (oder sofort
+   mit Bodenkalibrierung), wenn die geglättete Abweichung zum GNSS-Kurs
+   unter 5° und die Feldstärke innerhalb 12,5 % liegt; *an* → *aus* bei mehr
+   als 15° Abweichung oder 25 % Feldstärkeänderung; *aus* → *an* nach 30 s
+   Übereinstimmung; nach 120 s *aus* werden Störfeld und Versatz neu
+   gelernt. Im Zustand *lernen* korrigiert die Kursmessung nur δ_m.
+
+**Start aus der Bodenkalibrierung** (Abschnitt 9.4): Störfeld mit 1,5 µT
+Unsicherheit, Erdfeld aus dem Modell an der GNSS-Position mit 2 µT, δ_m = 0
+mit 4°; das Magnetometer ist sofort *an*.
+
+### 8.5 Aktualisierung
+
+Bis zu drei Messgrößen gleichzeitig, Inverse der Innovationskovarianz
+geschlossen; Kovarianz in Joseph-Form `P = (I−KH) P (I−KH)^T + K R K^T`, die
+auch bei Teilkorrekturen (nur ausgewählte Zustände) konsistent bleibt.
+
+### 8.6 Gültigkeit
+
+Kurs gültig bei σ_ψ < 10°. Wind gültig bei σ < 1,5 m/s je Komponente,
+GNSS-Messung jünger als 30 s und Betrag unter 60 m/s.
+
+### 8.7 Fehlerfortpflanzung
+
+Ein Kursfehler Δψ erzeugt einen Querwindfehler von etwa v · Δψ: 1° bei
+100 km/h entspricht 0,48 m/s. Deshalb ist der Kurs die bestimmende Größe für
+den Wind im Geradeausflug.
+
+## 9. Kalibrierverfahren
+
+### 9.1 Beschleunigungssensor in sechs Lagen
+
+`fusion/imu_cal.c`, `imu_cal_learn_acc`. Verfahren aus der Larus-Firmware
+(`organizer.cpp`, `manage_acceleration_calibration`), erweitert.
+
+1. **Lage erkennen:** zwei Achsen unter 0,25 g, die dritte über 0,5 g:
+   Lage ±X, ±Y oder ±Z oben.
+2. **Messen:** Drehrate je Achse unter 1,5 °/s; 1 s warten, 2 s mitteln.
+3. **Nach allen sechs Lagen** je Achse:
+
+   ```
+   o_i = (a_i(+) + a_i(−)) / 2          s_i = (a_i(+) − a_i(−)) / (2g)
+   ```
+
+4. **Schräglagenkorrektur** (Erweiterung gegenüber Larus, das jede Lage auf
+   0,4 m/s² waagerecht verlangt): Aus den beiden waagerechten Achsen
+   ergibt sich die Neigung h = √(h₁² + h₂²). Der fehlende Anteil der
+   Schwerkraft auf der senkrechten Achse, g − √(g² − h²), wird addiert und
+   die Rechnung wiederholt. Lagen mit h > 0,17 g (etwa 10°) werden zur
+   Wiederholung zurückgewiesen.
+5. **Plausibilität:** Nullpunkt unter 0,2 g, Empfindlichkeit 0,9–1,1 (Larus).
+
+Im Simulator stimmt das Ergebnis bei bis zu 9° Schräglage je Seite auf
+3 mm/s² mit den simulierten Fehlern überein.
+
+### 9.2 Einbaulage am Boden
+
+`imu_cal_learn_mount_ground`: Flugzeug in Fluglage, Flächen waagerecht;
+10 s Ruhe (Drehrate unter 1 °/s je Achse, |**f**| innerhalb 3 % von g),
+Abbruch nach 60 s ohne Ruhe. Aus der mittleren spezifischen Kraft
+**m**:
+
+```
+φ_m = atan2(−m_y, −m_z)        θ_m = asin(m_x / |m|)
+```
+
+Grenze 30° je Winkel. Die Messung setzt die Kalibrierung aus 9.1 voraus.
+
+### 9.3 Roll-Versatz im Flug
+
+`imu_cal_learn_mount`: Im ruhigen Geradeausflug (Geradeausflug nach 5.3,
+Drehrate unter 2 °/s, Lastvielfaches 1 ± 0,1, jeweils nach 5 s Ruhe) wird der
+mittlere Rollwinkel gesammelt. Nach 120 s, danach alle weiteren 300 s,
+entsteht ein Roll-Versatz auf die Bodenmessung, begrenzt auf ±2° und
+wirksam ab dem nächsten Start. Der Nickwinkel wird im Flug nicht gelernt: Die
+Rumpflage im Geradeausflug hängt von der Fahrt ab. Das Verfahren ist eine
+eingeschränkte Form von `fine_tune_sensor_orientation` der Larus-Firmware.
+
+### 9.4 Magnetometer am Boden
+
+`fusion/mag_ground.c`. Das Flugzeug wird einmal um die Hochachse gedreht
+(380°, höchstens 400 s). Bei einer Drehung um die Senkrechte liegt das im
+Körpersystem gemessene Feld, projiziert auf die waagerechte Ebene des
+Körpersystems, auf einem Kreis um das waagerechte Störfeld.
+
+1. Senkrechte **d** aus der mittleren spezifischen Kraft; waagerechte Basis
+   **e₁** (Längsachse projiziert), **e₂** = **d** × **e₁**.
+2. Algebraische Kegelschnitt-Ausgleichsrechnung (kleinste Quadrate) um den
+   Mittelwert: A x² + B xy + C y² + D x + E y = 1. Mittelpunkt (c_x, c_y),
+   Achsenverhältnis aus den Eigenwerten, mittlerer Radius R.
+3. Zurückgewiesen bei Achsenverhältnis über 1,25 (Eisen in der Nähe),
+   Streuung über 2 µT, R unter 5 µT.
+4. Senkrechter Anteil des Störfelds mit der Inklination I aus dem
+   Erdfeldmodell an der GNSS-Position: b_d = m̄_d − R · tan I; Erdfeld
+   |B| = R / cos I. Ohne Position bleibt b_d offen und wird im Flug gelernt.
+
+Das Verfahren entspricht der Deviationsbestimmung eines Kompasses durch
+Drehen des Luftfahrzeugs am Boden („compass swing“), hier mit einem
+Dreiachs-Magnetometer und Kreisausgleich.
+
+### 9.5 Erdfeldmodell
+
+Deklination und Inklination stammen aus `earth_induction_model` der
+Larus-Quellen: Polynome dritter Ordnung in Breite und Länge für acht Gebiete.
+Nach dem Quelltextkommentar der Larus-Quellen sind sie aus dem Modell der
+NOAA abgeleitet; außerhalb der Gebiete liefert das Modell keinen Wert.
+
+### 9.6 Speicherung
+
+| Ort | Inhalt | geschrieben |
+|---|---|---|
+| `<config>.cal` (Textdatei, Datenpartition) | Beschleunigungssensor, Bodenmessung, Roll-Versatz, Magnetometer-Bodenkalibrierung, 1-g-Referenz, Board-Kennung | nach jeder Änderung, über temporäre Datei und `rename` |
+| EEPROM des Sensorboards, ab 0x80, 64 Byte | Beschleunigungssensor, Bodenmessung, Board-Kennung, Schreibzähler, CRC-16/CCITT | nur nach Abschluss der sechs Lagen oder einer Bodenmessung |
+| `<config>.larus` | 3D-Kalibrierung des Larus-Navigators | nach jeder neuen Berechnung |
+
+Beim Start werden Datei und EEPROM abgeglichen: Der höhere Schreibzähler
+gewinnt; gehört die Datei zu einer anderen Board-Kennung, werden die im Flug
+gelernten Werte und die Magnetometer-Bodenkalibrierung (sie enthält den
+Nullpunkt des Magnetometer-Chips) nicht verwendet.
+
+## 10. Eigener GNSS-Empfänger
+
+`fusion/usb_gnss.c`.
+
+**Einrichtung** (nur im RAM des Empfängers, bei jedem Anstecken): für
+u-blox 6/7/8 `CFG-RATE` (100 ms), `CFG-MSG` (NAV-PVT an, NMEA aus) und
+`CFG-NAV5` (Dynamikmodell *Airborne < 4 g*); für u-blox 9/10 dieselben
+Einstellungen als `CFG-VALSET`, je Schnittstelle getrennt. Jeder Empfänger
+lehnt die Befehle der anderen Generation mit NAK ab. Hinter einem
+USB-UART-Adapter wird die Baudrate gesucht (115200, 38400, 9600) und auf
+115200 umgestellt.
+
+**Gebrauch** (Single- oder Dual-GNSS), wenn 10 s ununterbrochen:
+
+| Bedingung | Wert |
+|---|---|
+| Fix | 3D (oder 3D mit Koppelnavigation), `gnssFixOK` |
+| UTC | `validTime` und `fullyResolved` (Schaltsekunden bekannt) |
+| Satelliten | ≥ 6 |
+| Genauigkeit | sAcc ≤ 0,5 m/s, hAcc ≤ 10 m |
+| Rate | ≥ 8 Hz |
+
+Ende des Gebrauchs nach 1 s ungenügender Daten, nach 0,5 s ohne NAV-PVT oder
+beim Abziehen; dann wird einmal ein ungültiger `$GPRMC`/`$GPGGA` gesendet,
+damit XCSoar sofort zum FLARM wechselt.
+
+**Echo-Unterdrückung:** XCSoar gibt über „NMEA output“ alle empfangenen
+Sätze weiter, auch die Position aus Gerät A. Während des Gebrauchs und 3 s
+danach werden die Sätze von Port 8881 deshalb verworfen.
+
+**Zwei Antennen:** NAV-RELPOSNED wird als Kurs verwendet, wenn die Flags
+eine gültige, genaue Relativlösung melden.
+
+Die Filter aus Abschnitt 8 erhalten aus dem Empfänger eine Geschwindigkeit
+pro Sekunde (sie sind auf 1 Hz abgestimmt; mit 10 Hz wurden Kurs und Wind im
+Simulator nicht besser).
+
+## 11. Larus-Navigator (Vario-Stufe 1)
+
+### 11.1 Anbindung
+
+Die Quellen in `larus/` (sw_algorithms_lib, Stand ff3db42) sind unverändert.
+`fusion/larus_nav.cpp` ersetzt die Umgebung der Firmware (`organizer_t`):
+
+| Firmware | sensord_fusion |
+|---|---|
+| IMU mit 100 Hz | Mittelwert der FIFO-Abtastwerte eines Durchlaufs, n-mal übergeben |
+| Kalibrierung, Einbaulage | aus sensord_fusion (Abschnitt 9), Daten im Körpersystem |
+| 3D-Magnetometer-Kalibrierung in einer Task niedriger Priorität | im 10-Hz-Schritt |
+| Flash-Dateisystem | Datei `<config>.larus` |
+| Konfiguration im EEPROM | Larus-Standardwerte |
+
+Verwendet werden aus der Bibliothek: Navigator, AHRS mit GNSS-Stützung,
+GNSS/INS-Vario, Windbeobachter, Dichtebeobachter, 3D-Kompasskalibrierung und
+Erdfeldmodell.
+
+### 11.2 Start
+
+| Lage | Start |
+|---|---|
+| am Boden | wie die Firmware: Lage aus Beschleunigung und Magnetometer, mit zwei Antennen Kurs aus D-GNSS |
+| im Flug, Fusion freigegeben | Roll- und Nickwinkel der Fusion, Kurs aus zwei Antennen oder aus dem EKF |
+| im Flug, sonst | warten auf ruhigen Geradeausflug, dann wie am Boden |
+
+Ein Start nach Art der Firmware im Kreis oder in Turbulenz übernähme eine
+falsche Lage.
+
+### 11.3 Freigabe und Überwachung
+
+`fusion/larus_guard.c`, im Gerät und im Replay gleich:
+
+| Prüfung | Kriterium | Folge |
+|---|---|---|
+| Freigabe | 5 s lang: Vario-Differenz zum klassischen Vario (τ = 3 s) unter 1 m/s, Roll- und Nickdifferenz zur Fusion (τ = 3 s) unter 5°; mit einer Antenne zusätzlich Magnetometer-Kalibrierung vorhanden | Stufe 1 |
+| eine Antenne | Kursdifferenz zum EKF (τ = 3 s) 5 s lang unter 3° | Larus-Werte in Gebrauch; über 6° sofort zurückgehalten |
+| Lagesprung | Roll- oder Nickdifferenz (τ = 3 s) über 8° | sofort zurückgehalten, erneute Freigabe nach 5 s Übereinstimmung |
+| Dauer | Vario-Differenz (τ = 30 s) über 3 m/s oder Lagedifferenz über 10° | Neustart; nach drei Neustarts aus, bis der Empfänger erneut in Gebrauch kommt |
+
+Der Kursvergleich mit einer Antenne hat folgenden Grund: Das GNSS/INS-Vario
+rechnet mit dem eigenen Wind des Navigators; ein Kursfehler verfälscht Wind
+und Vario gemeinsam.
+
+### 11.4 Magnetometer-Startwert
+
+Ohne gespeicherte 3D-Kalibrierung startet der Navigator mit der
+Bodenkalibrierung (Abschnitt 9.4) oder, sobald dieses *an* ist, mit dem
+Magnetometer-Modell des EKF. Grund: Im Simulator war die erste
+3D-Kalibrierung nach einem einzigen gleichmäßigen Kreis fast singulär
+(Kursfehler 120°).
+
+## 12. Stufenwahl und Ausgabe an XCSoar
+
+### 12.1 Vario-Stufe
+
+```
+Vario Classic gewählt                         → Stufe 3
+sonst: Larus in Gebrauch (11.3)               → Stufe 1
+sonst: Fusion ausgerichtet und freigegeben    → Stufe 2
+sonst                                         → Stufe 3
+```
+
+Lage, Kurs und Wind werden unabhängig von der Vario-Wahl gesendet, wenn der
+Beschleunigungssensor kalibriert ist (`imu_require_cal`) und entweder Larus
+in Gebrauch oder die Fusion freigegeben ist.
+
+### 12.2 Sätze
+
+| Satz | Felder | Rate |
+|---|---|---|
+| `$PLARV` | TE-Vario (m/s), Mittel über etwa 30 s, Druckhöhe (m), TAS (km/h), Lastvielfaches | 20 Hz |
+| `$PLARA` | Rollwinkel, Nickwinkel, Kurs (°); Kurs leer, wenn ungültig | 10 Hz |
+| `$PLARW` | Windrichtung (woher, °), Windgeschwindigkeit (km/h), `A` (Mittelwind), `A` (gültig) | 1 Hz |
+| `$PLARB` | Bordspannung (V), Außentemperatur (°C), Feuchte (%) | 1 Hz |
+| `$PLARD` | Luftdichte (g/m³), `M` gemessen oder `E` geschätzt | 1 Hz |
+| `$GPRMC`, `$GPGGA` | Position des eigenen Empfängers | 10 Hz |
+
+Gelesen wird `$PLARS,H,<Schlüssel>,<Wert>` (MC, BAL als Anteil 0–1, BUGS,
+QNH).
+
+## 13. Rückfallverhalten
+
+| Ereignis | Wirkung |
+|---|---|
+| Fusion nicht ausgerichtet oder nicht freigegeben | Stufe 3; keine Lage und kein Wind |
+| IMU hängt oder liefert nichts | Stufe 3 nach 0,25 s bzw. 0,5 s |
+| Dauerhafte Abweichung zum klassischen Vario | Neustart, nach drei Neustarts Stufe 3 bis zum Programmende |
+| Empfänger schlecht, stumm oder abgezogen | ungültige Position an XCSoar; Stufe 2; FLARM-GNSS |
+| Larus weicht ab | zurückgehalten oder Neustart (11.3), Stufe 2 |
+| GNSS fällt ganz aus | Kurs aus Gyro und Magnetometer; Wind nach 30 s nicht mehr gesendet |
+| Magnetometer gestört | aus, Kurs aus GNSS und Gyro; Wiedereinschalten nach 30 s Übereinstimmung |
+| XCSoar nicht verbunden | Messung läuft weiter; Verbindungsversuch alle 2 s |
+
+## 14. Werkzeuge zur Prüfung
+
+| Werkzeug | Inhalt |
+|---|---|
+| `tools/sim/simulate.py` | Punktmassenmodell eines Segelflugzeugs (350 kg, 10,5 m², Polare c_D = c_D0 + k c_L², c_Lα = 5,5/rad) in einer Luftmasse mit Wind, Aufwinden und Turbulenz; Sensormodelle mit Rauschen, Nullpunktfehlern, Tiefpass, TEK-Faktor und Schlauchverzögerung; Szenarien Gleitflug bis Windenstart |
+| Aufwindmodell | Gaußförmiger Aufwind mit Abwindring: w = w_max · e^(−r²/R²) · (1 − 0,6 r²/R²) |
+| Turbulenz | farbiges Rauschen: zwei hintereinander geschaltete Tiefpässe erster Ordnung (Gauß-Markov) auf weißem Rauschen |
+| `tools/sim/sixpos.py` | Werkstatt-Log der sechs Lagen |
+| `fusion_replay` | dieselben Filter wie auf dem Gerät auf einem Log, auch auf echten `raw_log`-Dateien |
+| `tools/sim/evaluate*.py` | Fehlermaße gegen die Simulator-Wahrheit |
+| `test_usb_gnss` | UBX-Protokoll und Gebrauchsentscheidung über ein Pseudo-Terminal |
+
+Fehlermaß des Varios `air1s`: Effektivwert der Abweichung von „Steigen der
+Luftmasse minus Eigensinken“, über 1 s geglättet. Ergebnisse und
+Versuchsprotokolle: `tools/sim/README.md`.
+
+## 15. Herkunft der Verfahren und Literatur
+
+### 15.1 Einteilung
+
+- **Übernommen:** Quelltext oder Verfahren anderer Projekte, mit
+  Urheberangabe im Dateikopf.
+- **Standardverfahren:** in der Fachliteratur beschriebene Verfahren; die
+  Umsetzung in sensord_fusion ist eigenständig, die Verfahren selbst sind
+  nicht neu. Die Literatur nennt jeweils eine Darstellung, nicht
+  zwingend die Erstveröffentlichung.
+- **Auslegung für sensord_fusion:** Kombination, Zustandswahl, Parameter,
+  Schwellen und Prüfungen, im Simulator bestimmt.
+
+### 15.2 Zuordnung
+
+| Verfahren | Ort | Einteilung | Herkunft / Literatur |
+|---|---|---|---|
+| Larus-Navigator (AHRS, GNSS/INS-Vario, Wind, Dichte, 3D-Kompasskalibrierung, Erdfeldmodell) | `larus/` | übernommen, unverändert | [Larus], Dr. Klaus Schaefer und Mitwirkende, GPL-3.0-or-later |
+| Matrixfunktionen | `larus/ARM_math/` | übernommen, unverändert | ARM CMSIS-DSP, ARM Limited, Apache-2.0 |
+| Kalibrierung in sechs Lagen | `fusion/imu_cal.c` | übernommen (nach C übertragen), erweitert um Schräglagenkorrektur | [Larus] `organizer.cpp`; Mehrlagenverfahren allgemein: [Titterton] |
+| Einbaulage, Roll-Versatz im Flug | `fusion/imu_cal.c` | eingeschränkte Übernahme | [Larus] `fine_tune_sensor_orientation` |
+| Kreisflugerkennung, Nullpunkt nur im Geradeausflug | `fusion/vario_fusion.c` | übernommen | [Larus] `AHRS.cpp`, `NAV_tuning_parameters.h` |
+| Anbindung des Navigators | `fusion/larus_nav.cpp` | nach dem Vorbild von `organizer_t` | [Larus] |
+| Larus-NMEA-Protokoll | `fusion/nmea.c` | Format übernommen | [LarusNMEA], [XCSoar] |
+| Komplementäres Lagefilter mit PI-Rückführung auf der Drehgruppe | `fusion/vario_fusion.c` | Standardverfahren | [Mahony] |
+| Quaternion-Kinematik, Richtungskosinusmatrix, Euler-Winkel | `vario_fusion.c`, `heading_wind.c` | Standardverfahren | [Solà], [Titterton] |
+| Zentripetalkorrektur der Schwerkraftrichtung (a = v̇ e_v + ω × v e_v) | `fusion/vario_fusion.c` | Standardverfahren der Flugmechanik | [Groves], [Anderson] |
+| GNSS-gestützte Schwerkraftrichtung (nur Replay) | `vario_fusion.c` | Standardverfahren | [Groves]; im Larus-AHRS ebenso verwendet |
+| Kalman-Filter | `vario_fusion.c` | Standardverfahren | [Kalman], [Gelb] |
+| Erweitertes Kalman-Filter, Joseph-Form | `heading_wind.c` | Standardverfahren | [Gelb], [Bucy] |
+| Innovationstor (χ², NIS) | `vario_fusion.c`, `heading_wind.c` | Standardverfahren | [BarShalom] |
+| Verzögerte Messungen über Zustandsverlauf, Verzögerung als Zustand | `heading_wind.c` | Standardverfahren | [BarShalom2002], [Groves] |
+| Windschätzung aus GNSS-Geschwindigkeit, Fahrt und Kurs (Winddreieck) | `heading_wind.c` | Standardverfahren | [Langelaan], [Groves] |
+| Magnetometer-Kurs mit Neigungsausgleich, Störfeld (hard iron) | `heading_wind.c` | Standardverfahren | [Caruso] |
+| Kreis-/Ellipsenausgleich, Deviationsbestimmung durch Drehen am Boden | `fusion/mag_ground.c` | Standardverfahren | [Gander], [FAA4313] |
+| Energiehöhe h + v²/(2g), TE-Vario, TEK-Druck p_s − k q | `vario_fusion.c` | Grundlagen der Flugmechanik | [Anderson] |
+| Anstellwinkel aus Auftrieb, α = m n g / (q S c_Lα) | `vario_fusion.c` | Grundlagen der Aerodynamik | [Anderson] |
+| Standardatmosphäre, Druckhöhe, Luftdichte | `main.c`, `vario_fusion.c` | Norm | [ISA] |
+| Plausibilitätsvergleich mit einem unabhängigen Kanal (klassisches Vario) | `vf_supervise`, `larus_guard.c` | Standardverfahren | [Isermann] |
+| UBX-Protokoll, NAV-PVT, Schaltsekunden (`fullyResolved`) | `fusion/usb_gnss.c` | Herstellerprotokoll | [ublox7], [ubloxF9] |
+| NMEA-Sätze `$GPRMC`, `$GPGGA` | `usb_gnss.c`, `nmea.c` | Norm | [NMEA] |
+| Ausgaberate FLARM | Anleitung | Herstellerangabe | [FLARM] |
+| Registerbelegung MPU-9150, AK8975 | `fusion/mpu9150.c` | Herstellerangabe | [MPU9150] |
+| Aufwindmodell mit Abwindring (Simulator) | `tools/sim/simulate.py` | Modellansatz aus der Literatur | vgl. [Allen] |
+| Turbulenz als gefiltertes Rauschen (Simulator) | `tools/sim/simulate.py` | Standardverfahren | [Gelb] (Gauß-Markov-Prozesse) |
+| Widerstandspolare c_D0 + k c_L² (Simulator) | `tools/sim/simulate.py` | Grundlagen der Aerodynamik | [Anderson] |
+| Druckmessung, Timing-Kompensation MS5611, klassisches Vario | Hauptordner | klassischer sensord | OpenVario-Projekt, unverändert |
+
+### 15.3 Literatur und Quellen
+
+- **[Allen]** M. J. Allen: *Updraft Model for Development of Autonomous
+  Soaring Uninhabited Air Vehicles.* AIAA Paper 2006-1510, 44th AIAA
+  Aerospace Sciences Meeting, 2006.
+- **[Anderson]** J. D. Anderson: *Introduction to Flight.* McGraw-Hill
+  (mehrere Auflagen).
+- **[BarShalom]** Y. Bar-Shalom, X. R. Li, T. Kirubarajan: *Estimation with
+  Applications to Tracking and Navigation.* Wiley, 2001.
+- **[BarShalom2002]** Y. Bar-Shalom: *Update with Out-of-Sequence
+  Measurements in Tracking: Exact Solution.* IEEE Transactions on Aerospace
+  and Electronic Systems 38 (3), 2002.
+- **[Bucy]** R. S. Bucy, P. D. Joseph: *Filtering for Stochastic Processes
+  with Applications to Guidance.* Interscience, 1968.
+- **[Caruso]** M. J. Caruso: *Applications of Magnetic Sensors for Low Cost
+  Compass Systems.* IEEE Position Location and Navigation Symposium
+  (PLANS), 2000.
+- **[FAA4313]** Federal Aviation Administration: *Advisory Circular
+  AC 43.13-1B, Acceptable Methods, Techniques, and Practices – Aircraft
+  Inspection and Repair* (Abschnitt zur Kompasskompensation).
+- **[FLARM]** FLARM Technology: *FLARM Data Port Specification*, FTD-012.
+- **[Gander]** W. Gander, G. H. Golub, R. Strebel: *Least-Squares Fitting
+  of Circles and Ellipses.* BIT Numerical Mathematics 34, 1994.
+- **[Gelb]** A. Gelb (Hrsg.): *Applied Optimal Estimation.* MIT Press, 1974.
+- **[Groves]** P. D. Groves: *Principles of GNSS, Inertial, and Multisensor
+  Integrated Navigation Systems.* 2. Aufl., Artech House, 2013.
+- **[ISA]** ICAO: *Manual of the ICAO Standard Atmosphere*, Doc 7488;
+  ISO 2533:1975 *Standard Atmosphere.*
+- **[Isermann]** R. Isermann: *Fault-Diagnosis Systems.* Springer, 2006.
+- **[Kalman]** R. E. Kalman: *A New Approach to Linear Filtering and
+  Prediction Problems.* Transactions of the ASME, Journal of Basic
+  Engineering 82, 1960.
+- **[Langelaan]** J. W. Langelaan, N. Alley, J. Neidhoefer: *Wind Field
+  Estimation for Small Unmanned Aerial Vehicles.* Journal of Guidance,
+  Control, and Dynamics 34 (4), 2011.
+- **[Larus]** larus-breeze: *sw_algorithms_lib*,
+  https://github.com/larus-breeze/sw_algorithms_lib, Stand ff3db42,
+  Copyright 2021–2026 Dr. Klaus Schaefer und Mitwirkende, GPL-3.0-or-later.
+- **[LarusNMEA]** larus-breeze: *Larus NMEA Protocol*,
+  https://github.com/larus-breeze/doc_larus (CC-BY-SA-4.0).
+- **[Mahony]** R. Mahony, T. Hamel, J.-M. Pflimlin: *Nonlinear
+  Complementary Filters on the Special Orthogonal Group.* IEEE Transactions
+  on Automatic Control 53 (5), 2008.
+- **[MPU9150]** InvenSense: *MPU-9150 Product Specification* und *Register
+  Map and Descriptions*.
+- **[NMEA]** National Marine Electronics Association: *NMEA 0183 Standard.*
+- **[Solà]** J. Solà: *Quaternion Kinematics for the Error-State Kalman
+  Filter.* arXiv:1711.02508, 2017.
+- **[Titterton]** D. H. Titterton, J. L. Weston: *Strapdown Inertial
+  Navigation Technology.* 2. Aufl., IET, 2004.
+- **[ublox7]** u-blox: *u-blox 7 Receiver Description Including Protocol
+  Specification.*
+- **[ubloxF9]** u-blox: *ZED-F9P Interface Description.*
+- **[XCSoar]** XCSoar: Gerätetreiber „Larus“,
+  `src/Device/Driver/Larus.cpp`, GPL-2.0-or-later (nur als Beschreibung des
+  Protokolls verwendet, kein Code übernommen).
+
+### 15.4 Lizenzen
+
+| Teil | Lizenz | Nachweis |
+|---|---|---|
+| sensord, sensord_fusion | GPL-3.0-or-later | Dateiköpfe, `AUTHORS` |
+| `larus/` | GPL-3.0-or-later | `larus/LICENSE`, Dateiköpfe |
+| `larus/ARM_math/` | Apache-2.0 | `larus/ARM_math/LICENSE-Apache-2.0` |
+| Larus-Protokollbeschreibung | CC-BY-SA-4.0 | nur referenziert, nicht kopiert |
+
+Apache-2.0 ist mit GPL-3.0 vereinbar; das Gesamtwerk steht unter
+GPL-3.0-or-later, die CMSIS-Dateien behalten ihre Lizenz und ihren
+Lizenzhinweis. Das Yocto-Rezept deklariert
+`LICENSE = "GPL-3.0-or-later & Apache-2.0"`.

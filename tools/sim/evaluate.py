@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The openvario project
 """Compare vario outputs of fusion_replay against the simulator truth.
 
 usage: evaluate.py TRUTH.csv REPLAY.csv [--plot out.png] [--skip 15]

@@ -7,9 +7,11 @@ Daemon to poll air data from Openvario sensorboard
 
 `sensord_fusion` uses the MPU-9150 IMU of the sensorboard for an inertial
 vario, attitude, heading and wind (Larus compatible NMEA output for XCSoar),
-see [docs/sensord_fusion.md](docs/sensord_fusion.md) (German).
+see [docs/sensord_fusion.md](docs/sensord_fusion.md) (German). Data paths,
+algorithms and the origin of each method:
+[docs/sensord_fusion_technik.md](docs/sensord_fusion_technik.md) (German).
 
-`make` builds the classic `sensord` and `sensord_fusion` side by side. The
+`make` builds the classic `sensord` and `sensord_fusion` side by side. The C
 sources in the top directory are the classic sensord, unchanged by
 sensord_fusion; its own sources are in `fusion/`, the OpenVario integration
 (start script, switch, calibration scripts, XCSoar system tools) in
@@ -31,7 +33,7 @@ Third party code:
   `organizer.cpp`/`organizer.h`) and the circling state of the AHRS
   (`fusion/vario_fusion.c`, from `AHRS.cpp` and `NAV_tuning_parameters.h`), ported
   to C and adapted. The folder `larus/` holds the Larus navigator for the
-  10 Hz mode with an own GNSS receiver, unchanged (see `larus/README.md`),
+  Single- and Dual-GNSS (own GNSS receiver on USB), unchanged (see `larus/README.md`),
   with matrix functions of ARM CMSIS-DSP (Copyright ARM Limited,
   Apache-2.0, `larus/ARM_math/LICENSE-Apache-2.0`).
   sensord_fusion is not a Larus product and not affiliated

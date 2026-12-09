@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The openvario project
 # Installed as /opt/bin/sensord: starts the sensor daemon that the config
 # file selects with "sensord_variant classic|fusion" (default: classic).
 #   classic  the classic sensord (/opt/bin/sensord_classic)

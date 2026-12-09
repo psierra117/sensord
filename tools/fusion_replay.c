@@ -160,7 +160,7 @@ static int set_hw_param(t_heading_wind *hw, const char *name, float value)
 static t_heading_wind hw;
 
 /*
- * Larus navigator (10 Hz mode) on the receiver file of the simulator
+ * Larus navigator (Single-/Dual-GNSS) on the receiver file of the simulator
  * (simulate.py --gnss10): columns t_mono_s,lat,lon,h_msl,h_ell,vn,ve,vd,
  * sacc,hacc,num_sv,fix,dgnss_heading
  */
@@ -272,7 +272,7 @@ static void larus_step(double t, const float f_body[3], const float w_body[3], c
 		if (!in_mode && mode_on) {
 			mode_on = false;
 			if (lg.running)
-				fprintf(stderr, "t=%.1f s: Larus: 10 Hz mode ended\n", t);
+				fprintf(stderr, "t=%.1f s: Larus: USB GNSS no longer in use\n", t);
 			lg_stop(&lg);
 		}
 		if (in_mode) {

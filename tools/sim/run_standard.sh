@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The openvario project
 # Standard setup in the simulator: own receiver at 10 Hz (Single-GNSS,
 # --dgnss for Dual-GNSS), six sides in the workshop, mounting measured on
 # the ground, magnetometer turned on the main wheel with a GNSS position.

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The openvario project
 # Text for the XCSoar quick menu entries of Fusion.xci (shown by the Lua
 # scripts in /usr/share/sensord-fusion):
 #   status  what sensord fusion uses and sends right now

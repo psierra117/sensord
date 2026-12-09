@@ -151,6 +151,13 @@ bool imu_eeprom_sync(t_imu_cal *cal)
 				cal->file_board_known ? "another sensorboard" : "no sensorboard (older sensord)");
 		if (!same_board)
 			ee.ofs_loaded = ee.gref_loaded = false;
+		// the magnetometer ground calibration contains the offset of the
+		// magnetometer chip: not valid for another sensorboard
+		if (!same_board && cal->file_board_known && cal->mag_loaded) {
+			fprintf(stderr, "IMU calibration: magnetometer ground calibration belongs to another "
+				"sensorboard, not used (repeat it)\n");
+			ee.mag_loaded = false;
+		}
 		// the file is saved again if it does not show the block
 		imu_cal_eeprom_encode(cal, mine);
 		*cal = ee;

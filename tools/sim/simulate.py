@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The openvario project
 """Glider flight simulator for sensord.
 
 Writes sensor data in the exact format of sensord's raw_log (CSV, one line per
@@ -64,7 +66,7 @@ GNSS_DT = 1.0         # s
 GNSS_LATENCY = 0.3    # s
 SIG_GNSS = 0.1        # m/s per component
 
-# own receiver (u-blox, USB) in the 10 Hz mode: NAV-PVT with position,
+# own receiver (u-blox, USB, Single-/Dual-GNSS): NAV-PVT with position,
 # height and 3D velocity; D-GNSS heading with two antennas (F9P)
 GNSS10_DT = 0.1       # s
 GNSS10_LATENCY = 0.05 # s

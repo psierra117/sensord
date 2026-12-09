@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Compare the Larus navigator (10 Hz mode) with our 1 Hz fusion on one run.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The openvario project
+"""Compare the Larus navigator (Single-/Dual-GNSS) with our 1 Hz fusion on one run.
 
 Usage: evaluate_larus.py TRUTH.csv REPLAY.csv [--skip 60] [--quiet]
 

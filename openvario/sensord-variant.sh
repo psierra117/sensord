@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The openvario project
 # Select the sensor daemon that sensord.service runs:
 #   classic  the classic sensord (default)
 #   fusion   sensord_fusion with the IMU

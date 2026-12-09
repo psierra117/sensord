@@ -200,6 +200,13 @@ static bool imu_trusted(void)
 	return imu_cal.acc_valid || !config.imu_require_cal;
 }
 
+/* the heading and wind filter needs a GNSS source: the FLARM via XCSoar
+ * (gnss_input) or the own receiver (gnss_usb) */
+static bool heading_wind_on(void)
+{
+	return config.gnss_port > 0 || usb_gnss.device[0] != '\0';
+}
+
 static void imu_cal_save_if_new(void)
 {
 	static int timer = 0;
@@ -214,7 +221,7 @@ static void imu_cal_save_if_new(void)
 
 static void gyro_bias_file(int cal_ok)
 {
-	char name[80];
+	char name[PATH_MAX];
 	float stored[3];
 	int have = 0, k;
 	float diff = 0.0f;
@@ -846,7 +853,7 @@ static void heading_wind_step(void)
 		if (mpu9150_mag_body(&imu_sensor, m)) {
 			memcpy(mag_body, m, sizeof(mag_body));
 			mag_ground_sample(m);
-			if (config.gnss_port > 0 && fusion_active && fusion.kf_init)
+			if (heading_wind_on() && fusion_active && fusion.kf_init)
 				hw_update_mag(&heading_wind, m);
 		}
 	}
@@ -1202,7 +1209,7 @@ static void fusion_step(int static_updated, int reject)
 						    fusion.flight_state == VF_STRAIGHT, fusion.g_ref,
 						    fusion.roll, fusion.pitch, f, wc, dt);
 		}
-		if (config.gnss_port > 0 && fusion.kf_init) {
+		if (heading_wind_on() && fusion.kf_init) {
 			float wc[3];
 			int k;
 			for (k = 0; k < 3; k++)
@@ -2123,8 +2130,8 @@ int main (int argc, char **argv) {
 		if (config.fusion_enabled) {
 			if (imu_sensor.present && imu_sensor.aligned) {
 				fusion_active = true;
-				fprintf(stderr, "Vario fusion running, $POV,E from %s\n",
-					config.te_from_fusion ? "fusion" : "Kalman filter (TEK)");
+				fprintf(stderr, "Vario fusion running, vario to XCSoar: %s\n",
+					config.te_from_fusion ? "Enhanced" : "Classic");
 			} else {
 				fprintf(stderr, "Vario fusion needs imu_sensor and a known mounting orientation, disabled\n");
 			}

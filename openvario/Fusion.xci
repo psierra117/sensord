@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The openvario project
 # -------------
 # OpenVario XCI overlay for sensord fusion
 # = openvario.xci + two entries at the end of the quick menu (key F1, also

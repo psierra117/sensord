@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- Copyright (C) 2026 The openvario project
 -- sensord fusion, XCSoar quick menu (Fusion.xci)
 -- Fusion Status: what sensord fusion uses and sends now
 -- XCSoar's Lua has no io/os library: the shell helper writes its text to

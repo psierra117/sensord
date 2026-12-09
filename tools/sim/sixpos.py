@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The openvario project
 """
 Workshop log: the device rests on each of its six sides (accelerometer
 calibration after Larus, see imu_cal.h), written as a sensord raw log.

@@ -1,4 +1,4 @@
-# Larus navigator (10 Hz mode of sensord_fusion)
+# Larus navigator (Single- and Dual-GNSS of sensord_fusion)
 
 The files in this folder are taken **unchanged** from the Larus flight sensor
 algorithm library:

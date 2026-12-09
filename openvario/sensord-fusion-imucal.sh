@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The openvario project
 # IMU calibration of sensord_fusion (procedures after the Larus flight sensor)
 #
 #   status   print the calibration state once

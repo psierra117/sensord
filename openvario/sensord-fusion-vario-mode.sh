@@ -1,7 +1,10 @@
 #!/bin/sh
-# Select the vario XCSoar gets from sensord_fusion ($POV,E, used for the audio vario)
-#   classic:  vario as the original sensord (Kalman filter, TEK pressure)
-#   enhanced: inertial vario fusion (IMU + pressures)
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The openvario project
+# Select the vario XCSoar gets from sensord_fusion ($PLARV on device A, also
+# used for the audio vario)
+#   classic:  vario as the classic sensord (Kalman filter, TEK pressure)
+#   enhanced: Vario Enhanced, the best stage that is ready (GNSS/INS or IMU)
 #   toggle:  switch between both
 #   status:  print the current mode
 # The fusion keeps running in both modes (LARUS output, wind, raw log), so

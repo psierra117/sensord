@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- Copyright (C) 2026 The openvario project
 -- sensord fusion, XCSoar quick menu (Fusion.xci)
 -- Vario Classic/Enhanced: switch the vario of sensord fusion
 -- XCSoar's Lua has no io/os library: the shell helper writes its text to
