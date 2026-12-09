@@ -25,6 +25,7 @@
 #define _GNU_SOURCE
 #include "../fusion/usb_gnss.h"
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +50,112 @@ static void send_pvt(int m, int sec, long nano, int sv, long sacc_mm, int fix)
 	put32(p + 64, 3686990L); put32(p + 68, sacc_mm); p[76] = 120;
 	int n = ubx_frame(f, 1, 7, p, 92);
 	if (write(m, f, n) != n) abort();
+}
+
+/* frames of class/id in buf; *len_out: payload length of the last one, *pl: its payload */
+static int count_frames(const unsigned char *buf, long n, int cls, int id, int *len_out, const unsigned char **pl)
+{
+	int c = 0;
+	for (long j = 0; j + 5 < n; j++)
+		if (buf[j] == 0xB5 && buf[j + 1] == 0x62 && buf[j + 2] == cls && buf[j + 3] == id) {
+			c++;
+			if (len_out) *len_out = buf[j + 4] | buf[j + 5] << 8;
+			if (pl) *pl = buf + j + 6;
+		}
+	return c;
+}
+
+static void send_ubx(int m, int cls, int id, const unsigned char *p, int len)
+{
+	unsigned char f[200];
+	int n = ubx_frame(f, cls, id, p, len);
+	if (write(m, f, n) != n) abort();
+}
+
+/* aiding: stored almanac/UTC/position back to a u-blox 7, FLARM time and
+ * position, polls while the fix is good, file written again */
+static void test_aiding(void)
+{
+	char path[256];
+	snprintf(path, sizeof(path), "%s/test_usb_gnss_aidXXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
+	int fd = mkstemp(path);
+	FILE *fp = fd >= 0 ? fdopen(fd, "w") : NULL;
+	if (fp == NULL) { printf("FAIL: no temporary file %s\n", path); fails++; return; }
+	unsigned char hui[72] = {0}, alm[40] = {0}, buf[8192];
+	hui[26] = 18; hui[68] = 0x07;
+	put32(alm, 5); put32(alm + 4, 2400);
+	fprintf(fp, "saved 1796000000\npos 50.000000 8.500000 700\nleap 18\nhui ");
+	for (int i = 0; i < 72; i++) fprintf(fp, "%02x", hui[i]);
+	fprintf(fp, "\nalm 5 ");
+	for (int i = 0; i < 40; i++) fprintf(fp, "%02x", alm[i]);
+	fprintf(fp, "\n");
+	fclose(fp);
+
+	int m = posix_openpt(O_RDWR | O_NOCTTY);
+	grantpt(m); unlockpt(m);
+	fcntl(m, F_SETFL, O_NONBLOCK);
+	t_gnss_usb g;
+	gnss_usb_init(&g, ptsname(m));
+	gnss_usb_set_aid_file(&g, path);
+	CHECK(g.alm_have[4] && g.hui_have && g.leap_have && g.pos_have, "aiding file loaded");
+	double t = 500.0, flarm = 1796300000.0;
+	gnss_usb_hint(&g, t, true, flarm, true, 48.49, 10.44);
+	gnss_usb_poll(&g, t);
+	/* no fix yet, then MON-VER of a u-blox 7 */
+	send_pvt(m, 0, 0, 0, 9000, 0);
+	usleep(2000); t += 0.1; gnss_usb_poll(&g, t);
+	unsigned char ver[40] = {0};
+	memcpy(ver, "1.00 (59842)", 12); memcpy(ver + 30, "00070000", 8);
+	send_ubx(m, 0x0A, 0x04, ver, 40);
+	usleep(2000);
+	long n = 0;
+	for (int i = 0; i < 20; i++, t += 0.1) {
+		gnss_usb_poll(&g, t); usleep(1000);
+		ssize_t r = read(m, buf + n, sizeof(buf) - n);
+		if (r > 0) n += r;
+	}
+	int len = 0; const unsigned char *pl = NULL;
+	CHECK(g.gen == 7, "u-blox 7 recognised");
+	CHECK(count_frames(buf, n, 0x0B, 0x01, &len, &pl) == 1 && len == 48, "AID-INI sent once");
+	if (pl) {
+		unsigned flags = pl[44] | pl[45] << 8;
+		unsigned week = pl[18] | pl[19] << 8;
+		long tow = pl[20] | pl[21] << 8 | pl[22] << 16 | (long)pl[23] << 24;
+		long lat = pl[0] | pl[1] << 8 | pl[2] << 16 | (long)pl[3] << 24;
+		double gps = flarm + 0.1 * 1 - 315964800.0 + 18;
+		printf("  AID-INI flags %#x week %u tow %ld ms lat %ld\n", flags, week, tow, lat);
+		CHECK(flags == 0x23 && week == (unsigned)(gps / 604800) && labs(tow - (long)(fmod(gps, 604800) * 1000)) < 300 &&
+		      lat == 484900000L, "AID-INI: FLARM position (LLA) and GPS time");
+	}
+	CHECK(count_frames(buf, n, 0x0B, 0x02, &len, NULL) == 1 && len == 72, "AID-HUI (UTC parameters) sent");
+	CHECK(count_frames(buf, n, 0x0B, 0x30, &len, NULL) == 1 && len == 40, "AID-ALM sent for the stored satellite");
+
+	/* good fix for 70 s: poll of HUI and ALM */
+	n = 0;
+	for (int i = 0; i < 700; i++, t += 0.1) {
+		if (i == 620) {         /* the receiver answers the poll: satellite 7 new */
+			put32(alm, 7);
+			send_ubx(m, 0x0B, 0x30, alm, 40);
+		}
+		send_pvt(m, i / 10 % 60, (i % 10) * 100000000L, 12, 150, 3);
+		usleep(300); gnss_usb_poll(&g, t);
+		ssize_t r = read(m, buf + n, sizeof(buf) - n);
+		if (r > 0 && n + r < (long)sizeof(buf)) n += r;
+	}
+	CHECK(count_frames(buf, n, 0x0B, 0x30, &len, NULL) == 1 && len == 0 &&
+	      count_frames(buf, n, 0x0B, 0x02, &len, NULL) == 1 && len == 0, "almanac and UTC polled once after 60 s good fix");
+	CHECK(count_frames(buf, n, 0x0B, 0x01, NULL, NULL) == 0, "no aiding with a fix");
+	char line[300]; int alm7 = 0, pos = 0;
+	fp = fopen(path, "r");
+	while (fp && fgets(line, sizeof(line), fp)) {
+		if (strncmp(line, "alm 7 ", 6) == 0) alm7 = 1;
+		if (strncmp(line, "pos 48.49", 9) == 0) pos = 1;
+	}
+	if (fp) fclose(fp);
+	if (!(alm7 && pos)) { char c[300]; snprintf(c, sizeof(c), "cat %s", path); if (system(c)) {} }
+	CHECK(alm7 && pos, "file written with the new almanac and the position");
+	close(m);
+	unlink(path);
 }
 
 int main(void)
@@ -122,6 +229,7 @@ int main(void)
 	close(m);
 	t += 0.1; gnss_usb_poll(&g, t);
 	CHECK(!g.active && g.changed && g.state == GNSS_CLOSED, "unplugged: off at once, device closed");
+	test_aiding();
 	printf(fails ? "SOME FAILED\n" : "ALL OK\n");
 	return fails != 0;
 }

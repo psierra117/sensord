@@ -7,4 +7,5 @@ sensorcal
 fusion_replay
 sensord_fusion
 test_usb_gnss
+gnss_live
 __pycache__/

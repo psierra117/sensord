@@ -701,6 +701,7 @@ NOAA abgeleitet; außerhalb der Gebiete liefert das Modell keinen Wert.
 | `<config>.cal` (Textdatei, Datenpartition) | Beschleunigungssensor, Bodenmessung, Roll-Versatz, Magnetometer-Bodenkalibrierung, im Flug gelerntes Magnetometer-Modell und 3D-Kalibrierung (`magflight`, `mag3d`), 1-g-Referenz, Board-Kennung | nach jeder Änderung, über temporäre Datei und `rename`; das Magnetometer-Modell alle 5 min und nach jeder neuen 3D-Kalibrierung |
 | EEPROM des Sensorboards, ab 0x80, 64 Byte | Beschleunigungssensor, Bodenmessung, Board-Kennung, Schreibzähler, CRC-16/CCITT | nur nach Abschluss der sechs Lagen oder einer Bodenmessung |
 | `<config>.larus` | 3D-Kalibrierung des Larus-Navigators | nach jeder neuen Berechnung |
+| `<config>.gnss` (Text) | Startdaten des USB-Empfängers: Almanach, UTC-Parameter, Schaltsekunden, letzte Position (Abschnitt 10) | bei Änderung, höchstens alle 10 min, über temporäre Datei und `rename` |
 
 Beim Start werden Datei und EEPROM abgeglichen: Der höhere Schreibzähler
 gewinnt; gehört die Datei zu einer anderen Board-Kennung, werden die im Flug
@@ -732,6 +733,24 @@ USB-UART-Adapter wird die Baudrate gesucht (115200, 38400, 9600) und auf
 Ende des Gebrauchs nach 1 s ungenügender Daten, nach 0,5 s ohne NAV-PVT oder
 beim Abziehen; dann wird einmal ein ungültiger `$GPRMC`/`$GPGGA` gesendet,
 damit XCSoar sofort zum FLARM wechselt.
+
+**Startdaten** (Aiding, Datei `<config>.gnss`, Text): Almanach, UTC-Parameter
+und letzte Position, keine Ephemeriden (Gültigkeit wenige Stunden, der
+Nutzen rechtfertigt Datenverkehr und Schreibzugriffe nicht).
+
+| | u-blox 6/7 | u-blox 8 und neuer |
+|---|---|---|
+| Lesen, 60 s nach Beginn eines guten Fixes, dann alle 10 min | `AID-HUI` (Zustand, UTC-Parameter mit Schaltsekunden, Ionosphäre), `AID-ALM` (alle Satelliten) | `NAV-TIMELS` (Schaltsekunden) |
+| Senden beim Anstecken, solange kein 3D-Fix | `AID-INI` (Position LLA, GPS-Woche und -Zeit), `AID-HUI`, `AID-ALM` (höchstens 4 Rahmen je Schleife) | `MGA-INI-POS_LLH`, `MGA-INI-TIME_UTC` mit Schaltsekunden |
+
+Uhrzeit und Position kommen vom FLARM (`$GPRMC` über XCSoar, Zeit ±2 s
+angegeben), die Position sonst aus der Datei (±100 km, Anhänger), die Höhe
+aus der Datei (±500 m mit FLARM-Position, sonst ±3 km). GPS-Zeit =
+UTC + Schaltsekunden (aus der Datei, sonst 18 s). Kommt die FLARM-Zeit erst
+nach dem Anstecken, wird `AID-INI` einmal wiederholt. Geschrieben wird 5 s
+nach dem Lesen, nur bei Änderung (Position erst ab etwa 1 km); ein Almanach,
+der älter als 180 Tage ist, wird nicht gesendet. Prüfung ohne Hardware:
+`make test_usb_gnss`; am PC: `gnss_live`.
 
 **Echo-Unterdrückung:** XCSoar gibt über „NMEA output“ alle empfangenen
 Sätze weiter, auch die Position aus Gerät A. Während des Gebrauchs und 3 s
@@ -891,7 +910,8 @@ QNH).
 | `tools/sim/sixpos.py` | Werkstatt-Log der sechs Lagen |
 | `fusion_replay` | dieselben Filter wie auf dem Gerät auf einem Log, auch auf echten `raw_log`-Dateien |
 | `tools/sim/evaluate*.py` | Fehlermaße gegen die Simulator-Wahrheit |
-| `test_usb_gnss` | UBX-Protokoll und Gebrauchsentscheidung über ein Pseudo-Terminal |
+| `test_usb_gnss` | UBX-Protokoll, Gebrauchsentscheidung und Startdaten über ein Pseudo-Terminal |
+| `gnss_live` | eigener Empfänger am PC: Zeit bis zum ersten Fix, zur sicheren UTC und zum Gebrauch, mit und ohne Startdaten |
 
 Fehlermaß des Varios `air1s`: Effektivwert der Abweichung von „Steigen der
 Luftmasse minus Eigensinken“, über 1 s geglättet. Ergebnisse und
@@ -940,6 +960,7 @@ Versuchsprotokolle: `tools/sim/README.md`.
 | Standardatmosphäre, Druckhöhe, Luftdichte | `main.c`, `vario_fusion.c` | Norm | [ISA] |
 | Plausibilitätsvergleich mit einem unabhängigen Kanal (klassisches Vario) | `vf_supervise`, `larus_guard.c` | Standardverfahren | [Isermann] |
 | UBX-Protokoll, NAV-PVT, Schaltsekunden (`fullyResolved`) | `fusion/usb_gnss.c` | Herstellerprotokoll | [ublox7], [ubloxF9] |
+| Startdaten (Aiding): `AID-INI`/`-HUI`/`-ALM`, `MGA-INI`, `NAV-TIMELS` | `fusion/usb_gnss.c` | Herstellerprotokoll | [ublox7], [ubloxM8] |
 | NMEA-Sätze `$GPRMC`, `$GPGGA` | `usb_gnss.c`, `nmea.c` | Norm | [NMEA] |
 | Ausgaberate FLARM | Anleitung | Herstellerangabe | [FLARM] |
 | Registerbelegung MPU-9150, AK8975 | `fusion/mpu9150.c` | Herstellerangabe | [MPU9150] |
@@ -1012,6 +1033,8 @@ Versuchsprotokolle: `tools/sim/README.md`.
   Navigation Technology.* 2. Aufl., IET, 2004.
 - **[ublox7]** u-blox: *u-blox 7 Receiver Description Including Protocol
   Specification.*
+- **[ubloxM8]** u-blox: *u-blox 8 / u-blox M8 Receiver Description Including
+  Protocol Specification.*
 - **[ubloxF9]** u-blox: *ZED-F9P Interface Description.*
 - **[WMM]** NOAA NCEI, British Geological Survey: *The US/UK World
   Magnetic Model* (technischer Bericht zur jeweiligen Ausgabe); Grundlage

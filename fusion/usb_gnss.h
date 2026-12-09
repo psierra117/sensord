@@ -30,6 +30,16 @@
  * connection ($GPRMC, $GPGGA as a LARUS does) and uses it instead of the
  * FLARM. Without it XCSoar and sensord_fusion use the FLARM as before.
  * Non-blocking: called every loop, never waits.
+ *
+ * Aiding: a receiver without flash or backup battery (VK-162) starts cold
+ * every time. sensord_fusion keeps almanac, UTC parameters (leap seconds)
+ * and the last position in a file next to sensord.conf and gives them
+ * back at the start, with the time and position of the FLARM if it sends
+ * them. Ephemerides are not kept (valid a few hours only).
+ *  - u-blox 6/7: AID-ALM, AID-HUI polled while the fix is good, AID-INI,
+ *    AID-HUI, AID-ALM at the start
+ *  - u-blox 8 and newer: leap seconds from NAV-TIMELS, MGA-INI-POS_LLH and
+ *    MGA-INI-TIME_UTC at the start
  */
 
 #pragma once
@@ -100,6 +110,31 @@ typedef struct {
 	bool changed;              // active changed in the last poll
 
 	unsigned long frames, bad_frames, naks;
+
+	// aiding (see above)
+	char aid_file[200];        // "" = none
+	int gen;                   // receiver generation from MON-VER: 0 not known, 6, 7, 8 = 8 or newer
+	int aid_step;              // next aiding frame to send at the start, -1 done
+	bool aid_time_sent;        // the start time went out with it
+	double aid_poll;           // monotonic s of the next poll
+	double aid_saved;          // monotonic s of the last save
+	double aid_save_at;        // monotonic s to write the file (after a poll)
+	bool aid_dirty;            // new data to save
+	double aid_file_time;      // Unix time the data were saved (0: none)
+	bool alm_have[32];
+	unsigned char alm[32][40]; // AID-ALM payloads (u-blox 6/7)
+	bool hui_have;
+	unsigned char hui[72];     // AID-HUI payload (u-blox 6/7)
+	bool leap_have;
+	int leap;                  // s, GPS - UTC
+	bool pos_have;             // last good position
+	double pos_lat, pos_lon;
+	float pos_alt;
+	// time and position from another source (FLARM): for the start
+	bool hint_time;
+	double hint_unix, hint_mono;
+	bool hint_pos;
+	double hint_lat, hint_lon;
 } t_gnss_usb;
 
 void gnss_usb_init(t_gnss_usb *g, const char *device);
@@ -111,6 +146,13 @@ void gnss_usb_poll(t_gnss_usb *g, double now);
 // XCSoar drop this source at once (FLARM takes over)
 void gnss_compose_rmc(char *s, const t_gnss_fix *f, bool valid);
 void gnss_compose_gga(char *s, const t_gnss_fix *f, bool valid);
+
+// file for the aiding data (loads it); "" = none
+void gnss_usb_set_aid_file(t_gnss_usb *g, const char *path);
+// UTC (Unix time) and position from another receiver (FLARM RMC), now =
+// monotonic time it arrived
+void gnss_usb_hint(t_gnss_usb *g, double now, bool have_time, double unix_time,
+		   bool have_pos, double lat, double lon);
 
 // one line for the status
 void gnss_usb_describe(const t_gnss_usb *g, double now, char *s, int size);

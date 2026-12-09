@@ -529,6 +529,41 @@ int Parse_RMC_position(const char *line, double *lat, double *lon)
 }
 
 /**
+* @brief UTC time of a valid $GPRMC / $GNRMC (any talker) as Unix time
+* @return 1 if the sentence is a valid RMC with a fix, time and date
+*/
+int Parse_RMC_time(const char *line, double *unix_time)
+{
+	char status[4], tm_s[20], date[12];
+	int hh, mm, dd, mo, yy;
+	double ss;
+	long days;
+
+	if (strlen(line) < 7 || line[0] != '$' || strncmp(line + 3, "RMC,", 4) != 0)
+		return 0;
+	if (!NMEA_verify(line))
+		return 0;
+	if (!nmea_field(line, 2, status, sizeof(status)) || status[0] != 'A')
+		return 0;
+	if (!nmea_field(line, 1, tm_s, sizeof(tm_s)) || !nmea_field(line, 9, date, sizeof(date)))
+		return 0;
+	if (sscanf(tm_s, "%2d%2d%lf", &hh, &mm, &ss) != 3 || sscanf(date, "%2d%2d%2d", &dd, &mo, &yy) != 3)
+		return 0;
+	if (hh > 23 || mm > 59 || ss >= 61.0 || dd < 1 || dd > 31 || mo < 1 || mo > 12)
+		return 0;
+	// days since 1970-01-01 (civil calendar, years 2000..2099)
+	{
+		int y = 2000 + yy - (mo <= 2);
+		int era = y / 400, yoe = y - era * 400;
+		int doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + dd - 1;
+		int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+		days = (long)era * 146097 + doe - 719468;
+	}
+	*unix_time = days * 86400.0 + hh * 3600.0 + mm * 60.0 + ss;
+	return 1;
+}
+
+/**
 * @brief Ground velocity from $GPRMC / $GNRMC (any talker)
 * @return 1 if the sentence is a valid RMC with a fix, 0 otherwise
 */

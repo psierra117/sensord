@@ -370,6 +370,22 @@ sendet eine falsche Uhrzeit (VK-162 am PC gemessen: 2 s, nach 4 min richtig;
 bis zu 12,5 min möglich). So lange zeigt der Status „waiting for UTC (leap
 seconds)“, und XCSoar verwendet das FLARM.
 
+**Startdaten für den Empfänger:** Einfache Empfänger wie der VK-162 haben
+weder Flash noch Pufferbatterie und starten nach jedem Anstecken kalt.
+sensord_fusion hält deshalb Almanach, UTC-Parameter (Schaltsekunden) und die
+letzte Position in `sensord.gnss` neben `sensord.conf`. Die Daten werden
+alle 10 min vom Empfänger gelesen, solange sein Fix gut ist; die Datei wird
+nur geschrieben, wenn sich etwas geändert hat. Beim Anstecken bekommt der
+Empfänger sie zurück, zusammen mit Uhrzeit und Position des FLARM, sobald
+dieses einen gültigen `$GPRMC` sendet. Ephemeriden werden nicht gespeichert
+(sie gelten nur wenige Stunden). Erwartet wird vor allem, dass das Warten
+auf die Schaltsekunden entfällt und der Empfänger die sichtbaren Satelliten
+gleich kennt; die Ephemeriden muss er weiterhin empfangen (etwa 30 s).
+u-blox 8 und neuer bekommen Position, Uhrzeit und Schaltsekunden. Am PC
+misst `gnss_live` (`make gnss_live`) den Start mit und ohne diese Daten.
+Ist die Datei älter als 180 Tage, wird der Almanach nicht verwendet; Löschen
+der Datei ist unbedenklich.
+
 - In Gebrauch sendet sensord_fusion die Position als `$GPRMC` und `$GPGGA`
   (10 Hz) über Gerät A. XCSoar übernimmt die Position vom ersten Gerät der
   Liste mit gültiger Position; A steht vor dem FLARM (C). Das FLARM bleibt
@@ -770,6 +786,8 @@ sensord_fusion legt die Datei neben das Ziel des Links. Sie bleibt damit
   gut bestimmt ist, und sofort nach einer neuen 3D-Kalibrierung. Beim
   nächsten Start gilt es vor der Bodenkalibrierung; eine neue
   Bodenkalibrierung ersetzt es.
+- Startdaten des USB-Empfängers (Almanach, UTC-Parameter, letzte Position)
+  stehen in `sensord.gnss` (5.4).
 - Die 3D-Magnetometer-Kalibrierung, die Larus im Flug lernt, steht in einer
   eigenen Datei `sensord.larus` daneben. Sie wird während des Flugs
   geschrieben; eine gemeinsame Datei hätte zwei Schreiber.
@@ -921,7 +939,8 @@ prüfen lassen:
 | `fusion_replay -m [-P lat,lon]` | Magnetometer-Bodenkalibrierung am Anfang des Logs; `-P` gibt die Position für das Erdfeld-Modell |
 | `fusion_replay -G <prefix>.gnss.csv [-M datei] [-S] [-g t] [-u t]` | rechnet zusätzlich den Larus-Navigator mit Start, Freigabe und Überwachung wie im Gerät (Spalten `l_…`); `-M` lädt und speichert die Magnetometer-Kalibrierung, `-S` ohne Start aus dem Modell von sensord_fusion, `-g`/`-u` Empfänger zur Zeit t ein- bzw. ausstecken |
 | `tools/sim/evaluate_larus.py` | Lage, Steuerkurs, Vario und Wind: Larus (10 Hz) gegen die Fusion von sensord_fusion (1 Hz); Zeile „sent“: was XCSoar erhält |
-| `test_usb_gnss` (`make test_usb_gnss`) | UBX-Protokoll und Gebrauchsentscheidung des USB-Empfängers über ein Pseudo-Terminal |
+| `test_usb_gnss` (`make test_usb_gnss`) | UBX-Protokoll, Gebrauchsentscheidung und Startdaten des USB-Empfängers über ein Pseudo-Terminal |
+| `gnss_live` (`make gnss_live`) | USB-Empfänger am PC: Zeit bis zum ersten Fix, zur sicheren UTC und zum Gebrauch, mit und ohne Startdaten (`-a datei -t`) |
 
 Ein Gerät mit festem Sensorfehler über mehrere Flüge: `simulate.py --device N
 --acc-bias 1.0`. `fusion_replay -c datei` wendet eine Kalibrierung an wie

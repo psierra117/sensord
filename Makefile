@@ -134,11 +134,15 @@ i2c_test: i2c_test.o ms5611.o
 
 clean:
 	rm -f $(ODIR)/*.o *~ core $(EXECUTABLE)
-	rm -f $(ODIR)/fusion/*.o $(ODIR)/fusion/*.d sensord_fusion fusion_replay test_usb_gnss
+	rm -f $(ODIR)/fusion/*.o $(ODIR)/fusion/*.d sensord_fusion fusion_replay test_usb_gnss gnss_live
 	rm -rf $(ODIR)/larus
 	rm -fr doc
 
 test_usb_gnss: tools/test_usb_gnss.c fusion/usb_gnss.c fusion/usb_gnss.h
 	$(CC) -std=gnu11 -Wall -Wextra -O2 -o $@ tools/test_usb_gnss.c fusion/usb_gnss.c -lm
+
+# own receiver on a PC: start time with and without aiding (host tool)
+gnss_live: tools/gnss_live.c fusion/usb_gnss.c fusion/usb_gnss.h
+	$(CC) -std=gnu11 -Wall -Wextra -O2 -o $@ tools/gnss_live.c fusion/usb_gnss.c -lm
 
 .PHONY: clean all doc install-openvario

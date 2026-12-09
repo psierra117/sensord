@@ -24,6 +24,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <termios.h>
 #include <unistd.h>
@@ -42,6 +43,15 @@
 #define CONFIG_REPEAT     3.0     // s without NAV-PVT: configure again
 #define SILENT_TIME       5.0     // s without any u-blox data: search again
 
+#define AID_POLL_FIRST    60.0    // s of good fix before the first poll of the aiding data
+#define AID_POLL_EVERY    600.0   // s between polls (the almanac takes 12.5 min to collect)
+#define AID_SAVE_DELAY    5.0     // s after a poll: the answers are in, write the file
+#define AID_ALM_MAX_AGE   (180.0 * 86400.0)  // s, older almanacs are not sent
+#define AID_HINT_MAX_AGE  600.0   // s, time of the FLARM still used
+#define AID_FRAMES_PER_LOOP 4     // aiding frames per poll (the USB buffer is small)
+#define GPS_EPOCH_UNIX    315964800.0
+#define LEAP_DEFAULT      18      // s, GPS - UTC since 2017
+
 static const speed_t baud_codes[] = { B115200, B38400, B9600 };
 static const unsigned baud_values[] = { 115200, 38400, 9600 };
 #define N_BAUD ((int)(sizeof(baud_values) / sizeof(baud_values[0])))
@@ -52,6 +62,26 @@ static uint32_t u32(const unsigned char *p)
 	return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 static int32_t i32(const unsigned char *p) { return (int32_t)u32(p); }
+static void put16(unsigned char *p, uint32_t v) { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); }
+static void put32(unsigned char *p, uint32_t v)
+{
+	int i;
+	for (i = 0; i < 4; i++)
+		p[i] = (unsigned char)(v >> (8 * i));
+}
+
+/* days since 1970-01-01 of a civil date */
+static long days_from_civil(int y, int m, int d)
+{
+	int era, yoe, doy, doe;
+
+	y -= m <= 2;
+	era = (y >= 0 ? y : y - 399) / 400;
+	yoe = y - era * 400;
+	doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+	doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	return (long)era * 146097 + doe - 719468;
+}
 
 int ubx_frame(unsigned char *out, int cls, int id, const unsigned char *payload, int len)
 {
@@ -203,6 +233,13 @@ static void close_device(t_gnss_usb *g, double now, const char *why)
 	g->good = false;
 	g->good_since = g->bad_since = 0.0;
 	g->relpos.valid = false;
+	g->fix.fix_type = 0;
+	g->fix.fix_ok = false;
+	// a new receiver (or the same after a power cycle) gets the aiding again
+	g->gen = 0;
+	g->aid_step = 0;
+	g->aid_time_sent = false;
+	g->aid_poll = 0.0;
 }
 
 void gnss_usb_init(t_gnss_usb *g, const char *device)
@@ -210,6 +247,7 @@ void gnss_usb_init(t_gnss_usb *g, const char *device)
 	memset(g, 0, sizeof(*g));
 	g->fd = -1;
 	g->state = GNSS_CLOSED;
+	g->leap = LEAP_DEFAULT;
 	if (device != NULL)
 		snprintf(g->device, sizeof(g->device), "%s", device);
 }
@@ -304,14 +342,19 @@ static void handle_monver(t_gnss_usb *g, const unsigned char *p, int len)
 	hw[10] = '\0';
 	// u-blox 6/7 send no "MOD=" extension: name the generation from the
 	// hardware version
-	if (strcmp(hw, "00040007") == 0)
+	if (strcmp(hw, "00040007") == 0) {
 		snprintf(g->model, sizeof(g->model), "u-blox 6");
-	else if (strcmp(hw, "00070000") == 0)
+		g->gen = 6;
+	} else if (strcmp(hw, "00070000") == 0) {
 		snprintf(g->model, sizeof(g->model), "u-blox 7");
-	else if (strcmp(hw, "00080000") == 0)
-		snprintf(g->model, sizeof(g->model), "u-blox 8");
-	else
-		snprintf(g->model, sizeof(g->model), "hw %s", hw);
+		g->gen = 7;
+	} else {
+		if (strcmp(hw, "00080000") == 0)
+			snprintf(g->model, sizeof(g->model), "u-blox 8");
+		else
+			snprintf(g->model, sizeof(g->model), "hw %s", hw);
+		g->gen = 8;     // 8 and newer: MGA aiding
+	}
 	for (off = 40; off + 30 <= len; off += 30) {
 		char ext[31];
 		memcpy(ext, p + off, 30);
@@ -324,6 +367,372 @@ static void handle_monver(t_gnss_usb *g, const unsigned char *p, int len)
 	fprintf(stderr, "USB GNSS: receiver %s\n", g->model);
 }
 
+/* ------------------------------------------------------------- aiding -- */
+
+/* AID-ALM answer: almanac of one satellite (40 bytes with data, 8 without) */
+static void handle_aid_alm(t_gnss_usb *g, const unsigned char *p, int len)
+{
+	uint32_t sv;
+
+	if (len != 40 || u32(p + 4) == 0)
+		return;
+	sv = u32(p);
+	if (sv < 1 || sv > 32)
+		return;
+	if (!g->alm_have[sv - 1] || memcmp(g->alm[sv - 1], p, 40) != 0) {
+		memcpy(g->alm[sv - 1], p, 40);
+		g->alm_have[sv - 1] = true;
+		g->aid_dirty = true;
+	}
+}
+
+/* AID-HUI answer: health, UTC parameters (leap seconds), ionosphere */
+static void handle_aid_hui(t_gnss_usb *g, const unsigned char *p, int len)
+{
+	int leap;
+
+	if (len != 72 || !(u32(p + 68) & 0x02))      // utcValid
+		return;
+	leap = (int16_t)u16(p + 26);
+	if (leap < 10 || leap > 60)
+		return;
+	if (!g->hui_have || memcmp(g->hui, p, 72) != 0) {
+		memcpy(g->hui, p, 72);
+		g->hui_have = true;
+		g->aid_dirty = true;
+	}
+	if (!g->leap_have || g->leap != leap) {
+		g->leap = leap;
+		g->leap_have = true;
+		g->aid_dirty = true;
+	}
+}
+
+/* NAV-TIMELS (u-blox 8 and newer): leap seconds */
+static void handle_timels(t_gnss_usb *g, const unsigned char *p, int len)
+{
+	int leap;
+
+	if (len != 24 || !(p[23] & 0x01))           // validCurrLs
+		return;
+	leap = (int8_t)p[9];
+	if (leap < 10 || leap > 60)
+		return;
+	if (!g->leap_have || g->leap != leap) {
+		g->leap = leap;
+		g->leap_have = true;
+		g->aid_dirty = true;
+	}
+}
+
+static double fix_unix(const t_gnss_fix *f)
+{
+	return days_from_civil(f->year, f->month, f->day) * 86400.0 + f->hour * 3600.0 + f->min * 60.0 + f->sec;
+}
+
+static int hex_in(const char *s, unsigned char *out, int n)
+{
+	int i;
+	unsigned v;
+
+	for (i = 0; i < n; i++) {
+		if (sscanf(s + 2 * i, "%2x", &v) != 1)
+			return -1;
+		out[i] = (unsigned char)v;
+	}
+	return 0;
+}
+
+static void hex_out(FILE *fp, const unsigned char *p, int n)
+{
+	int i;
+
+	for (i = 0; i < n; i++)
+		fprintf(fp, "%02x", p[i]);
+}
+
+void gnss_usb_set_aid_file(t_gnss_usb *g, const char *path)
+{
+	char line[200];
+	FILE *fp;
+	int alms = 0;
+
+	snprintf(g->aid_file, sizeof(g->aid_file), "%s", path ? path : "");
+	if (g->aid_file[0] == '\0' || (fp = fopen(g->aid_file, "r")) == NULL)
+		return;
+	while (fgets(line, sizeof(line), fp)) {
+		double t, lat, lon;
+		float alt;
+		int sv, leap;
+
+		if (sscanf(line, "saved %lf", &t) == 1) {
+			g->aid_file_time = t;
+		} else if (sscanf(line, "pos %lf %lf %f", &lat, &lon, &alt) == 3) {
+			if (fabs(lat) <= 90.0 && fabs(lon) <= 180.0 && alt > -500.0f && alt < 10000.0f) {
+				g->pos_have = true;
+				g->pos_lat = lat;
+				g->pos_lon = lon;
+				g->pos_alt = alt;
+			}
+		} else if (sscanf(line, "leap %d", &leap) == 1) {
+			if (leap >= 10 && leap <= 60) {
+				g->leap = leap;
+				g->leap_have = true;
+			}
+		} else if (strncmp(line, "hui ", 4) == 0) {
+			g->hui_have = hex_in(line + 4, g->hui, 72) == 0;
+		} else if (sscanf(line, "alm %d", &sv) == 1 && sv >= 1 && sv <= 32) {
+			char *h = strchr(line + 4, ' ');
+			if (h && hex_in(h + 1, g->alm[sv - 1], 40) == 0 && u32(g->alm[sv - 1]) == (uint32_t)sv) {
+				g->alm_have[sv - 1] = true;
+				alms++;
+			}
+		}
+	}
+	fclose(fp);
+	fprintf(stderr, "USB GNSS: aiding data from %s: %d almanacs%s%s%s\n", g->aid_file, alms,
+		g->hui_have ? ", UTC parameters" : "", g->leap_have ? ", leap seconds" : "",
+		g->pos_have ? ", last position" : "");
+}
+
+static void aid_save(t_gnss_usb *g, double now)
+{
+	char tmp[220];
+	FILE *fp;
+	bool ok;
+	int sv;
+
+	if (g->aid_file[0] == '\0' || !g->aid_dirty)
+		return;
+	g->aid_saved = now;
+	snprintf(tmp, sizeof(tmp), "%s.tmp", g->aid_file);
+	fp = fopen(tmp, "w");
+	if (fp == NULL)
+		return;
+	g->aid_file_time = fix_unix(&g->fix);
+	fprintf(fp, "# sensord_fusion: aiding data of the USB GNSS receiver (almanac, UTC parameters,\n"
+		"# last position), written automatically, given to the receiver at the start\n");
+	fprintf(fp, "saved %.0f\n", g->aid_file_time);
+	if (g->pos_have)
+		fprintf(fp, "pos %.6f %.6f %.0f\n", g->pos_lat, g->pos_lon, g->pos_alt);
+	if (g->leap_have)
+		fprintf(fp, "leap %d\n", g->leap);
+	if (g->hui_have) {
+		fprintf(fp, "hui ");
+		hex_out(fp, g->hui, 72);
+		fprintf(fp, "\n");
+	}
+	for (sv = 1; sv <= 32; sv++)
+		if (g->alm_have[sv - 1]) {
+			fprintf(fp, "alm %d ", sv);
+			hex_out(fp, g->alm[sv - 1], 40);
+			fprintf(fp, "\n");
+		}
+	ok = !ferror(fp);
+	if (fclose(fp) == 0 && ok && rename(tmp, g->aid_file) == 0)
+		g->aid_dirty = false;
+}
+
+void gnss_usb_hint(t_gnss_usb *g, double now, bool have_time, double unix_time,
+		   bool have_pos, double lat, double lon)
+{
+	if (have_time && unix_time > 1.5e9) {
+		g->hint_time = true;
+		g->hint_unix = unix_time;
+		g->hint_mono = now;
+	}
+	if (have_pos && fabs(lat) <= 90.0 && fabs(lon) <= 180.0 && !(lat == 0.0 && lon == 0.0)) {
+		g->hint_pos = true;
+		g->hint_lat = lat;
+		g->hint_lon = lon;
+	}
+}
+
+/* start position and time: AID-INI (u-blox 6/7) or MGA-INI (8 and newer) */
+static int aid_send_ini(t_gnss_usb *g, double now)
+{
+	double lat, lon, t = 0.0;
+	float alt = g->pos_have ? g->pos_alt : 0.0f;
+	uint32_t acc_cm;
+	bool pos = g->hint_pos || g->pos_have;
+	bool time = g->hint_time && now - g->hint_mono < AID_HINT_MAX_AGE;
+	int sent = 0;
+
+	if (time)
+		t = g->hint_unix + (now - g->hint_mono);
+	lat = g->hint_pos ? g->hint_lat : g->pos_lat;
+	lon = g->hint_pos ? g->hint_lon : g->pos_lon;
+	// FLARM position (altitude from the file), else the last one (trailer)
+	acc_cm = g->hint_pos ? (g->pos_have ? 50000u : 300000u) : 10000000u;
+	if (g->gen <= 7) {
+		unsigned char p[48];
+		uint32_t flags = 0;
+
+		memset(p, 0, sizeof(p));
+		if (pos) {
+			put32(p + 0, (uint32_t)(int32_t)lrint(lat * 1e7));
+			put32(p + 4, (uint32_t)(int32_t)lrint(lon * 1e7));
+			put32(p + 8, (uint32_t)(int32_t)lrint(alt * 100.0));
+			put32(p + 12, acc_cm);
+			flags |= 0x01 | 0x20;           // position valid, given as LLA
+		}
+		if (time) {
+			double gps = t - GPS_EPOCH_UNIX + g->leap;
+			uint32_t week = (uint32_t)(gps / 604800.0);
+			double tow = gps - week * 604800.0;
+			put16(p + 18, week);
+			put32(p + 20, (uint32_t)(tow * 1000.0));
+			put32(p + 28, 2000);            // ms: FLARM via XCSoar, about 1 s late
+			flags |= 0x02;                  // time valid
+		}
+		if (!flags)
+			return 0;
+		put32(p + 44, flags);
+		send_frame(g, 0x0B, 0x01, p, sizeof(p));
+		return 1;
+	}
+	if (pos) {
+		unsigned char p[20];
+		memset(p, 0, sizeof(p));
+		p[0] = 0x01;                            // MGA-INI-POS_LLH
+		put32(p + 4, (uint32_t)(int32_t)lrint(lat * 1e7));
+		put32(p + 8, (uint32_t)(int32_t)lrint(lon * 1e7));
+		put32(p + 12, (uint32_t)(int32_t)lrint(alt * 100.0));
+		put32(p + 16, acc_cm);
+		send_frame(g, 0x13, 0x40, p, sizeof(p));
+		sent++;
+	}
+	if (time) {
+		unsigned char p[24];
+		long days = (long)floor(t / 86400.0);
+		double sod = t - days * 86400.0;
+		long z = days + 719468, era = z / 146097, doe = z - era * 146097;
+		long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+		long doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+		int d = (int)(doy - (153 * mp + 2) / 5 + 1), m = (int)(mp < 10 ? mp + 3 : mp - 9);
+		int y = (int)(yoe + era * 400 + (m <= 2));
+
+		memset(p, 0, sizeof(p));
+		p[0] = 0x10;                            // MGA-INI-TIME_UTC
+		p[3] = (unsigned char)(g->leap_have ? g->leap : -128);
+		put16(p + 4, (uint32_t)y);
+		p[6] = (unsigned char)m;
+		p[7] = (unsigned char)d;
+		p[8] = (unsigned char)(sod / 3600.0);
+		p[9] = (unsigned char)(fmod(sod, 3600.0) / 60.0);
+		p[10] = (unsigned char)fmod(sod, 60.0);
+		put32(p + 12, (uint32_t)((sod - floor(sod)) * 1e9));
+		put16(p + 16, 2);                       // s
+		send_frame(g, 0x13, 0x40, p, sizeof(p));
+		sent++;
+	}
+	return sent;
+}
+
+/*
+ * At the start (receiver known, no fix yet): position and time, then the
+ * UTC parameters and the almanacs, a few frames per loop. A FLARM time
+ * that arrives later is sent once more.
+ */
+static void aid_start(t_gnss_usb *g, double now)
+{
+	bool fixed = g->fix.fix_type >= 3 && g->fix.fix_ok;
+	bool time = g->hint_time && now - g->hint_mono < AID_HINT_MAX_AGE;
+	int n = 0;
+
+	if (g->gen == 0 || fixed) {
+		if (fixed)
+			g->aid_step = -1;
+		return;
+	}
+	if (g->aid_step < 0) {
+		if (time && !g->aid_time_sent) {
+			aid_send_ini(g, now);
+			g->aid_time_sent = true;
+			fprintf(stderr, "USB GNSS: aiding: time of the FLARM\n");
+		}
+		return;
+	}
+	if (g->aid_step == 0) {
+		aid_send_ini(g, now);
+		g->aid_time_sent = time;
+		g->aid_step = 1;
+		n++;
+	}
+	if (g->gen >= 8) {
+		g->aid_step = -1;
+		fprintf(stderr, "USB GNSS: aiding sent:%s%s%s\n", g->hint_pos || g->pos_have ? " position" : "",
+			time ? " time" : "", g->leap_have ? " leap seconds" : "");
+		return;
+	}
+	if (g->aid_step == 1) {
+		if (g->hui_have)
+			send_frame(g, 0x0B, 0x02, g->hui, 72);
+		g->aid_step = 2;
+		n++;
+	}
+	// almanacs: only if not too old (known only with a time)
+	{
+		double t = time ? g->hint_unix + (now - g->hint_mono) : 0.0;
+		bool old = time && g->aid_file_time > 0.0 && t - g->aid_file_time > AID_ALM_MAX_AGE;
+		int alms = 0, sv;
+
+		while (g->aid_step >= 2 && g->aid_step < 34 && n < AID_FRAMES_PER_LOOP) {
+			sv = g->aid_step - 1;
+			if (g->alm_have[sv - 1] && !old) {
+				send_frame(g, 0x0B, 0x30, g->alm[sv - 1], 40);
+				n++;
+			}
+			g->aid_step++;
+		}
+		if (g->aid_step < 34)
+			return;
+		for (sv = 0; sv < 32; sv++)
+			alms += g->alm_have[sv];
+		fprintf(stderr, "USB GNSS: aiding sent:%s%s%s %d almanacs%s\n",
+			g->hint_pos || g->pos_have ? " position" : "", time ? " time" : "",
+			g->hui_have ? " UTC parameters," : "", old ? 0 : alms, old ? " (too old)" : "");
+		g->aid_step = -1;
+	}
+}
+
+/* while the fix is good: poll the data to keep, remember the position, save */
+static void aid_keep(t_gnss_usb *g, double now)
+{
+	const t_gnss_fix *f = &g->fix;
+
+	if (g->aid_file[0] == '\0' || g->gen == 0)
+		return;
+	if (g->good) {
+		if (g->aid_poll == 0.0)
+			g->aid_poll = now + AID_POLL_FIRST;
+		if (now >= g->aid_poll) {
+			g->aid_poll = now + AID_POLL_EVERY;
+			if (g->gen <= 7) {
+				send_frame(g, 0x0B, 0x02, NULL, 0);   // AID-HUI
+				send_frame(g, 0x0B, 0x30, NULL, 0);   // AID-ALM, all satellites
+			} else {
+				send_frame(g, 0x01, 0x26, NULL, 0);   // NAV-TIMELS
+			}
+			g->aid_save_at = now + AID_SAVE_DELAY;
+			// position: changes the file only if it moved more than about 1 km
+			if (!g->pos_have || fabs(f->lat - g->pos_lat) > 0.01 || fabs(f->lon - g->pos_lon) > 0.015 ||
+			    fabsf(f->h_msl - g->pos_alt) > 500.0f) {
+				g->pos_have = true;
+				g->pos_lat = f->lat;
+				g->pos_lon = f->lon;
+				g->pos_alt = f->h_msl;
+				g->aid_dirty = true;
+			}
+		}
+		// once per poll, with a resolved time (it is written into the file)
+		if (g->aid_save_at > 0.0 && now >= g->aid_save_at) {
+			g->aid_save_at = 0.0;
+			aid_save(g, now);
+		}
+	}
+}
+
 static void handle_ubx(t_gnss_usb *g, int cls, int id, const unsigned char *p, int len, double now)
 {
 	if (cls == 0x01 && id == 0x07)
@@ -334,6 +743,12 @@ static void handle_ubx(t_gnss_usb *g, int cls, int id, const unsigned char *p, i
 		g->naks++;
 	else if (cls == 0x0A && id == 0x04)
 		handle_monver(g, p, len);
+	else if (cls == 0x0B && id == 0x30)
+		handle_aid_alm(g, p, len);
+	else if (cls == 0x0B && id == 0x02)
+		handle_aid_hui(g, p, len);
+	else if (cls == 0x01 && id == 0x26)
+		handle_timels(g, p, len);
 }
 
 static bool nmea_ok(const unsigned char *s, int n)
@@ -510,6 +925,10 @@ void gnss_usb_poll(t_gnss_usb *g, double now)
 	}
 	if (g->relpos.valid && now - g->relpos.time > PVT_TIMEOUT)
 		g->relpos.valid = false;
+	if (g->state == GNSS_RUNNING) {
+		aid_start(g, now);
+		aid_keep(g, now);
+	}
 	update_active(g, now);
 }
 

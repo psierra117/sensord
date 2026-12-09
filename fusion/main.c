@@ -675,9 +675,14 @@ static void gnss_line(const char *line, void *ctx)
 	if (usb_gnss.active || gnss_now < gnss_ignore_until)
 		return;
 	if (Parse_RMC(line, &vn, &ve)) {
-		double lat, lon;
-		if (Parse_RMC_position(line, &lat, &lon))
+		double lat, lon, t;
+		bool pos = Parse_RMC_position(line, &lat, &lon);
+		bool time = Parse_RMC_time(line, &t);
+		if (pos)
 			gnss_position(lat, lon);
+		// start values for the own receiver (aiding)
+		if (usb_gnss.device[0])
+			gnss_usb_hint(&usb_gnss, gnss_now, time, t, pos, lat, lon);
 		gnss_vn = vn;
 		gnss_ve = ve;
 		gnss_new = true;
@@ -1862,6 +1867,12 @@ int main (int argc, char **argv) {
 	link_init(&gnss_link, "GNSS input", config.gnss_port);
 	gnss_usb_init(&usb_gnss, strcmp(config.gnss_usb, "off") == 0 ? "" :
 		      strcmp(config.gnss_usb, "auto") == 0 ? GNSS_USB_AUTO : config.gnss_usb);
+	// almanac, UTC parameters and last position of the receiver (aiding)
+	if (usb_gnss.device[0]) {
+		char aid[PATH_MAX];
+		config_derived_name(aid, sizeof(aid), ".gnss");
+		gnss_usb_set_aid_file(&usb_gnss, aid);
+	}
 	// Larus magnetometer calibration next to sensord.conf (data partition)
 	config_derived_name(larus_store, sizeof(larus_store), ".larus");
 	if (usb_gnss.device[0] && config.larus_nav)
