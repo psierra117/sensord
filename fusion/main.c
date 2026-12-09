@@ -87,6 +87,9 @@ static int fusion_status_timer = 0;       // loops since the status was written
 // own GNSS receiver (u-blox on USB): while in use it replaces the FLARM
 // for XCSoar (position on the LARUS connection) and for the fusion
 #define GNSS_USB_AUTO "/dev/gnss-ublox"
+// receiver measurement before its message arrives (s), D-GNSS heading noise (rad)
+#define USB_GNSS_LATENCY 0.05f
+#define USB_GNSS_SIG_HDG (1.0f * (float)(M_PI / 180.0))
 static t_gnss_usb usb_gnss;
 static double gnss_now;                   // monotonic s, this loop
 static double gnss_ignore_until;          // XCSoar NmeaOut still echoes our position
@@ -198,6 +201,13 @@ static void config_derived_name(char *name, size_t size, const char *ext)
 static bool imu_trusted(void)
 {
 	return imu_cal.acc_valid || !config.imu_require_cal;
+}
+
+/* our attitude may go out: aligned, agreed with the classic vario, and
+ * a calibrated accelerometer */
+static bool ours_attitude_ready(void)
+{
+	return fusion_active && fusion.kf_init && fusion.released && imu_trusted();
 }
 
 /* the heading and wind filter needs a GNSS source: the FLARM via XCSoar
@@ -435,9 +445,29 @@ static void larus_output(void)
 
 	// attitude and wind also wait for the release: after an alignment in
 	// flight the attitude may be off by several degrees at first
-	if (larus_link.connected && larus_in_use()) {
-		// own GNSS: the Larus navigator
-		// in use: its heading is checked (two antennas, or agreeing with ours)
+	/* attitude, heading and wind: our filters, with the own receiver aided
+	 * by it (usb_gnss_step); in the simulator they were better than the
+	 * Larus navigator with one and with two antennas (tools/sim/README.md,
+	 * "Best algorithm per quantity"). Larus only while ours is not ready. */
+	if (larus_link.connected && ours_attitude_ready()) {
+		if (nmea_counter % 8 == 0) {
+			// heading: ours, before it is valid the checked Larus heading
+			bool hv = heading_wind.heading_valid || larus_in_use();
+			float hdg = heading_wind.heading_valid ? heading_wind.heading : larus_out.heading;
+			Compose_PLARA(s, fusion.roll * 57.29578f, fusion.pitch * 57.29578f,
+				      hv, hdg * 57.29578f);
+			link_send(&larus_link, s);
+		}
+		if (nmea_counter % 80 == 0 && heading_wind.wind_valid) {
+			float dir, speed;
+			hw_wind_from(&heading_wind, &dir, &speed);
+			Compose_PLARW(s, dir, speed);
+			link_send(&larus_link, s);
+		} else if (nmea_counter % 80 == 0 && larus_in_use() && larus_out.airborne) {
+			larus_wind_sentence(s, larus_out.wind_avg_n, larus_out.wind_avg_e);
+			link_send(&larus_link, s);
+		}
+	} else if (larus_link.connected && larus_in_use()) {
 		if (nmea_counter % 8 == 0) {
 			Compose_PLARA(s, larus_out.roll * 57.29578f, larus_out.pitch * 57.29578f, 1,
 				      larus_out.heading * 57.29578f);
@@ -445,18 +475,6 @@ static void larus_output(void)
 		}
 		if (nmea_counter % 80 == 0 && larus_out.airborne) {
 			larus_wind_sentence(s, larus_out.wind_avg_n, larus_out.wind_avg_e);
-			link_send(&larus_link, s);
-		}
-	} else if (larus_link.connected && fusion_active && fusion.kf_init && fusion.released && imu_trusted()) {
-		if (nmea_counter % 8 == 0) {
-			Compose_PLARA(s, fusion.roll * 57.29578f, fusion.pitch * 57.29578f,
-				      heading_wind.heading_valid, heading_wind.heading * 57.29578f);
-			link_send(&larus_link, s);
-		}
-		if (nmea_counter % 80 == 0 && heading_wind.wind_valid) {
-			float dir, speed;
-			hw_wind_from(&heading_wind, &dir, &speed);
-			Compose_PLARW(s, dir, speed);
 			link_send(&larus_link, s);
 		}
 	}
@@ -825,8 +843,23 @@ static void usb_gnss_step(void)
 	gnss_compose_gga(s, &usb_gnss.fix, true);
 	link_send(&larus_link, s);
 
-	/* our heading and wind filter (fallback beside Larus) is tuned to
-	 * 1 Hz, so it gets one velocity per second as from the FLARM */
+	/* our filters with the receiver at 10 Hz (tools/sim/README.md, "Best
+	 * algorithm per quantity"): the attitude takes gravity from the
+	 * velocity change (vf_update_gnss_velocity), the heading filter the
+	 * heading of two antennas; both measured about 50 ms before arrival */
+	if (fusion_active && fusion.kf_init && usb_gnss.fix.fix_ok) {
+		if (heading_wind.heading_valid) {
+			float v3[3] = { usb_gnss.fix.vn, usb_gnss.fix.ve, usb_gnss.fix.vd };
+			vf_update_gnss_velocity(&fusion, v3, USB_GNSS_LATENCY, heading_wind.heading);
+		}
+		if (usb_gnss.relpos.valid && gnss_now - usb_gnss.relpos.time <= 0.5)
+			hw_update_heading(&heading_wind, usb_gnss.relpos.heading * (float)(M_PI / 180.0),
+					  USB_GNSS_LATENCY, USB_GNSS_SIG_HDG);
+	}
+
+	/* the velocity for heading and wind: the filter is tuned to 1 Hz
+	 * (10 Hz made heading and wind worse in the simulator), so it gets
+	 * one velocity per second as from the FLARM */
 	{
 		static int last_sec = -1;
 		int sec = (int)usb_gnss.fix.sec;
@@ -970,8 +1003,7 @@ static void fusion_status_step(void)
 	fusion_status_timer = 0;
 
 	vario_sent = vario_stage() < 3;
-	attitude_sent = larus_link.connected && (larus_in_use() ||
-			(fusion_active && fusion.kf_init && fusion.released && imu_trusted()));
+	attitude_sent = larus_link.connected && (ours_attitude_ready() || larus_in_use());
 
 	f = fopen(FUSION_STATUS ".tmp", "w");
 	if (f == NULL)
@@ -1020,7 +1052,8 @@ static void fusion_status_step(void)
 		fprintf(f, "Outside air: %.1f C\n", oat_c);
 	// attitude, heading, wind (LARUS output)
 	if (attitude_sent)
-		fprintf(f, "Attitude: sent%s\n", larus_in_use() ? " (Larus)" : "");
+		fprintf(f, "Attitude: sent%s\n", !ours_attitude_ready() ? " (Larus)" :
+			usb_gnss.active && fusion.gnss_e_age < 0.5f ? " (IMU, aided by the own GNSS)" : "");
 	else
 		fprintf(f, "Attitude: not sent (%s)\n",
 			!larus_link.connected ? "device A not connected" :
@@ -1051,17 +1084,21 @@ static void fusion_status_step(void)
 				larus_out.heading_dgnss ? "two antennas (D-GNSS)" : "GNSS + magnetometer",
 				mag[larus_out.mag_source]);
 	}
-	if (larus_in_use())
+	if (!ours_attitude_ready() && larus_in_use())
 		fprintf(f, "Heading: %s\n", larus_out.heading_dgnss ? "Larus, two antennas" :
 			"Larus, GNSS + magnetometer (agrees with ours)");
 	else
-		fprintf(f, "Heading: %s\n", !attitude_sent ? "not sent" :
+		fprintf(f, "Heading: %s%s\n", !attitude_sent ? "not sent" :
 			!heading_wind.heading_valid ? "not yet (needs GPS and airspeed)" :
-			heading_wind.mag_state == HW_MAG_ON ? "GPS + IMU + magnetometer" : "GPS + IMU");
-	if (larus_in_use())
+			heading_wind.mag_state == HW_MAG_ON ? "GPS + IMU + magnetometer" : "GPS + IMU",
+			attitude_sent && heading_wind.heading_valid && usb_gnss.active &&
+			usb_gnss.relpos.valid ? " + two antennas" : "");
+	if (attitude_sent && heading_wind.wind_valid)
+		fprintf(f, "Wind: sent\n");
+	else if (attitude_sent && larus_in_use())
 		fprintf(f, "Wind: %s\n", larus_out.airborne ? "Larus (average)" : "not sent (on ground)");
 	else
-		fprintf(f, "Wind: %s\n", attitude_sent && heading_wind.wind_valid ? "sent" : "not sent");
+		fprintf(f, "Wind: not sent\n");
 	// GPS: own receiver while the USB GNSS is in use, else the FLARM RMC XCSoar forwards
 	if (usb_gnss.device[0]) {
 		char d[128];

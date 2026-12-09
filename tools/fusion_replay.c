@@ -44,7 +44,9 @@
  *               4 = heading of two antennas, 8 = airspeed from the GNSS
  *               velocity minus the mean wind; sigmas in m/s, m/s, deg,
  *               m/s, and the wind low pass in s; 32 = attitude aided with
- *               the GNSS acceleration (vf_update_gnss_velocity)
+ *               the GNSS acceleration (vf_update_gnss_velocity);
+ *               default with -G: 36 (32 and 4), as sensord_fusion;
+ *               -F 0: our filters without the receiver
  */
 
 #include "../KalmanFilter1d.h"
@@ -170,7 +172,7 @@ static double gnss_next_t;
 static t_gnss_fix gnss_next;
 static t_gnss_relpos gnss_next_rel;
 // -F: our filters use the own receiver
-static int feed_mask;
+static int feed_mask = -1;   // -1: as sensord_fusion (FEED_DEVICE with -G)
 static float feed_sig_v = 1.0f, feed_sig_vz = 0.15f, feed_sig_hdg = 1.0f;
 static float feed_sig_tas = 0.2f, feed_wind_tau = 20.0f;
 static double feed_wn, feed_we;
@@ -180,6 +182,8 @@ static double feed_lp_pitot, feed_lp_gnss;
 static bool feed_comp_init;
 static bool feed_wind;
 #define FEED_LATENCY 0.05f
+// what sensord_fusion does with the own receiver (main.c usb_gnss_step)
+#define FEED_DEVICE (32 | 4)
 static t_gnss_fix larus_fix;
 static t_larus_guard lg;
 static t_vario_fusion *vfp;
@@ -506,6 +510,8 @@ int main(int argc, char **argv)
 	if (mg_run && mount_at < 0)
 		mg_begin();
 
+	if (feed_mask < 0)
+		feed_mask = gnss_in ? FEED_DEVICE : 0;
 	if (gnss_in) {
 		gnss_fp = fopen(gnss_in, "r");
 		if (!gnss_fp) {

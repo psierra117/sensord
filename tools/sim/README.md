@@ -565,3 +565,51 @@ the Larus heading in turbulence is 0.1–0.5 deg, in calm air still 2–3 deg.
   m/s in calm air with the better attitude (pitch 0.05–0.25 deg); the angle
   of attack is off by 1–2 deg mean and 2–3 deg std. Without a measured
   angle of attack it stays behind TE vario plus polar.
+
+## Best algorithm per quantity on the device (2026-12-09)
+
+sensord_fusion now aids our filters with the own receiver as `-F 32`
+(attitude from the GNSS acceleration) and `-F 4` (heading of two antennas),
+and sends attitude, heading and wind from our filters also while Larus is
+in use. `fusion_replay -G` does the same by default (`-F 36`; `-F 0` for
+our filters without the receiver). Standard setup (`run_standard.sh`, nine
+flights each, whole airborne time after 60 s, winch after 53 s):
+
+| | roll | pitch | heading | wind | vario air1s |
+|---|---|---|---|---|---|
+| Single-GNSS, ours | 0.18–0.40 | 0.04–0.33 | 0.51–2.22 | 0.29–1.20 | 0.21–0.82 |
+| Single-GNSS, Larus | 0.13–1.16 | 0.17–0.63 | 1.78–3.45 | 0.57–2.10 | 0.30–0.67 |
+| Dual-GNSS, ours | 0.07–0.19 | 0.03–0.09 | 0.05–0.10 | 0.25–0.59 | 0.22–0.69 |
+| Dual-GNSS, Larus | 0.13–1.05 | 0.18–0.39 | 0.13–1.84 | 0.52–0.70 | 0.33–0.61 |
+
+Ours is better or equal in every run for pitch, heading and wind (equal:
+wind in winch3, Single-GNSS), and better for roll except `turbulence`
+(Single-GNSS 0.18–0.40, Dual-GNSS turbulence2 0.19, against Larus
+0.13–0.14).
+
+The vario has no method that is best everywhere (air1s, Single-GNSS):
+
+| | xc 1–2 | mixed 1–2 | turbulence 1–2 | winch 1–3 |
+|---|---|---|---|---|
+| ours | 0.32–0.34 | 0.34–0.36 | 0.68–0.82 | 0.21–0.24 |
+| Larus | 0.35–0.36 | 0.67 | 0.31–0.38 | 0.30–0.32 |
+| mean of both | 0.27 | 0.42 | 0.39–0.47 | 0.21–0.23 |
+
+Tried and rejected for an adaptive vario (all causal, `scratchpad`
+prototypes, not in the repository):
+
+- Three-cornered hat (error variances from the pairwise differences of
+  ours, Larus and the classic vario): gives Larus almost no weight in
+  turbulence, because the classic TEK vario and our pitot energy term both
+  follow the horizontal gusts; their errors are correlated, which the
+  method excludes. RMS over the nine runs 0.43 (ours 0.44, mean 0.34).
+- Complementary split (low pass of one, high pass of the other, 2–20 s):
+  better in turbulence, worse after the winch launch (0.25–0.30) and in
+  mixed.
+- Horizontal gust indicator (pitot TAS minus GNSS velocity minus wind, high
+  passed): mixed (wind 5 m/s, circling) shows a larger value than the calm
+  runs and cannot be told from turbulence; the wind error while circling
+  dominates it.
+
+Larus is worse in `mixed` while circling and in straight flight alike
+(0.65–0.69); ours is worse only with strong horizontal gusts.

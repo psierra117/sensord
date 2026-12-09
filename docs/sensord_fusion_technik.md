@@ -126,8 +126,10 @@ führt zum Verwerfen des Satzes, nicht zum Warten.
  AK8975 m ──────10 Hz─► Achsen ────────────┴──────────────────────► (Magnetometer) ──────────┤  │   $PLARW 1 Hz
                                                                                               │  │
  FLARM ─► XCSoar ─► NMEA output (TCP 8881) ─► $GPRMC (1 Hz) ─► EKF Kurs/Wind (GNSS)           │  │
- u-blox (USB) ─► NAV-PVT 10 Hz ─┬─► Larus-Navigator ─► Lage, Kurs, Wind, Vario ── Stufe 1 ───┴──┘
-                                ├─► 1 Hz an EKF Kurs/Wind
+ u-blox (USB) ─► NAV-PVT 10 Hz ─┬─► Larus-Navigator ─► Vario ─────────────────────── Stufe 1 ─────┘
+                                ├─► 10 Hz an AHRS (Schwerkraft aus der Geschwindigkeitsänderung)
+                                ├─► 10 Hz Kurs aus zwei Antennen an EKF Kurs/Wind (Dual-GNSS)
+                                ├─► 1 Hz Geschwindigkeit an EKF Kurs/Wind
                                 └─► $GPRMC/$GPGGA 10 Hz ─────────────────────────────────────────► Position
  XCSoar ─► $PLARS (MC, Ballast, Mücken, QNH) ─► Anstellwinkel-Modell (Ballast), Status
  Temperatursensor (optional) ─► Luftdichte ─► TAS, Dichte ─────────────────────────────────────► $PLARB, $PLARD 1 Hz
@@ -297,13 +299,25 @@ falsch anzeigen. Am Boden in Ruhe (Drehrate unter 1 °/s, |**f**| innerhalb
 zeigt. Der Wert wird je Einbaurichtung gespeichert. Mit kalibriertem Sensor
 gilt 9,80665 m/s².
 
-### 5.5 GNSS-gestützte Lage (nur im Replay)
+### 5.5 GNSS-gestützte Lage (eigener Empfänger)
 
-`vf_update_gnss_velocity`: Die Schwerkraft wird aus der Änderung der
-Empfängergeschwindigkeit über 0,5 s abzüglich des Integrals der in NED
-gedrehten spezifischen Kraft bestimmt, statt aus dem Modell der
-Bahnbeschleunigung. Das Verfahren ist im Replay (`fusion_replay -F 32`)
-untersucht und auf dem Gerät noch nicht eingeschaltet.
+`vf_update_gnss_velocity`, aufgerufen mit jeder NAV-PVT-Nachricht (10 Hz),
+solange der Empfänger in Gebrauch und der Kurs gültig ist: Die
+Trägheitsbeschleunigung folgt aus der Änderung der Empfängergeschwindigkeit
+über 0,5 s; abzüglich des Integrals der in NED gedrehten spezifischen Kraft
+über dasselbe Intervall ergibt sich die Schwerkraft:
+
+```
+g = (Δv_GNSS − ∫ R f dt) / Δt
+```
+
+Die Empfängergeschwindigkeit wird dafür mit dem Kurs des EKF (Abschnitt 8)
+in das Azimutsystem der aktuellen Lage gedreht; im Kreis mit 40° Querneigung
+beträgt die waagerechte Beschleunigung 8 m/s², ein Kursfehler von 3° ergab
+ohne diese Drehung 2,5° Rollfehler. Messzeitpunkt: 50 ms vor Eingang der
+Nachricht. Die so bestimmte Richtung der Schwerkraft ersetzt 0,5 s lang das
+Modell der Bahnbeschleunigung (5.2); Plausibilität wie dort (0,2 g). Das
+Larus-AHRS verwendet denselben Ansatz.
 
 ## 6. Vertikalkanal und TE-Vario
 
@@ -632,9 +646,15 @@ danach werden die Sätze von Port 8881 deshalb verworfen.
 **Zwei Antennen:** NAV-RELPOSNED wird als Kurs verwendet, wenn die Flags
 eine gültige, genaue Relativlösung melden.
 
-Die Filter aus Abschnitt 8 erhalten aus dem Empfänger eine Geschwindigkeit
-pro Sekunde (sie sind auf 1 Hz abgestimmt; mit 10 Hz wurden Kurs und Wind im
-Simulator nicht besser).
+Verwendung in den Filtern von sensord_fusion:
+
+| Größe | Rate | Ziel |
+|---|---|---|
+| Geschwindigkeit (3D) | 10 Hz | Lagefilter, Richtung der Schwerkraft (5.5) |
+| Kurs aus zwei Antennen | 10 Hz | EKF Kurs/Wind, Messung ψ, σ = 1°, Verzögerung 50 ms (`hw_update_heading`) |
+| Geschwindigkeit (waagerecht) | 1 Hz | EKF Kurs/Wind (8.3); auf 1 Hz abgestimmt, mit 10 Hz wurden Kurs und Wind im Simulator schlechter |
+
+Das Replay rechnet mit `-G` ebenso (Voreinstellung `-F 36`).
 
 ## 11. Larus-Navigator (Vario-Stufe 1)
 
@@ -673,7 +693,7 @@ falsche Lage.
 | Prüfung | Kriterium | Folge |
 |---|---|---|
 | Freigabe | 5 s lang: Vario-Differenz zum klassischen Vario (τ = 3 s) unter 1 m/s, Roll- und Nickdifferenz zur Fusion (τ = 3 s) unter 5°; mit einer Antenne zusätzlich Magnetometer-Kalibrierung vorhanden | Stufe 1 |
-| eine Antenne | Kursdifferenz zum EKF (τ = 3 s) 5 s lang unter 3° | Larus-Werte in Gebrauch; über 6° sofort zurückgehalten |
+| eine Antenne | Kursdifferenz zum EKF (τ = 3 s) 5 s lang unter 3° | Larus-Vario in Gebrauch; über 6° sofort zurückgehalten |
 | Lagesprung | Roll- oder Nickdifferenz (τ = 3 s) über 8° | sofort zurückgehalten, erneute Freigabe nach 5 s Übereinstimmung |
 | Dauer | Vario-Differenz (τ = 30 s) über 3 m/s oder Lagedifferenz über 10° | Neustart; nach drei Neustarts aus, bis der Empfänger erneut in Gebrauch kommt |
 
@@ -700,11 +720,28 @@ sonst: Fusion ausgerichtet und freigegeben    → Stufe 2
 sonst                                         → Stufe 3
 ```
 
-Lage, Kurs und Wind werden unabhängig von der Vario-Wahl gesendet, wenn der
-Beschleunigungssensor kalibriert ist (`imu_require_cal`) und entweder Larus
-in Gebrauch oder die Fusion freigegeben ist.
+Die Reihenfolge von Stufe 1 und 2 ist eine Annahme: Im Simulator ist keine
+der beiden überall genauer (Anleitung Abschnitt 11, `tools/sim/README.md`).
 
-### 12.2 Sätze
+### 12.2 Lage, Kurs und Wind
+
+Unabhängig von der Vario-Wahl, nur mit kalibriertem Beschleunigungssensor
+(`imu_require_cal`), je Größe das im Simulator genauere Verfahren:
+
+```
+Fusion ausgerichtet und freigegeben   → Lage aus 5, Kurs und Wind aus 8
+                                        (mit eigenem Empfänger gestützt, 5.5, 10)
+                                        Wind ungültig, Larus in Gebrauch → Larus-Wind
+sonst: Larus in Gebrauch              → Lage, Kurs, Wind von Larus
+sonst                                 → nichts
+```
+
+Im Standardaufbau (Single-GNSS, alle Bodenkalibrierungen, neun Flüge) waren
+die Filter von sensord_fusion in Nicken, Kurs und Wind in jedem Lauf
+mindestens so genau wie Larus, im Rollen außer bei starker Turbulenz
+(0,18–0,40° gegen 0,13–0,14°).
+
+### 12.3 Sätze
 
 | Satz | Felder | Rate |
 |---|---|---|
@@ -726,7 +763,7 @@ QNH).
 | IMU hängt oder liefert nichts | Stufe 3 nach 0,25 s bzw. 0,5 s |
 | Dauerhafte Abweichung zum klassischen Vario | Neustart, nach drei Neustarts Stufe 3 bis zum Programmende |
 | Empfänger schlecht, stumm oder abgezogen | ungültige Position an XCSoar; Stufe 2; FLARM-GNSS |
-| Larus weicht ab | zurückgehalten oder Neustart (11.3), Stufe 2 |
+| Larus weicht ab | zurückgehalten oder Neustart (11.3), Vario Stufe 2; Lage, Kurs und Wind unberührt |
 | GNSS fällt ganz aus | Kurs aus Gyro und Magnetometer; Wind nach 30 s nicht mehr gesendet |
 | Magnetometer gestört | aus, Kurs aus GNSS und Gyro; Wiedereinschalten nach 30 s Übereinstimmung |
 | XCSoar nicht verbunden | Messung läuft weiter; Verbindungsversuch alle 2 s |
@@ -774,7 +811,7 @@ Versuchsprotokolle: `tools/sim/README.md`.
 | Komplementäres Lagefilter mit PI-Rückführung auf der Drehgruppe | `fusion/vario_fusion.c` | Standardverfahren | [Mahony] |
 | Quaternion-Kinematik, Richtungskosinusmatrix, Euler-Winkel | `vario_fusion.c`, `heading_wind.c` | Standardverfahren | [Solà], [Titterton] |
 | Zentripetalkorrektur der Schwerkraftrichtung (a = v̇ e_v + ω × v e_v) | `fusion/vario_fusion.c` | Standardverfahren der Flugmechanik | [Groves], [Anderson] |
-| GNSS-gestützte Schwerkraftrichtung (nur Replay) | `vario_fusion.c` | Standardverfahren | [Groves]; im Larus-AHRS ebenso verwendet |
+| GNSS-gestützte Schwerkraftrichtung (eigener Empfänger) | `vario_fusion.c` | Standardverfahren | [Groves]; im Larus-AHRS ebenso verwendet |
 | Kalman-Filter | `vario_fusion.c` | Standardverfahren | [Kalman], [Gelb] |
 | Erweitertes Kalman-Filter, Joseph-Form | `heading_wind.c` | Standardverfahren | [Gelb], [Bucy] |
 | Innovationstor (χ², NIS) | `vario_fusion.c`, `heading_wind.c` | Standardverfahren | [BarShalom] |
