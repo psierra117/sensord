@@ -22,7 +22,7 @@ nennt für jedes Verfahren seine Herkunft und die zugrunde liegende Literatur.
 5. Lageschätzung (AHRS)
 6. Vertikalkanal und TE-Vario
 7. Überwachung und Freigabe
-8. Kurs- und Windschätzung
+8. Steuerkurs- und Windschätzung
 9. Kalibrierverfahren
 10. Eigener GNSS-Empfänger
 11. Larus-Navigator (Vario-Stufe 2)
@@ -37,11 +37,16 @@ nennt für jedes Verfahren seine Herkunft und die zugrunde liegende Literatur.
 
 | Begriff | Bedeutung |
 |---|---|
-| Körperfestes System (body) | x nach vorn (Flugrichtung), y nach rechts, z nach unten |
+| Körperfestes System (body) | x nach vorn (Rumpflängsachse), y nach rechts, z nach unten |
 | Erdfestes System (NED) | Nord, Ost, unten (*north, east, down*) |
 | Spezifische Kraft **f** | Messwert des Beschleunigungssensors: **f** = **a** − **g**; in Ruhe zeigt sie nach oben (im Körpersystem −**g**) |
 | Drehrate **ω** | Messwert des Gyroskops im Körpersystem |
-| φ, θ, ψ | Roll-, Nick- und Kurswinkel (Euler-Folge z-y-x) |
+| φ, θ, ψ | Roll-, Nick- und Gierwinkel (Euler-Folge z-y-x); ψ ist der rechtweisende Steuerkurs |
+| Steuerkurs ψ (rechtweisend) | *true heading*: Richtung der Rumpflängsachse gegen geografisch Nord; Zustand des EKF (8), gesendet in `$PLARA` |
+| Kurs über Grund χ (rechtweisend) | *track*: Richtung der GNSS-Geschwindigkeit, χ = atan2(v_E, v_N); geht nur als Messung (v_N, v_E) ins EKF, gesendet in `$GPRMC` |
+| Schiebewinkel β | Winkel zwischen Rumpflängsachse und Anströmung; im Modell null (8.3), nicht gemessen |
+| Luvwinkel | χ − ψ, Folge des Seitenwinds |
+| GNSS-Steuerkurs | Steuerkurs, wie ihn das EKF allein aus GNSS-Geschwindigkeit, Fahrt und Kurvenflug bestimmt (ohne Magnetometer und Antennen) |
 | q | Staudruck (Pa) |
 | TAS | wahre Fahrt (*true airspeed*) |
 | TE-Vario | Änderung der Energiehöhe h + v²/(2g) |
@@ -60,8 +65,8 @@ sensord liefern hPa (Faktor 100 an den Übergabestellen).
 | `fusion/main.c` | Messschleife, Konfiguration, Stufenwahl, Ausgabe, Status, Signale |
 | `fusion/mpu9150.c` | Treiber MPU-9150 (FIFO, 100 Hz) und AK8975 (Magnetometer, 10 Hz), Achsenzuordnung, Gyro-Nullpunkt beim Start |
 | `fusion/vario_fusion.c` | Lage (komplementäres Filter) und Kalman-Filter des Vertikalkanals |
-| `fusion/heading_wind.c` | erweitertes Kalman-Filter für Kurs, Wind und Magnetometer-Modell |
-| `fusion/heading_check.c` | Prüfung eines Kurses gegen die GNSS-Geschwindigkeitsvektoren (Winddreieck) |
+| `fusion/heading_wind.c` | erweitertes Kalman-Filter für Steuerkurs, Wind und Magnetometer-Modell |
+| `fusion/heading_check.c` | Prüfung eines Steuerkurses gegen die GNSS-Geschwindigkeitsvektoren (Winddreieck) |
 | `fusion/imu_cal.c`, `fusion/imu_eeprom.c` | Kalibrierung des Beschleunigungssensors, Einbaulage, Speicherung |
 | `fusion/mag_ground.c` | Magnetometer-Bodenkalibrierung |
 | `fusion/usb_gnss.c` | eigener u-blox-Empfänger (UBX-Protokoll) |
@@ -88,7 +93,7 @@ Eine einzige Schleife ohne Threads läuft mit einer Periode von 12,5 ms
    wird ihr Mittelwert, und der Zeitschritt ist die von den Abtastwerten
    überdeckte Zeit (n/100 s), nicht die Schleifenzeit.
 3. **Kalibrierschritt** (sechs Seiten, Bodenmessungen) und **Fusionsschritt**
-   (Lage, Vertikalkanal, Kursfilter-Vorhersage).
+   (Lage, Vertikalkanal, Steuerkursfilter-Vorhersage).
 4. **Magnetometer, GNSS, Verbindungen** (`heading_wind_step`): AK8975 alle
    acht Durchläufe (10 Hz), USB-Empfänger und TCP-Verbindungen nicht
    blockierend abfragen.
@@ -123,15 +128,15 @@ führt zum Verwerfen des Satzes, nicht zum Warten.
                                            └─► Druckhöhe, TAS ─┐                              │
  MPU-9150 f, ω ─100 Hz─► Achsen, Gyro-NP, ─┬─► AHRS (Mahony) ─┼─► Kalman Vertikalkanal ─ Stufe 1 ─┼─► $PLARV 20 Hz
                          Beschl.-Kal.,     │                  │                                  │
-                         Einbaulage        │                  └─► EKF Kurs/Wind ──────────────┬──┼─► $PLARA 10 Hz
+                         Einbaulage        │                  └─► EKF Steuerkurs/Wind ────────┬──┼─► $PLARA 10 Hz
  AK8975 m ──────10 Hz─► Achsen ────────────┴──────────────────────► (Magnetometer) ──────────┤  │   $PLARW 1 Hz
                                                                                               │  │
- FLARM ─► XCSoar ─► NMEA output (TCP 8881) ─► $GPRMC (1 Hz) ─► EKF Kurs/Wind (GNSS)           │  │
+ FLARM ─► XCSoar ─► NMEA output (TCP 8881) ─► $GPRMC (1 Hz) ─► EKF Steuerkurs/Wind (GNSS)     │  │
  u-blox (USB) ─► NAV-PVT 10 Hz ─┬─► Larus-Navigator ─► Vario ─────────────────────── Stufe 2 ─────┘
                                 ├─► 10 Hz an AHRS (Schwerkraft aus der Geschwindigkeitsänderung)
-                                ├─► 10 Hz Kurs aus zwei Antennen an EKF Kurs/Wind (Dual-GNSS)
-                                ├─► 1 Hz Geschwindigkeit an EKF Kurs/Wind
-                                └─► $GPRMC/$GPGGA 10 Hz ─────────────────────────────────────────► Position
+                                ├─► 10 Hz Steuerkurs aus zwei Antennen an EKF Steuerkurs/Wind (Dual-GNSS)
+                                ├─► 1 Hz Geschwindigkeit an EKF Steuerkurs/Wind
+                                └─► $GPRMC/$GPGGA 10 Hz ─────────────────────────────────────────► Position, Kurs über Grund
  XCSoar ─► $PLARS (MC, Ballast, Mücken, QNH) ─► Anstellwinkel-Modell (Ballast), Status
  Temperatursensor (optional) ─► Luftdichte ─► TAS, Dichte ─────────────────────────────────────► $PLARB, $PLARD 1 Hz
 ```
@@ -143,8 +148,8 @@ führt zum Verwerfen des Satzes, nicht zum Warten.
 | MS5611 (statisch) | 40 Hz | I2C | Druckhöhe, Vertikalkanal, Luftdichte |
 | MS5611 (TEK) | 40 Hz | I2C | klassisches Vario, Vertikalkanal (geringes Gewicht) |
 | AMS5915 | 80 Hz | I2C | Staudruck: TAS, Fahrt im Vertikalkanal, Anstellwinkel, Boden/Flug |
-| MPU-9150 | 100 Hz | I2C, FIFO | Lage, Vertikalbeschleunigung, Bahnbeschleunigung, Kursänderung |
-| AK8975 | 10 Hz | I2C (über MPU-9150) | Kurs |
+| MPU-9150 | 100 Hz | I2C, FIFO | Lage, Vertikalbeschleunigung, Bahnbeschleunigung, Steuerkursänderung |
+| AK8975 | 10 Hz | I2C (über MPU-9150) | Steuerkurs |
 | Temperatur/Feuchte (optional) | 0,5–1 Hz | I2C / 1-Wire | Luftdichte, `$PLARB` |
 | FLARM über XCSoar | 1 Hz | TCP 8881 (XCSoar „NMEA output“) | Grundgeschwindigkeit und Position (`$GPRMC`) |
 | u-blox am USB | 10 Hz | CDC-ACM oder USB-UART | NAV-PVT, NAV-RELPOSNED (zwei Antennen) |
@@ -303,7 +308,7 @@ gilt 9,80665 m/s².
 ### 5.5 GNSS-gestützte Lage (eigener Empfänger)
 
 `vf_update_gnss_velocity`, aufgerufen mit jeder NAV-PVT-Nachricht (10 Hz),
-solange der Empfänger in Gebrauch und der Kurs gültig ist: Die
+solange der Empfänger in Gebrauch und der Steuerkurs gültig ist: Die
 Trägheitsbeschleunigung folgt aus der Änderung der Empfängergeschwindigkeit
 über 0,5 s; abzüglich des Integrals der in NED gedrehten spezifischen Kraft
 über dasselbe Intervall ergibt sich die Schwerkraft:
@@ -312,9 +317,9 @@ Trägheitsbeschleunigung folgt aus der Änderung der Empfängergeschwindigkeit
 g = (Δv_GNSS − ∫ R f dt) / Δt
 ```
 
-Die Empfängergeschwindigkeit wird dafür mit dem Kurs des EKF (Abschnitt 8)
+Die Empfängergeschwindigkeit wird dafür mit dem Steuerkurs des EKF (Abschnitt 8)
 in das Azimutsystem der aktuellen Lage gedreht; im Kreis mit 40° Querneigung
-beträgt die waagerechte Beschleunigung 8 m/s², ein Kursfehler von 3° ergab
+beträgt die waagerechte Beschleunigung 8 m/s², ein Steuerkursfehler von 3° ergab
 ohne diese Drehung 2,5° Rollfehler. Messzeitpunkt: 50 ms vor Eingang der
 Nachricht. Die so bestimmte Richtung der Schwerkraft ersetzt 0,5 s lang das
 Modell der Bahnbeschleunigung (5.2); Plausibilität wie dort (0,2 g). Das
@@ -426,7 +431,7 @@ wurden im Simulator bestimmt: Größter Wert der langsamen Differenz in 37
 fehlerfreien Läufen 0,94 m/s, darunter Brettschwingungen, TEK-Faktoren 0,8
 und 1,2 und ein nicht kalibrierter Beschleunigungssensor.
 
-## 8. Kurs- und Windschätzung
+## 8. Steuerkurs- und Windschätzung
 
 `fusion/heading_wind.c`. Erweitertes Kalman-Filter (EKF) mit zwölf
 Zuständen.
@@ -435,32 +440,32 @@ Zuständen.
 
 | Zustand | Bedeutung |
 |---|---|
-| ψ | Kurs (Rumpflängsachse) |
-| b_ψ | Nullpunkt der Kursänderungsrate |
+| ψ | Steuerkurs (Rumpflängsachse) |
+| b_ψ | Nullpunkt der Steuerkursänderungsrate |
 | w_N, w_E | Wind |
 | m_N, m_E, m_D | Erdmagnetfeld in NED |
 | b_x, b_y, b_z | Störfeld des Cockpits im Körpersystem (*hard iron*) |
-| δ_m | Kursversatz des Magnetometers |
+| δ_m | Steuerkursversatz des Magnetometers |
 | L | Verzögerung der GNSS-Geschwindigkeit |
 
 ### 8.2 Vorhersage
 
-Die Kursänderung folgt aus den korrigierten Drehraten und der Lage des AHRS
+Die Steuerkursänderung folgt aus den korrigierten Drehraten und der Lage des AHRS
 (Kinematik der Euler-Winkel):
 
 ```
 ψ̇ = (sin φ · ω_y + cos φ · ω_z) / cos θ          (cos θ nach unten auf 0,2 begrenzt)
 ```
 
-Für die verzögerte GNSS-Messung wird ein Verlauf von Zeit, integriertem Kurs,
-Drehrate und waagerechter Luftgeschwindigkeit im Kurssystem gespeichert. Die
+Für die verzögerte GNSS-Messung wird ein Verlauf von Zeit, integriertem Steuerkurs,
+Drehrate und waagerechter Luftgeschwindigkeit im Steuerkurssystem gespeichert. Die
 Luftgeschwindigkeit ist der Körpervektor v·(cos α, 0, sin α), gedreht mit
 Roll- und Nickwinkel.
 
 Prozessrauschen (Voreinstellung): ψ 0,002 rad/√s, b_ψ 0,0002 rad/s/√s, Wind
 0,1 m/s/√s, Erdfeld 0,005 µT/√s, Störfeld 0,02 µT/√s, L 0,001 s/√s; δ_m
 0,0005 rad/√s zuzüglich eines Anteils proportional zur Drehrate über 4 °/s
-(der Versatz hängt vom Kurs ab).
+(der Versatz hängt vom Steuerkurs ab).
 
 ### 8.3 GNSS-Messung
 
@@ -468,8 +473,16 @@ Prozessrauschen (Voreinstellung): ψ 0,002 rad/√s, b_ψ 0,0002 rad/s/√s, Win
 v_GNSS(t − L) = R_z(ψ(t − L)) · v_Luft,h(t − L) + w
 ```
 
-Der Kurs zum Messzeitpunkt ergibt sich aus dem aktuellen Kurs abzüglich der
-seither integrierten Kursänderung. Die Ableitung nach L ist die Drehrate zum
+v_GNSS (Betrag und Kurs über Grund χ) ist gemessen, ψ (Steuerkurs) und w
+sind Zustände; Steuerkurs und Kurs über Grund bleiben so getrennt.
+v_Luft,h ist die waagerechte Luftgeschwindigkeit im Steuerkurssystem aus
+TAS, Anstellwinkel, Roll- und Nickwinkel, mit Schiebewinkel β = 0. Ein
+Schiebewinkel (nicht koordinierter Flug) wirkt deshalb wie ein
+Steuerkursfehler gleicher Größe und erscheint als Querwindfehler von etwa
+TAS · β.
+
+Der Steuerkurs zum Messzeitpunkt ergibt sich aus dem aktuellen Steuerkurs abzüglich der
+seither integrierten Steuerkursänderung. Die Ableitung nach L ist die Drehrate zum
 Messzeitpunkt mal der quer stehenden Luftgeschwindigkeit; so wird die
 Verzögerung der GNSS-Quelle (FLARM, XCSoar, TCP) im Kreisflug geschätzt
 (Startwert `gnss_latency` 0,3 s, Bereich 0–1,5 s). Messrauschen 1 m/s je
@@ -477,29 +490,30 @@ Komponente, Tor χ² = 25 (zwei Freiheitsgrade). Nach 20 verworfenen Messungen
 in Folge beginnt das Filter neu.
 
 **Initialisierung:** bei TAS ≥ 15 m/s und Grundgeschwindigkeit ≥ 8 m/s,
-Annahme Windstille: Kurs = Bahnwinkel minus Seitenwinkel der
+Annahme Windstille: Steuerkurs = Kurs über Grund minus Seitenwinkel der
 Luftgeschwindigkeit, Unsicherheit 40°, Wind 7 m/s je Komponente.
 
-Im Geradeausflug sind Kurs und Wind aus einer einzelnen GNSS-Messung nicht
-trennbar, erst über Kursänderungen. Im Geradeausflug stützt das
-Magnetometer den Kurs.
+Aus der GNSS-Geschwindigkeit allein sind Steuerkurs und Wind im
+Geradeausflug nicht trennbar, erst über Steuerkursänderungen. Im
+Geradeausflug liefern deshalb zwei Antennen oder das Magnetometer den
+Steuerkurs; damit ist der Wind auch dort bestimmt.
 
 ### 8.4 Magnetometer
 
-1. **Feldmodell lernen** (nur in Kurven über 4 °/s bei bekanntem Kurs): Die
+1. **Feldmodell lernen** (nur in Kurven über 4 °/s bei bekanntem Steuerkurs): Die
    Messung **m** = R^T(ψ, θ, φ) · **m**_NED + **b** korrigiert nur Erdfeld und
-   Störfeld (Kurs fest); die Kursunsicherheit geht als zusätzliches
+   Störfeld (Steuerkurs fest); die Steuerkursunsicherheit geht als zusätzliches
    Messrauschen ein. Tor χ² = 30 (drei Freiheitsgrade).
-2. **Kursmessung:** Das um **b** korrigierte Feld wird mit Roll- und
-   Nickwinkel in die Waagerechte gedreht, der magnetische Kurs ist
+2. **Steuerkursmessung:** Das um **b** korrigierte Feld wird mit Roll- und
+   Nickwinkel in die Waagerechte gedreht, der magnetische Steuerkurs ist
    ψ_m = δ − atan2(l_y, l_x) mit der Deklination δ aus dem Erdfeldzustand.
    Messung ψ_m = ψ + δ_m, Rauschen 3°, Tor χ² = 16.
 3. **Zustandsautomat:** *lernen* → *an* nach einem Vollkreis (oder sofort
-   mit Bodenkalibrierung), wenn die geglättete Abweichung zum GNSS-Kurs
+   mit Bodenkalibrierung), wenn die geglättete Abweichung zum GNSS-Steuerkurs
    unter 5° und die Feldstärke innerhalb 12,5 % liegt; *an* → *aus* bei mehr
    als 15° Abweichung oder 25 % Feldstärkeänderung; *aus* → *an* nach 30 s
    Übereinstimmung; nach 120 s *aus* werden Störfeld und Versatz neu
-   gelernt. Im Zustand *lernen* korrigiert die Kursmessung nur δ_m.
+   gelernt. Im Zustand *lernen* korrigiert die Steuerkursmessung nur δ_m.
 
 **Start aus der Bodenkalibrierung** (Abschnitt 9.4): Störfeld mit 1,5 µT
 Unsicherheit, Erdfeld aus dem Modell an der GNSS-Position mit 2 µT, δ_m = 0
@@ -513,21 +527,21 @@ auch bei Teilkorrekturen (nur ausgewählte Zustände) konsistent bleibt.
 
 ### 8.6 Gültigkeit
 
-Kurs gültig bei σ_ψ < 10°. Wind gültig bei σ < 1,5 m/s je Komponente,
+Steuerkurs gültig bei σ_ψ < 10°. Wind gültig bei σ < 1,5 m/s je Komponente,
 GNSS-Messung jünger als 30 s und Betrag unter 60 m/s.
 
 ### 8.7 Fehlerfortpflanzung
 
-Ein Kursfehler Δψ erzeugt einen Querwindfehler von etwa v · Δψ: 1° bei
-100 km/h entspricht 0,48 m/s. Deshalb ist der Kurs die bestimmende Größe für
+Ein Steuerkursfehler Δψ erzeugt einen Querwindfehler von etwa v · Δψ: 1° bei
+100 km/h entspricht 0,48 m/s. Deshalb ist der Steuerkurs die bestimmende Größe für
 den Wind im Geradeausflug.
 
 ### 8.8 Prüfung gegen die GNSS-Vektoren
 
-`fusion/heading_check.c`, unabhängig vom EKF. Geprüft wird ein Kurs ψ_t
-(Kurs der zwei Antennen oder der Kurs des EKF vor der jeweiligen
+`fusion/heading_check.c`, unabhängig vom EKF. Geprüft wird ein Steuerkurs ψ_t
+(Steuerkurs der zwei Antennen oder der Steuerkurs des EKF vor der jeweiligen
 GNSS-Messung). Ist er um e versetzt und die Fahrt um einen Faktor k, gilt
-mit p = R(ψ_t) · a (Luftgeschwindigkeit a im Kurssystem, wie in 8.3, mit
+mit p = R(ψ_t) · a (Luftgeschwindigkeit a im Steuerkurssystem, wie in 8.3, mit
 ψ_t gedreht) das Winddreieck
 
 ```
@@ -537,22 +551,22 @@ v_E = −s · p_N + c · p_E + w_E        s = k sin e
 
 Das ist linear in (c, s, w_N, w_E). Je GNSS-Geschwindigkeit (1 Hz) werden
 die Normalgleichungen mit Vergessensfaktor exp(−Δt/τ), τ = 30 s,
-fortgeschrieben und gelöst; e = atan2(s, c), k = √(c² + s²). Der Kurs der
+fortgeschrieben und gelöst; e = atan2(s, c), k = √(c² + s²). Der Steuerkurs der
 zwei Antennen wird dazu mit dem Kreisel auf den Zeitpunkt der
 GNSS-Geschwindigkeit fortgeschrieben (höchstens 0,5 s).
 
 | Größe | Wert |
 |---|---|
-| beobachtbar | mindestens 15 (gewichtete) Messungen und Länge des mittleren Kurs-Einheitsvektors unter 0,5 (Kreisflug) |
+| beobachtbar | mindestens 15 (gewichtete) Messungen und Länge des mittleren Steuerkurs-Einheitsvektors unter 0,5 (Kreisflug) |
 | Unsicherheit σ_e | aus der Restvarianz und (AᵀA)⁻¹, Varianz ×5 wegen der zeitlich korrelierten Reste |
-| zwei Antennen | schlecht bei \|e\| > 5° und > 3 σ_e für 10 s, gut bei \|e\| < 3° für 10 s; schlecht: `hw_update_heading` verwirft den Kurs, Larus erhält ihn nicht |
-| Kurs des EKF | schlecht bei \|e\| > 8° und > 3 σ_e für 10 s, gut bei \|e\| < 4° für 10 s; schlecht: Kurs und Wind werden nicht gesendet |
+| zwei Antennen | schlecht bei \|e\| > 5° und > 3 σ_e für 10 s, gut bei \|e\| < 3° für 10 s; schlecht: `hw_update_heading` verwirft den Steuerkurs, Larus erhält ihn nicht |
+| Steuerkurs des EKF | schlecht bei \|e\| > 8° und > 3 σ_e für 10 s, gut bei \|e\| < 4° für 10 s; schlecht: Steuerkurs und Wind werden nicht gesendet |
 | erste Prüfung | gut sofort, schlecht nach 10 s |
 
 Im Geradeausflug ist e nicht vom Wind zu trennen; der letzte Zustand
 bleibt. Antennenfehler über etwa 4° verwirft schon das Innovationstor des
 EKF Wert für Wert (χ² 16, σ 1°); die Prüfung sorgt dafür, dass ein
-dauerhaft falscher Antennenkurs auch nach einer Pause im Tor nicht wieder
+dauerhaft falscher Antennen-Steuerkurs auch nach einer Pause im Tor nicht wieder
 einfließt, und hält ihn von Larus fern. Fehler zwischen etwa 1° und 4°
 erkennt sie nicht. Ein Schiebewinkel im Kreisflug geht als Versatz in e
 ein; der Simulator kennt keinen Schiebewinkel. Ergebnisse:
@@ -680,7 +694,7 @@ damit XCSoar sofort zum FLARM wechselt.
 Sätze weiter, auch die Position aus Gerät A. Während des Gebrauchs und 3 s
 danach werden die Sätze von Port 8881 deshalb verworfen.
 
-**Zwei Antennen:** NAV-RELPOSNED wird als Kurs verwendet, wenn die Flags
+**Zwei Antennen:** NAV-RELPOSNED wird als Steuerkurs verwendet, wenn die Flags
 eine gültige, genaue Relativlösung melden.
 
 Verwendung in den Filtern von sensord_fusion:
@@ -688,8 +702,8 @@ Verwendung in den Filtern von sensord_fusion:
 | Größe | Rate | Ziel |
 |---|---|---|
 | Geschwindigkeit (3D) | 10 Hz | Lagefilter, Richtung der Schwerkraft (5.5) |
-| Kurs aus zwei Antennen | 10 Hz | EKF Kurs/Wind, Messung ψ, σ = 1°, Verzögerung 50 ms (`hw_update_heading`) |
-| Geschwindigkeit (waagerecht) | 1 Hz | EKF Kurs/Wind (8.3); auf 1 Hz abgestimmt, mit 10 Hz wurden Kurs und Wind im Simulator schlechter |
+| Steuerkurs aus zwei Antennen | 10 Hz | EKF Steuerkurs/Wind, Messung ψ, σ = 1°, Verzögerung 50 ms (`hw_update_heading`) |
+| Geschwindigkeit (waagerecht) | 1 Hz | EKF Steuerkurs/Wind (8.3); auf 1 Hz abgestimmt, mit 10 Hz wurden Steuerkurs und Wind im Simulator schlechter |
 
 Das Replay rechnet mit `-G` ebenso (Voreinstellung `-F 36`).
 
@@ -716,8 +730,8 @@ Erdfeldmodell.
 
 | Lage | Start |
 |---|---|
-| am Boden | wie die Firmware: Lage aus Beschleunigung und Magnetometer, mit zwei Antennen Kurs aus D-GNSS |
-| im Flug, Fusion freigegeben | Roll- und Nickwinkel der Fusion, Kurs aus zwei Antennen oder aus dem EKF |
+| am Boden | wie die Firmware: Lage aus Beschleunigung und Magnetometer, mit zwei Antennen Steuerkurs aus D-GNSS |
+| im Flug, Fusion freigegeben | Roll- und Nickwinkel der Fusion, Steuerkurs aus zwei Antennen oder aus dem EKF |
 | im Flug, sonst | warten auf ruhigen Geradeausflug, dann wie am Boden |
 
 Ein Start nach Art der Firmware im Kreis oder in Turbulenz übernähme eine
@@ -730,12 +744,12 @@ falsche Lage.
 | Prüfung | Kriterium | Folge |
 |---|---|---|
 | Freigabe | 5 s lang: Vario-Differenz zum klassischen Vario (τ = 3 s) unter 1 m/s, Roll- und Nickdifferenz zur Fusion (τ = 3 s) unter 5°; mit einer Antenne zusätzlich Magnetometer-Kalibrierung vorhanden | Stufe 2 bereit (Rückfall) |
-| eine Antenne | Kursdifferenz zum EKF (τ = 3 s) 5 s lang unter 3° | Larus-Vario in Gebrauch; über 6° sofort zurückgehalten |
+| eine Antenne | Steuerkursdifferenz zum EKF (τ = 3 s) 5 s lang unter 3° | Larus-Vario in Gebrauch; über 6° sofort zurückgehalten |
 | Lagesprung | Roll- oder Nickdifferenz (τ = 3 s) über 8° | sofort zurückgehalten, erneute Freigabe nach 5 s Übereinstimmung |
 | Dauer | Vario-Differenz (τ = 30 s) über 3 m/s oder Lagedifferenz über 10° | Neustart; nach drei Neustarts aus, bis der Empfänger erneut in Gebrauch kommt |
 
-Der Kursvergleich mit einer Antenne hat folgenden Grund: Das GNSS/INS-Vario
-rechnet mit dem eigenen Wind des Navigators; ein Kursfehler verfälscht Wind
+Der Steuerkursvergleich mit einer Antenne hat folgenden Grund: Das GNSS/INS-Vario
+rechnet mit dem eigenen Wind des Navigators; ein Steuerkursfehler verfälscht Wind
 und Vario gemeinsam.
 
 ### 11.4 Magnetometer-Startwert
@@ -744,7 +758,7 @@ Ohne gespeicherte 3D-Kalibrierung startet der Navigator mit der
 Bodenkalibrierung (Abschnitt 9.4) oder, sobald dieses *an* ist, mit dem
 Magnetometer-Modell des EKF. Grund: Im Simulator war die erste
 3D-Kalibrierung nach einem einzigen gleichmäßigen Kreis fast singulär
-(Kursfehler 120°).
+(Steuerkursfehler 120°).
 
 ## 12. Stufenwahl und Ausgabe an XCSoar
 
@@ -765,23 +779,23 @@ genauer, Larus nur bei starken waagerechten Böen (0,31–0,38 gegen
 0,68–0,82). Keines ist überall genauer; die Reihenfolge ist im Flugversuch
 zu prüfen.
 
-### 12.2 Lage, Kurs und Wind
+### 12.2 Lage, Steuerkurs und Wind
 
 Unabhängig von der Vario-Wahl, nur mit kalibriertem Beschleunigungssensor
 (`imu_require_cal`), je Größe das im Simulator genauere Verfahren:
 
 ```
-Fusion ausgerichtet und freigegeben   → Lage aus 5, Kurs und Wind aus 8
+Fusion ausgerichtet und freigegeben   → Lage aus 5, Steuerkurs und Wind aus 8
                                         (mit eigenem Empfänger gestützt, 5.5, 10)
-                                        Kurs weicht von den GNSS-Vektoren ab (8.8)
-                                          → kein Kurs, kein Wind
+                                        Steuerkurs weicht von den GNSS-Vektoren ab (8.8)
+                                          → kein Steuerkurs, kein Wind
                                         Wind ungültig, Larus in Gebrauch → Larus-Wind
-sonst: Larus in Gebrauch              → Lage, Kurs, Wind von Larus
+sonst: Larus in Gebrauch              → Lage, Steuerkurs, Wind von Larus
 sonst                                 → nichts
 ```
 
 Im Standardaufbau (Single-GNSS, alle Bodenkalibrierungen, neun Flüge) waren
-die Filter von sensord_fusion in Nicken, Kurs und Wind in jedem Lauf
+die Filter von sensord_fusion in Nicken, Steuerkurs und Wind in jedem Lauf
 mindestens so genau wie Larus, im Rollen außer bei starker Turbulenz
 (0,18–0,40° gegen 0,13–0,14°).
 
@@ -790,7 +804,7 @@ mindestens so genau wie Larus, im Rollen außer bei starker Turbulenz
 | Satz | Felder | Rate |
 |---|---|---|
 | `$PLARV` | TE-Vario (m/s), Mittel über etwa 30 s, Druckhöhe (m), TAS (km/h), Lastvielfaches | 20 Hz |
-| `$PLARA` | Rollwinkel, Nickwinkel, Kurs (°); Kurs leer, wenn ungültig | 10 Hz |
+| `$PLARA` | Rollwinkel, Nickwinkel, Steuerkurs (°); Steuerkurs leer, wenn ungültig | 10 Hz |
 | `$PLARW` | Windrichtung (woher, °), Windgeschwindigkeit (km/h), `A` (Mittelwind), `A` (gültig) | 1 Hz |
 | `$PLARB` | Bordspannung (V), Außentemperatur (°C), Feuchte (%) | 1 Hz |
 | `$PLARD` | Luftdichte (g/m³), `M` gemessen oder `E` geschätzt | 1 Hz |
@@ -803,15 +817,15 @@ QNH).
 
 | Ereignis | Wirkung |
 |---|---|
-| Fusion nicht ausgerichtet oder nicht freigegeben | Stufe 2, wenn Larus in Gebrauch ist (dann Lage, Kurs und Wind von Larus), sonst Stufe 3 ohne Lage und Wind |
+| Fusion nicht ausgerichtet oder nicht freigegeben | Stufe 2, wenn Larus in Gebrauch ist (dann Lage, Steuerkurs und Wind von Larus), sonst Stufe 3 ohne Lage und Wind |
 | IMU hängt oder liefert nichts | Stufe 3 nach 0,25 s bzw. 0,5 s |
 | Dauerhafte Abweichung zum klassischen Vario | Neustart, nach drei Neustarts bis zum Programmende Stufe 2 (Larus, falls in Gebrauch) oder 3 |
 | Empfänger schlecht, stumm oder abgezogen | ungültige Position an XCSoar; Stufe 1 weiter, Larus hält an; FLARM-GNSS |
-| Larus weicht ab | zurückgehalten oder Neustart (11.3); Vario, Lage, Kurs und Wind von sensord_fusion unberührt |
-| Kurs zweier Antennen weicht von den GNSS-Vektoren ab | nicht mehr verwendet (EKF und Larus), bis er wieder übereinstimmt (8.8) |
-| Kurs von sensord_fusion weicht von den GNSS-Vektoren ab | Kurs und Wind nicht gesendet, bis er wieder übereinstimmt (8.8) |
-| GNSS fällt ganz aus | Kurs aus Gyro und Magnetometer; Wind nach 30 s nicht mehr gesendet |
-| Magnetometer gestört | aus, Kurs aus GNSS und Gyro; Wiedereinschalten nach 30 s Übereinstimmung |
+| Larus weicht ab | zurückgehalten oder Neustart (11.3); Vario, Lage, Steuerkurs und Wind von sensord_fusion unberührt |
+| Steuerkurs zweier Antennen weicht von den GNSS-Vektoren ab | nicht mehr verwendet (EKF und Larus), bis er wieder übereinstimmt (8.8) |
+| Steuerkurs von sensord_fusion weicht von den GNSS-Vektoren ab | Steuerkurs und Wind nicht gesendet, bis er wieder übereinstimmt (8.8) |
+| GNSS fällt ganz aus | Steuerkurs aus Gyro und Magnetometer; Wind nach 30 s nicht mehr gesendet |
+| Magnetometer gestört | aus, Steuerkurs aus GNSS und Gyro; Wiedereinschalten nach 30 s Übereinstimmung |
 | XCSoar nicht verbunden | Messung läuft weiter; Verbindungsversuch alle 2 s |
 
 ## 14. Werkzeuge zur Prüfung
@@ -862,9 +876,9 @@ Versuchsprotokolle: `tools/sim/README.md`.
 | Erweitertes Kalman-Filter, Joseph-Form | `heading_wind.c` | Standardverfahren | [Gelb], [Bucy] |
 | Innovationstor (χ², NIS) | `vario_fusion.c`, `heading_wind.c` | Standardverfahren | [BarShalom] |
 | Verzögerte Messungen über Zustandsverlauf, Verzögerung als Zustand | `heading_wind.c` | Standardverfahren | [BarShalom2002], [Groves] |
-| Windschätzung aus GNSS-Geschwindigkeit, Fahrt und Kurs (Winddreieck) | `heading_wind.c` | Standardverfahren | [Langelaan], [Groves] |
-| Kursversatz und Fahrtfaktor aus dem Winddreieck im Kreisflug (Ausgleichsrechnung) | `fusion/heading_check.c` | Standardverfahren, angepasst: Kursversatz als Prüfgröße | [Lenschow], [Cho]; Ausgleich mit Vergessensfaktor: [Ljung] |
-| Magnetometer-Kurs mit Neigungsausgleich, Störfeld (hard iron) | `heading_wind.c` | Standardverfahren | [Caruso] |
+| Windschätzung aus GNSS-Geschwindigkeit, Fahrt und Steuerkurs (Winddreieck) | `heading_wind.c` | Standardverfahren | [Langelaan], [Groves] |
+| Steuerkursversatz und Fahrtfaktor aus dem Winddreieck im Kreisflug (Ausgleichsrechnung) | `fusion/heading_check.c` | Standardverfahren, angepasst: Steuerkursversatz als Prüfgröße | [Lenschow], [Cho]; Ausgleich mit Vergessensfaktor: [Ljung] |
+| Magnetometer-Steuerkurs mit Neigungsausgleich, Störfeld (hard iron) | `heading_wind.c` | Standardverfahren | [Caruso] |
 | Kreis-/Ellipsenausgleich, Deviationsbestimmung durch Drehen am Boden | `fusion/mag_ground.c` | Standardverfahren | [Gander], [FAA4313] |
 | Energiehöhe h + v²/(2g), TE-Vario, TEK-Druck p_s − k q | `vario_fusion.c` | Grundlagen der Flugmechanik | [Anderson] |
 | Anstellwinkel aus Auftrieb, α = m n g / (q S c_Lα) | `vario_fusion.c` | Grundlagen der Aerodynamik | [Anderson] |
