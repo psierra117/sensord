@@ -16,11 +16,13 @@ static int fails;
 
 static void put32(unsigned char *p, long v) { for (int i = 0; i < 4; i++) p[i] = (unsigned char)(v >> (8 * i)); }
 
+static int valid_flags = 0x07;   /* validDate, validTime, fullyResolved */
+
 static void send_pvt(int m, int sec, long nano, int sv, long sacc_mm, int fix)
 {
 	unsigned char p[92] = {0}, f[120];
 	p[4] = 2026 & 0xff; p[5] = 2026 >> 8; p[6] = 12; p[7] = 7; p[8] = 13; p[9] = 5; p[10] = (unsigned char)sec;
-	p[11] = 0x07; put32(p + 16, nano); p[20] = (unsigned char)fix; p[21] = 0x01; p[23] = (unsigned char)sv;
+	p[11] = (unsigned char)valid_flags; put32(p + 16, nano); p[20] = (unsigned char)fix; p[21] = 0x01; p[23] = (unsigned char)sv;
 	put32(p + 24, 104479057L);   /* 10.4479057 E */
 	put32(p + 28, 484929337L);   /* 48.4929337 N */
 	put32(p + 32, 750000); put32(p + 36, 702000); put32(p + 40, 1500); put32(p + 44, 2500);
@@ -87,6 +89,14 @@ int main(void)
 		if (g.active) on = 1;
 	}
 	CHECK(!on && g.rate < 8, "5 Hz receiver is not used");
+	/* good at 10 Hz, but UTC not resolved (cold start, leap seconds unknown): never on */
+	valid_flags = 0x03;
+	for (int i = 0; i < 150; i++, t += 0.1) {
+		send_pvt(m, 30, 0, 12, 150, 3); usleep(2000); gnss_usb_poll(&g, t);
+		if (g.active) on = 1;
+	}
+	CHECK(!on && g.rate >= 8, "unresolved UTC (leap seconds unknown) is not used");
+	valid_flags = 0x07;
 	/* good at 10 Hz, then unplugged */
 	for (int i = 0; i < 110; i++, t += 0.1) { send_pvt(m, 30, 0, 12, 150, 3); usleep(2000); gnss_usb_poll(&g, t); }
 	CHECK(g.active, "on again");

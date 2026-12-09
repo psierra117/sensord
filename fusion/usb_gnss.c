@@ -241,6 +241,7 @@ static void handle_pvt(t_gnss_usb *g, const unsigned char *p, int len, double no
 	f->sec = p[10] + i32(p + 16) * 1e-9;
 	f->date_valid = (p[11] & 0x01) != 0;
 	f->time_valid = (p[11] & 0x02) != 0;
+	f->time_resolved = (p[11] & 0x04) != 0;
 	f->fix_type = p[20];
 	f->fix_ok = (p[21] & 0x01) != 0;
 	f->num_sv = p[23];
@@ -261,7 +262,12 @@ static void handle_pvt(t_gnss_usb *g, const unsigned char *p, int len, double no
 	g->last_pvt = now;
 	update_rate(g, now);
 
+	// UTC must be fully resolved: after a cold start a u-blox 7 sends a
+	// time off by the leap seconds it does not know yet (2 s measured, up
+	// to 12.5 min until the satellites tell it); XCSoar would see the time
+	// jump when it changes to the FLARM
 	good = (f->fix_type == 3 || f->fix_type == 4) && f->fix_ok &&
+	       f->time_valid && f->time_resolved &&
 	       f->num_sv >= GOOD_MIN_SV && f->sacc <= GOOD_MAX_SACC &&
 	       f->hacc <= GOOD_MAX_HACC && g->rate >= GOOD_MIN_RATE;
 	if (good && !g->good)
@@ -296,7 +302,16 @@ static void handle_monver(t_gnss_usb *g, const unsigned char *p, int len)
 		return;
 	memcpy(hw, p + 30, 10);
 	hw[10] = '\0';
-	snprintf(g->model, sizeof(g->model), "hw %s", hw);
+	// u-blox 6/7 send no "MOD=" extension: name the generation from the
+	// hardware version
+	if (strcmp(hw, "00040007") == 0)
+		snprintf(g->model, sizeof(g->model), "u-blox 6");
+	else if (strcmp(hw, "00070000") == 0)
+		snprintf(g->model, sizeof(g->model), "u-blox 7");
+	else if (strcmp(hw, "00080000") == 0)
+		snprintf(g->model, sizeof(g->model), "u-blox 8");
+	else
+		snprintf(g->model, sizeof(g->model), "hw %s", hw);
 	for (off = 40; off + 30 <= len; off += 30) {
 		char ext[31];
 		memcpy(ext, p + off, 30);
@@ -596,7 +611,9 @@ void gnss_usb_describe(const t_gnss_usb *g, double now, char *s, int size)
 	n = snprintf(s, (size_t)size, "USB GNSS%s%s: %s fix, %d sats, %.0f Hz, %.2f m/s, %s",
 		     g->model[0] ? " " : "", g->model, fix, f->num_sv, g->rate, f->sacc,
 		     g->active ? (g->relpos.valid ? "in use (Dual-GNSS)" : "in use (Single-GNSS)") :
-		     g->good ? "good, waiting 10 s" : "not good enough");
+		     g->good ? "good, waiting 10 s" :
+		     f->fix_type >= 3 && f->fix_ok && !f->time_resolved ? "waiting for UTC (leap seconds)" :
+		     "not good enough");
 	if (n > 0 && n < size && g->relpos.valid)
 		snprintf(s + n, (size_t)(size - n), ", 2 antennas %.1f deg", g->relpos.heading);
 }

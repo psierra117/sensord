@@ -310,7 +310,13 @@ solange er gut genug ist:
 | Satelliten | mindestens 6 |
 | Genauigkeit | Geschwindigkeit ≤ 0,5 m/s, Position ≤ 10 m |
 | Rate | mindestens 8 Hz |
+| Uhrzeit | UTC sicher (Schaltsekunden bekannt) |
 | Dauer | 10 s ununterbrochen gut |
+
+Nach einem Kaltstart kennt der Empfänger die Schaltsekunden noch nicht und
+sendet eine falsche Uhrzeit (VK-162 am PC gemessen: 2 s, nach 4 min
+richtig; bis zu 12,5 min möglich). So lange zeigt der Status „waiting for
+UTC (leap seconds)“ und XCSoar nutzt das FLARM.
 
 - Dann sendet sensord_fusion die Position als `$GPRMC` und `$GPGGA`
   (10 Hz) über Gerät A. XCSoar nimmt die Position vom ersten Gerät der

@@ -39,6 +39,7 @@
 typedef struct {
 	// time (UTC)
 	bool time_valid, date_valid;
+	bool time_resolved;        // UTC fully resolved (leap seconds known)
 	int year, month, day, hour, min;
 	double sec;                // incl. fraction
 	// position
