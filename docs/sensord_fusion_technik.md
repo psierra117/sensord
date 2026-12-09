@@ -2,7 +2,10 @@
 
 Stand: 2026-12-09 · Branch `sensord-fusion` des sensord-Repositorys
 
-Dieses Dokument beschreibt die internen Abläufe von sensord_fusion: welche
+sensord_fusion ist ein Upgrade für das OpenVario auf vorhandener Hardware
+(Sensorboard mit Drucksensoren und IMU, FLARM-GPS; optional ein
+GNSS-Empfänger am USB). Dieses Dokument beschreibt die internen Abläufe von
+sensord_fusion: welche
 Daten wann gelesen werden, welche Wege sie nehmen, welche Schätzverfahren sie
 verarbeiten und welche Prüfungen über die Ausgabe entscheiden. Die Bedienung
 steht in der Anleitung [`sensord_fusion.md`](sensord_fusion.md). Abschnitt 15

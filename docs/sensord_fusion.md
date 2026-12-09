@@ -12,11 +12,19 @@ beschreibt Datenpfade, Algorithmen und die Herkunft der Verfahren.
 
 ## 1. Zweck
 
-sensord_fusion nutzt Hardware, die im Flugzeug ohnehin vorhanden ist. Das
-OpenVario-Sensorboard enthält neben den Drucksensoren eine **IMU**
-(InvenSense MPU-9150 mit Gyroskop, Beschleunigungssensor und Magnetometer),
-die der klassische sensord nicht auswertet. Hinzu kommen das GPS des FLARM
-und, als Erweiterung, ein GNSS-Empfänger am USB.
+sensord_fusion ist ein **Upgrade für das OpenVario**. Es setzt auf Hardware
+auf, die im OpenVario-Sensorboard und in gängigen Konfigurationen (z. B.
+SteFly OpenVario mit FLARM) bereits vorhanden ist; neue Hardware ist nicht
+erforderlich:
+
+| vorhanden | Nutzung durch sensord_fusion |
+|---|---|
+| Sensorboard: zwei MS5611 (statisch, TEK), AMS5915 (Staudruck) | wie im klassischen sensord, zusätzlich als Messungen der Fusion |
+| Sensorboard: **IMU** InvenSense MPU-9150 (Gyroskop, Beschleunigungssensor, Magnetometer) | Lage, Vario, Steuerkurs; der klassische sensord wertet sie nicht aus |
+| FLARM mit GPS, über den NMEA-Ausgang von XCSoar | Geschwindigkeit über Grund für Steuerkurs und Wind (FLARM-GNSS) |
+
+Optionale Erweiterungen: ein GNSS-Empfänger am USB (Single- oder
+Dual-GNSS, 5.4) und ein Außentemperatursensor (7.5).
 
 Ziele, nach Priorität:
 
@@ -25,7 +33,7 @@ Ziele, nach Priorität:
 2. **Genauer Wind**, auch im Geradeausflug, nicht nur im Kreis- oder
    Zickzackflug (Abschnitt 2.3).
 
-Außerdem: Lage und Steuerkurs an XCSoar, mit eigenem USB-Empfänger ein glatterer
+Außerdem: Lage und Steuerkurs an XCSoar, mit eigenem USB-Empfänger eine glattere
 und schneller folgende Flugspur (Snail Trail) in XCSoar, Kalibrierverfahren nach der
 Larus-Firmware.
 

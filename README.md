@@ -5,8 +5,11 @@ Daemon to poll air data from Openvario sensorboard
 
 ## sensord_fusion
 
-`sensord_fusion` uses the MPU-9150 IMU of the sensorboard for an inertial
-vario, attitude, heading and wind (Larus compatible NMEA output for XCSoar),
+`sensord_fusion` is an upgrade for the OpenVario on hardware that is already
+there in the OpenVario sensorboard and in common setups (e.g. SteFly
+OpenVario with FLARM): it uses the MPU-9150 IMU of the sensorboard and the
+FLARM GPS for an inertial vario, attitude, heading and wind (Larus
+compatible NMEA output for XCSoar); an own GNSS receiver on USB is optional,
 see [docs/sensord_fusion.md](docs/sensord_fusion.md) (German). Data paths,
 algorithms and the origin of each method:
 [docs/sensord_fusion_technik.md](docs/sensord_fusion_technik.md) (German).
