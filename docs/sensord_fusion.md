@@ -104,9 +104,10 @@ Alle Daten gehen über Gerät A (Larus-Treiber, Port 8880):
 
 Zurück kommt `$PLARS,H,…`: MacCready, Wasserballast, Mücken, QNH.
 sensord_fusion verwendet den **Ballast** für die Anstellwinkel-Schätzung und
-zeigt die übrigen Werte im Status. XCSoar und OpenSoar senden den Ballast
-als Anteil der Tankfüllung. Masse und Wasser bei vollem Tank liest
-sensord_fusion aus der Flugzeugdatei von XCSoar bzw. OpenSoar (1.5).
+zeigt die übrigen Werte im Status. XCSoar sendet den Ballast als Anteil
+der Tankfüllung; Masse und Wasser bei vollem Tank liest sensord_fusion
+dazu aus der Flugzeugdatei (1.5). OpenSoar 7.44 sendet stattdessen die
+Überladung, neuere Fassungen wie XCSoar den Anteil; beides wird erkannt.
 
 Nicht verfügbare Größen werden weggelassen. XCSoar bezieht sie dann von einem
 anderen Gerät (Position vom FLARM) oder berechnet sie selbst (Wind im
@@ -116,7 +117,7 @@ Kreisflug).
 
 sensord_fusion liest das Flugzeug, mit dem XCSoar oder OpenSoar fliegt
 (Konfiguration → Flugzeug), aus dessen Flugzeugdatei
-(`.xcp` in `data/XCSoarData/planes` bzw. `Planes`). Verwendet werden:
+(`.xcp` im Ordner `planes` des Datenordners). Verwendet werden:
 
 | Wert in der Flugzeugdatei | Verwendung |
 |---|---|
@@ -125,8 +126,10 @@ sensord_fusion liest das Flugzeug, mit dem XCSoar oder OpenSoar fliegt
 | Flügelfläche | Anstellwinkel-Schätzung |
 | Polare | wird gelesen und im Log festgehalten, von den Filtern noch nicht verwendet |
 
-- Maßgeblich ist das zuletzt geänderte Profil (`*.prf`) im Datenordner von
-  XCSoar oder OpenSoar; auf dem OpenVario gibt es meist nur eines.
+- Maßgeblich ist das zuletzt geänderte Profil (`*.prf`) der Anwendung,
+  die im OpenVario-Menü gewählt ist: bei XCSoar 7.46 im Ordner
+  `data/XCSoarData/profiles`, bei OpenSoar 7.44 in `data/OpenSoarData`.
+  Auf dem OpenVario gibt es meist nur eines.
 - Gelesen wird beim Start und am Boden alle 10 s; ein in XCSoar
   gewechseltes Flugzeug gilt also nach spätestens 10 s. Im Flug bleibt es
   fest.
@@ -256,8 +259,12 @@ nimmt sensord_fusion nur am Boden an (Fahrt unter etwa 30 km/h); die
 Kalibrierung zeigt keinen laufenden Fortschritt, dafür „IMU cal. status“
 erneut wählen.
 
-Den Ballast sendet OpenSoar wie XCSoar als Anteil; Masse und Wasser kommen
-wie bei XCSoar aus der Flugzeugdatei (1.5).
+Den Ballast sendet OpenSoar 7.44 als Überladung (Status: `overload`),
+neuere Fassungen wie XCSoar als Anteil (Status: `ballast … %`). Masse und
+Flügelfläche kommen wie bei XCSoar aus der Flugzeugdatei (1.5).
+
+„Save: OpenVario -> USB“ im OpenVario-Menü von OpenSoar kopiert den Ordner
+`OpenSoarData`; mit `raw_log auto` liegen die Logs dort in `sensord-logs`.
 
 ## 4. Eigener GNSS-Empfänger am USB (optional)
 
@@ -696,7 +703,7 @@ keine Änderung nötig.
 | `fusion_tek 1.0\|off` | 1.0 | TEK-Kompensationsfaktor, `off` = ohne TEK-Druck |
 | `fusion_output_tau` | 0.5 | Glättung des Varios in s |
 | `gnss_latency` | 0.3 | Startwert der GPS-Verzögerung in s (wird gelernt) |
-| `raw_log [verzeichnis]` | aus | Rohdaten-Log für die Auswertung, etwa 35 MB/h, mit eigenem Empfänger zusätzlich `….gnss.csv` (etwa 5 MB/h); dazu `….log` mit allen Meldungen und jedem Wechsel von Vario, Nav source und GNSS-Quelle mit Uhrzeit. Im Ordner `/home/root/data/XCSoarData/sensord-logs` kopiert „Download data to USB“ alles mit auf den Stick |
+| `raw_log auto\|verzeichnis` | aus | Rohdaten-Log für die Auswertung, etwa 55 MB/h, mit eigenem Empfänger zusätzlich `….gnss.csv` (etwa 5 MB/h); dazu `….log` mit allen Meldungen ab dem Start und jedem Wechsel von Flugzustand, Vario, Nav source und GNSS-Quelle mit Uhrzeit. Der Ordner wird angelegt. Je Start entstehen neue Dateien; ein schon vergebener Name bekommt eine Nummer (`…-2`), weil die Uhr des OpenVario ohne GNSS nach jedem Einschalten gleich stehen kann. Unter 300 MB freiem Speicher beginnt kein Log, unter 100 MB endet es. `auto` = Ordner `sensord-logs` im Datenordner der gewählten Anwendung (`data/XCSoarData` bzw. `data/OpenSoarData`): Dort nimmt die Datensicherung von XCSoar (Data Management → Backup manager) bzw. „Save: OpenVario -> USB“ von OpenSoar die Logs mit auf den Stick. Alte Logs gelegentlich löschen |
 | `imu_orientation`, `imu_rotation` | automatisch | nur für abweichend zusammengebaute Geräte |
 | `imu_gyro_bias x y z` | gemessen | fester Gyro-Nullpunkt in °/s |
 

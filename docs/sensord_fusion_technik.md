@@ -175,7 +175,7 @@ führt zum Verwerfen des Satzes, nicht zum Warten.
 | `<config>.cal`, EEPROM 0x80 | Kalibrierung (Abschnitt 9.6) |
 | `<config>.gyro` | letzter guter Gyro-Nullpunkt |
 | `<config>.larus` | 3D-Magnetometer-Kalibrierung des Larus-Navigators |
-| `raw_log` (optional) | `sensord-raw-<zeit>.csv`: Rohdaten pro Durchlauf, Format für `fusion_replay`, Zeit monoton (Kopfzeile `# clock:` mit der Systemzeit); `….gnss.csv`: eigener Empfänger 10 Hz; `….log`: alle Meldungen wie im Journal, je Zeile monotone Zeit und Systemzeit (UTC), am Anfang die wirksamen Zeilen von `sensord.conf`, `sensord.cal` und `sensord.gnss`; jede Änderung der Statuszeilen (GNSS source, Vario, Nav source, Attitude, Heading, Wind, Larus, Magnetometer, Heading check, Two antennas, Gerät A) als `Status:`; GNSS-Zeit (UTC) gegen die monotone Zeit als `Clock:` beim ersten Mal und alle 10 min, weil die Systemuhr ohne GNSS falsch gehen kann |
+| `raw_log` (optional) | `sensord-raw-<zeit>.csv`: Rohdaten pro Durchlauf, Format für `fusion_replay`, Zeit monoton (Kopfzeile `# clock:` mit der Systemzeit); `….gnss.csv`: eigener Empfänger 10 Hz; `….log`: alle Meldungen wie im Journal ab dem Start (vor dem Einrichten der Sensoren geöffnet), je Zeile monotone Zeit und Systemzeit (UTC), dazu die wirksamen Zeilen von `sensord.conf`, `sensord.cal` und `sensord.gnss`; jede Änderung der Statuszeilen (Flight, GNSS source, Vario, Nav source, Attitude, Heading, Wind, Larus, Magnetometer, Heading check (nur das Ergebnis), Two antennas, Gerät A, IMU, Accelerometer, Mounting) als `Status:`; GNSS-Zeit (UTC) gegen die monotone Zeit als `Clock:` beim ersten Mal und alle 10 min, weil die Systemuhr ohne GNSS falsch gehen kann. `raw_log auto` legt sie in `sensord-logs` im Datenordner der in `/boot/config.uEnv` gewählten Anwendung (`main_app`; unbekannt: `XCSoarData`). Der Ordner wird angelegt; ein vergebener Name bekommt eine Nummer (`…-2`), weil die Systemzeit ohne Echtzeituhr nach jedem Einschalten gleich beginnen kann. Freier Speicher: unter 300 MB kein Log, unter 100 MB endet es (Prüfung je Minute). SIGTERM schließt die Dateien, speichert Larus-Kalibrierung, Magnetometer-Modell und `sensord.cal`; ohne geordnetes Herunterfahren können die letzten etwa 30 s fehlen (Schreibpuffer des Systems) |
 | Systemjournal (stderr) | Ereignisse: Ausrichtung, Freigabe, Neustarts, Kalibrierungen, Verbindungen; auf dem OpenVario nur bis zum Ausschalten, deshalb mit `raw_log` zusätzlich in der `.log`-Datei |
 
 ## 4. Vorverarbeitung der Sensordaten
@@ -942,10 +942,12 @@ Steuerkurs und Wind in jedem Lauf genauer.
 | `$GPRMC`, `$GPGGA` | Position des eigenen Empfängers | 10 Hz |
 
 Gelesen wird `$PLARS,H,<Schlüssel>,<Wert>` (MC, BAL, BUGS, QNH). BAL
-senden XCSoar 7.46 und OpenSoar 7.46 als Anteil des Wasserballasts 0–1 mit
-drei Nachkommastellen, umgerechnet mit Masse und Wasser aus der
+senden XCSoar 7.46 und OpenSoar ab 7.46 als Anteil des Wasserballasts 0–1
+mit drei Nachkommastellen, umgerechnet mit Masse und Wasser aus der
 Flugzeugdatei (`fusion/plane.c`: `PlanePath` des zuletzt geänderten
-Profils, `PlaneEmptyMass` + `CrewWeightTemplate` (Standard 90 kg) wie
+Profils – XCSoar 7.46 in `profiles/`, sonst im Datenordner; Datenordner
+der in `/boot/config.uEnv` gewählten Anwendung (`main_app`), ohne diese
+Angabe beide –, `PlaneEmptyMass` + `CrewWeightTemplate` (Standard 90 kg) wie
 XCSoar, `MaxBallast`, `WingArea`; Vorrang haben `fusion_mass`,
 `fusion_ballast_max`, `fusion_aoa_coeff` aus `sensord.conf`). XCSoar 7.46
 hat `PutCrewMass` und `PutPolar` für Geräte; der Larus-Treiber setzt sie
@@ -955,8 +957,9 @@ steht nur `CrewWeightTemplate` (Logger-Einstellungen). Mücken
 (`$PLARS,H,BUGS`, Verschmutzung in %) wirken in XCSoar als Faktor 1/b auf
 alle drei Polarkoeffizienten; in sensord_fusion noch ohne Wirkung, weil
 die Filter die Polare nicht verwenden. Der Bahnwinkel änderte sich mit
-ihnen nur um Zehntelgrad (z. B. Gleitzahl 40 → 34: 1,43° → 1,68°). OpenSoar 7.44 sandte die Überladung 1,00–1,60 mit
-zwei Nachkommastellen; sie wird weiter erkannt und direkt verwendet (Werte
+ihnen nur um Zehntelgrad (z. B. Gleitzahl 40 → 34: 1,43° → 1,68°). OpenSoar 7.44 (7.44.24.2 im
+scarthgap-Image) sendet die Überladung 1,00–1,60 mit
+zwei Nachkommastellen; sie wird erkannt und direkt verwendet (Werte
 über 1, den Wert 1 unterscheidet die Zahl der Nachkommastellen). `CIR`
 (Vario/Sollfahrt) wird ignoriert. Die Polare sendet keiner der beiden
 Treiber.
