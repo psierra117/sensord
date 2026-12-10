@@ -40,6 +40,17 @@
  *    AID-HUI, AID-ALM at the start
  *  - u-blox 8 and newer: leap seconds from NAV-TIMELS, MGA-INI-POS_LLH and
  *    MGA-INI-TIME_UTC at the start
+ *
+ * Dual-GNSS with two ZED-F9P boards, both on USB (gnss_usb auto): the one
+ * with the lower unique chip ID (SEC-UNIQID) is the moving base and sends
+ * RTCM3 (4072.0, MSM4 of GPS, GLONASS, Galileo, BeiDou, 1230) on USB;
+ * sensord_fusion checks each frame (CRC-24Q) and writes it to the other,
+ * the rover, which sends NAV-PVT and NAV-RELPOSNED. No cable between the
+ * boards, both configured in RAM at every plug-in like a single receiver.
+ * Whether the rover antenna is ahead of the base or behind it is learned
+ * from the track over ground above 8 m/s (take-off run: heading = track)
+ * and kept in the aiding file; until then the heading of two antennas is
+ * not used.
  */
 
 #pragma once
@@ -77,12 +88,18 @@ typedef struct {
 } t_gnss_relpos;
 
 enum {
+	GNSS_ROLE_SINGLE,          // the only receiver (or not a pair of F9P)
+	GNSS_ROLE_ROVER,           // gets the RTCM of the base, sends NAV-RELPOSNED
+	GNSS_ROLE_BASE,            // moving base: RTCM3 to the rover
+};
+
+enum {
 	GNSS_CLOSED,               // device not there
 	GNSS_SEARCHING,            // open, looking for u-blox data (baud rate)
 	GNSS_RUNNING,              // u-blox data seen, configured
 };
 
-typedef struct {
+typedef struct gnss_usb {
 	char device[64];           // "" = off
 	int fd;
 	int state;
@@ -92,13 +109,25 @@ typedef struct {
 	double last_pvt;
 	int baud_index;
 	bool baud_switched;
-	unsigned char rx[1024];
+	unsigned char rx[4096];    // an RTCM3 frame has up to 1029 bytes
 	int rx_len;
 	char model[40];            // from MON-VER, "" = not known yet
 
 	t_gnss_fix fix;
 	bool fix_new;              // set by gnss_usb_poll, cleared by the caller
-	t_gnss_relpos relpos;
+	t_gnss_relpos relpos;      // heading of the aircraft (flip applied)
+	float relpos_raw;          // deg, from the base to the rover antenna
+	int flip;                  // rover antenna: -1 not known, 0 ahead of the base, 1 behind
+	int flip_cand, flip_n;     // votes from the track over ground
+	// Dual-GNSS with two receivers on USB
+	int role;                  // GNSS_ROLE_*
+	bool uid_have;
+	unsigned long long uid;    // unique chip ID (SEC-UNIQID)
+	struct gnss_usb *rtcm_to;  // base: the rover its RTCM goes to
+	unsigned long rtcm_in, rtcm_out, rtcm_dropped;
+	double rtcm_time;          // monotonic s of the last RTCM frame (base) or forwarded one (rover)
+	bool aid_nosave;           // second receiver: reads the aiding file, never writes it
+	bool pair_scan;            // second receiver: search /dev/gnss-ublox-* (gnss_usb auto)
 
 	double pvt_times[16];      // receive times of the last NAV-PVT
 	int pvt_head;
@@ -138,6 +167,14 @@ typedef struct {
 } t_gnss_usb;
 
 void gnss_usb_init(t_gnss_usb *g, const char *device);
+// two receivers on USB (gnss_usb auto): main is the one XCSoar and the
+// fusion use (rover or single), second a possible moving base. With
+// auto_scan the devices are found as /dev/gnss-ublox-* (udev rule).
+void gnss_usb_pair_init(t_gnss_usb *main, t_gnss_usb *second, bool auto_scan);
+// after gnss_usb_poll of both: device search, roles, RTCM forwarding
+void gnss_usb_pair(t_gnss_usb *main, t_gnss_usb *second, double now);
+// tests: glob pattern of the receivers instead of /dev/gnss-ublox-*
+void gnss_usb_scan_pattern(const char *pattern);
 
 // call every loop with the monotonic time
 void gnss_usb_poll(t_gnss_usb *g, double now);

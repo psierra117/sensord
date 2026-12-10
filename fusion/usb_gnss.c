@@ -21,6 +21,8 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -50,6 +52,12 @@
 #define AID_HINT_MAX_AGE  600.0   // s, time of the FLARM still used
 #define AID_FRAMES_PER_LOOP 4     // aiding frames per poll (the USB buffer is small)
 #define GPS_EPOCH_UNIX    315964800.0
+#define FLIP_SPEED        8.0f    // m/s over ground: track tells which antenna is ahead
+#define FLIP_VOTES        20      // agreeing RELPOSNED in a row (2 s at 10 Hz)
+#define PAIR_SCAN_TIME    2.0     // s between searches for receivers (gnss_usb auto)
+#define GNSS_SCAN_GLOB    "/dev/gnss-ublox-*"   // udev rule 99-sensord-gnss.rules
+static const char *scan_glob = GNSS_SCAN_GLOB;
+#define GNSS_SCAN_LINK    "/dev/gnss-ublox"     // older rule: one receiver
 #define LEAP_DEFAULT      18      // s, GPS - UTC since 2017
 
 static const speed_t baud_codes[] = { B115200, B38400, B9600 };
@@ -105,6 +113,23 @@ int ubx_frame(unsigned char *out, int cls, int id, const unsigned char *payload,
 	return 8 + len;
 }
 
+/* CRC-24Q of RTCM3 (polynomial 0x1864CFB) */
+static uint32_t crc24q(const unsigned char *p, int n)
+{
+	uint32_t crc = 0;
+	int i, k;
+
+	for (i = 0; i < n; i++) {
+		crc ^= (uint32_t)p[i] << 16;
+		for (k = 0; k < 8; k++) {
+			crc <<= 1;
+			if (crc & 0x1000000)
+				crc ^= 0x1864CFB;
+		}
+	}
+	return crc & 0xFFFFFF;
+}
+
 static void send_frame(t_gnss_usb *g, int cls, int id, const unsigned char *payload, int len)
 {
 	unsigned char buf[128];
@@ -144,6 +169,43 @@ static void send_valset(t_gnss_usb *g, const uint32_t *keys, const uint32_t *val
 }
 
 /*
+ * Dual-GNSS with two F9P on USB (CFG-VALSET, RAM, one key per message so
+ * that a key a firmware lacks rejects only itself):
+ *  - base: RTCM3 4072.0 (moving base position), MSM4 of GPS, GLONASS,
+ *    Galileo and BeiDou, 1230 (GLONASS biases) every epoch, RTCM3 output on USB
+ *  - rover: RTCM3 input on USB, NAV-RELPOSNED on USB
+ *  - otherwise: the RTCM output off again (a former base)
+ */
+static void configure_role(t_gnss_usb *g)
+{
+	static const uint32_t k_rtcm[] = {
+		0x20910301,     // CFG-MSGOUT-RTCM_3X_TYPE4072_0_USB
+		0x20910360,     // ..._TYPE1074_USB
+		0x20910365,     // ..._TYPE1084_USB
+		0x2091036a,     // ..._TYPE1094_USB
+		0x2091036f,     // ..._TYPE1124_USB
+		0x20910306,     // ..._TYPE1230_USB
+	};
+	uint32_t on = g->role == GNSS_ROLE_BASE ? 1 : 0;
+	uint32_t k, v;
+	int i;
+
+	if (g->role == GNSS_ROLE_SINGLE && !g->uid_have)
+		return;         // not an F9 (no SEC-UNIQID): nothing to undo
+	for (i = 0; i < (int)(sizeof(k_rtcm) / sizeof(k_rtcm[0])); i++)
+		send_valset(g, &k_rtcm[i], &on, 1);
+	k = 0x10780004;         // CFG-USBOUTPROT-RTCM3X
+	send_valset(g, &k, &on, 1);
+	if (g->role == GNSS_ROLE_ROVER) {
+		k = 0x10770004; // CFG-USBINPROT-RTCM3X
+		v = 1;
+		send_valset(g, &k, &v, 1);
+		k = 0x20910090; // CFG-MSGOUT-UBX_NAV_RELPOSNED_USB
+		send_valset(g, &k, &v, 1);
+	}
+}
+
+/*
  * Configuration for both generations; each receiver rejects (NAK) the
  * messages it does not know, which does no harm:
  *  - u-blox 6/7/8: CFG-RATE, CFG-MSG, CFG-NAV5
@@ -179,8 +241,11 @@ static void configure(t_gnss_usb *g)
 	// a moving base rover (two F9P) already sends NAV-RELPOSNED if it was
 	// set up so; ask for it in case it is not on (others reject it)
 	send_frame(g, 0x06, 0x01, msg_relpos, sizeof(msg_relpos));
-	// MON-VER: receiver type for the status
+	// MON-VER: receiver type for the status; SEC-UNIQID: chip ID for the
+	// roles of two F9P (others reject it)
 	send_frame(g, 0x0A, 0x04, NULL, 0);
+	send_frame(g, 0x27, 0x03, NULL, 0);
+	configure_role(g);
 }
 
 // UART: switch the receiver to 115200 Bd (USB ignores this)
@@ -233,6 +298,10 @@ static void close_device(t_gnss_usb *g, double now, const char *why)
 	g->good = false;
 	g->good_since = g->bad_since = 0.0;
 	g->relpos.valid = false;
+	g->uid_have = false;
+	g->flip_n = 0;
+	g->role = GNSS_ROLE_SINGLE;     // found again after the next open
+	g->rtcm_to = NULL;
 	g->fix.fix_type = 0;
 	g->fix.fix_ok = false;
 	// a new receiver (or the same after a power cycle) gets the aiding again
@@ -248,6 +317,8 @@ void gnss_usb_init(t_gnss_usb *g, const char *device)
 	g->fd = -1;
 	g->state = GNSS_CLOSED;
 	g->leap = LEAP_DEFAULT;
+	g->flip = -1;
+	g->role = GNSS_ROLE_SINGLE;
 	if (device != NULL)
 		snprintf(g->device, sizeof(g->device), "%s", device);
 }
@@ -321,14 +392,62 @@ static void handle_relpos(t_gnss_usb *g, const unsigned char *p, int len, double
 
 	if (len < 64 || p[0] != 0x01)
 		return;
+	bool ok;
+	float h;
+
 	flags = u32(p + 60);
-	g->relpos.heading = i32(p + 24) * 1e-5f;
+	g->relpos_raw = i32(p + 24) * 1e-5f;
 	g->relpos.length = i32(p + 20) * 0.01f;
 	g->relpos.heading_acc = u32(p + 52) * 1e-5f;
 	// as Larus (sw_sensor GNSS.cpp): gnssFixOK, diffSoln, relPosValid,
 	// fixed carrier solution, isMoving and relPosHeadingValid
-	g->relpos.valid = (flags & 0x1ff) == 0x137;
+	ok = (flags & 0x1ff) == 0x137;
+
+	/*
+	 * Rover antenna ahead of the base or behind it: on the take-off run
+	 * the heading is the track over ground, in flight it differs by the
+	 * drift angle only (well below 45 deg). Learned again whenever the
+	 * track says otherwise, so swapped antennas or boards are found.
+	 */
+	if (ok && g->fix.fix_ok && g->fix.gspeed > FLIP_SPEED && now - g->last_pvt < 0.3) {
+		float d = fmodf(g->relpos_raw - g->fix.track + 540.0f, 360.0f) - 180.0f;
+		int vote = fabsf(d) < 45.0f ? 0 : fabsf(d) > 135.0f ? 1 : -1;
+
+		if (vote < 0) {
+			g->flip_n = 0;
+		} else if (vote == g->flip_cand) {
+			if (++g->flip_n >= FLIP_VOTES && vote != g->flip) {
+				fprintf(stderr, "USB GNSS: two antennas: rover antenna %s the base%s\n",
+					vote ? "behind" : "ahead of", g->flip < 0 ? "" : " (changed)");
+				g->flip = vote;
+				g->aid_dirty = true;
+				if (g->aid_save_at == 0.0)
+					g->aid_save_at = now + AID_SAVE_DELAY;
+			}
+		} else {
+			g->flip_cand = vote;
+			g->flip_n = 1;
+		}
+	}
+	h = g->relpos_raw + (g->flip == 1 ? 180.0f : 0.0f);
+	g->relpos.heading = h >= 360.0f ? h - 360.0f : h;
+	g->relpos.valid = ok && g->flip >= 0;
 	g->relpos.time = now;
+}
+
+/* SEC-UNIQID: unique chip ID (5 bytes in version 1, 6 in version 2) */
+static void handle_uniqid(t_gnss_usb *g, const unsigned char *p, int len)
+{
+	int n = len >= 10 && p[0] >= 2 ? 6 : 5, i;
+
+	if (len < 9)
+		return;
+	g->uid = 0;
+	for (i = 0; i < n; i++)
+		g->uid = g->uid << 8 | p[4 + i];
+	if (!g->uid_have)
+		fprintf(stderr, "USB GNSS: %s chip ID %0*llx\n", g->device, 2 * n, g->uid);
+	g->uid_have = true;
 }
 
 static void handle_monver(t_gnss_usb *g, const unsigned char *p, int len)
@@ -474,6 +593,9 @@ void gnss_usb_set_aid_file(t_gnss_usb *g, const char *path)
 				g->pos_lon = lon;
 				g->pos_alt = alt;
 			}
+		} else if (sscanf(line, "dualflip %d", &sv) == 1) {
+			if (sv == 0 || sv == 1)
+				g->flip = sv;
 		} else if (sscanf(line, "leap %d", &leap) == 1) {
 			if (leap >= 10 && leap <= 60) {
 				g->leap = leap;
@@ -490,9 +612,11 @@ void gnss_usb_set_aid_file(t_gnss_usb *g, const char *path)
 		}
 	}
 	fclose(fp);
-	fprintf(stderr, "USB GNSS: aiding data from %s: %d almanacs%s%s%s\n", g->aid_file, alms,
-		g->hui_have ? ", UTC parameters" : "", g->leap_have ? ", leap seconds" : "",
-		g->pos_have ? ", last position" : "");
+	if (!g->aid_nosave)
+		fprintf(stderr, "USB GNSS: aiding data from %s: %d almanacs%s%s%s%s\n", g->aid_file, alms,
+			g->hui_have ? ", UTC parameters" : "", g->leap_have ? ", leap seconds" : "",
+			g->pos_have ? ", last position" : "",
+			g->flip >= 0 ? ", order of the two antennas" : "");
 }
 
 static void aid_save(t_gnss_usb *g, double now)
@@ -502,7 +626,7 @@ static void aid_save(t_gnss_usb *g, double now)
 	bool ok;
 	int sv;
 
-	if (g->aid_file[0] == '\0' || !g->aid_dirty)
+	if (g->aid_file[0] == '\0' || !g->aid_dirty || g->aid_nosave)
 		return;
 	g->aid_saved = now;
 	snprintf(tmp, sizeof(tmp), "%s.tmp", g->aid_file);
@@ -517,6 +641,9 @@ static void aid_save(t_gnss_usb *g, double now)
 		fprintf(fp, "pos %.6f %.6f %.0f\n", g->pos_lat, g->pos_lon, g->pos_alt);
 	if (g->leap_have)
 		fprintf(fp, "leap %d\n", g->leap);
+	if (g->flip >= 0)
+		fprintf(fp, "# two antennas: 0 rover antenna ahead of the base, 1 behind\n"
+			"dualflip %d\n", g->flip);
 	if (g->hui_have) {
 		fprintf(fp, "hui ");
 		hex_out(fp, g->hui, 72);
@@ -749,6 +876,8 @@ static void handle_ubx(t_gnss_usb *g, int cls, int id, const unsigned char *p, i
 		handle_aid_hui(g, p, len);
 	else if (cls == 0x01 && id == 0x26)
 		handle_timels(g, p, len);
+	else if (cls == 0x27 && id == 0x03)
+		handle_uniqid(g, p, len);
 }
 
 static bool nmea_ok(const unsigned char *s, int n)
@@ -804,6 +933,37 @@ static int parse(t_gnss_usb *g, double now)
 			seen++;
 			handle_ubx(g, b[i + 2], b[i + 3], b + i + 6, len, now);
 			i += len + 8;
+		} else if (b[i] == 0xD3) {
+			// RTCM3 (moving base): checked, then on to the rover
+			int len, k;
+
+			if (left < 3)
+				break;
+			len = (b[i + 1] & 0x03) << 8 | b[i + 2];
+			if ((b[i + 1] & 0xFC) != 0 || len + 6 > (int)sizeof(g->rx)) {
+				i++;
+				continue;
+			}
+			if (left < len + 6)
+				break;
+			k = len + 3;
+			if (crc24q(b + i, k) != ((uint32_t)b[i + k] << 16 | (uint32_t)b[i + k + 1] << 8 | b[i + k + 2])) {
+				i++;
+				continue;
+			}
+			g->rtcm_in++;
+			g->rtcm_time = now;
+			seen++;
+			if (g->role == GNSS_ROLE_BASE && g->rtcm_to != NULL && g->rtcm_to->fd >= 0 &&
+			    g->rtcm_to->state == GNSS_RUNNING) {
+				if (write(g->rtcm_to->fd, b + i, (size_t)(len + 6)) == len + 6) {
+					g->rtcm_out++;
+					g->rtcm_to->rtcm_time = now;
+				} else {
+					g->rtcm_dropped++;
+				}
+			}
+			i += len + 6;
 		} else if (b[i] == '$') {
 			unsigned char *e = memchr(b + i, '\n', (size_t)(left < 100 ? left : 100));
 
@@ -1033,6 +1193,135 @@ void gnss_usb_describe(const t_gnss_usb *g, double now, char *s, int size)
 		     g->good ? "good, waiting 10 s" :
 		     f->fix_type >= 3 && f->fix_ok && !f->time_resolved ? "waiting for UTC (leap seconds)" :
 		     "not good enough");
-	if (n > 0 && n < size && g->relpos.valid)
+	if (n <= 0 || n >= size)
+		return;
+	if (g->role == GNSS_ROLE_BASE)
+		snprintf(s + n, (size_t)(size - n), ", moving base, %lu RTCM frames to the rover%s",
+			 g->rtcm_out, g->rtcm_dropped ? " (some lost)" : "");
+	else if (g->relpos.valid)
 		snprintf(s + n, (size_t)(size - n), ", 2 antennas %.1f deg", g->relpos.heading);
+	else if (g->role == GNSS_ROLE_ROVER || (g->rtcm_time > 0.0 && now - g->rtcm_time < 2.0))
+		snprintf(s + n, (size_t)(size - n), ", 2 antennas: %s",
+			 now - g->rtcm_time > 2.0 ? "no RTCM from the base" :
+			 g->flip < 0 ? "order not known yet (take-off run)" : "no fixed solution yet");
+}
+
+/* ------------------------------------------- two receivers (Dual-GNSS) -- */
+
+void gnss_usb_scan_pattern(const char *pattern)
+{
+	scan_glob = pattern;
+}
+
+void gnss_usb_pair_init(t_gnss_usb *main, t_gnss_usb *second, bool auto_scan)
+{
+	gnss_usb_init(second, NULL);
+	second->aid_nosave = true;
+	// auto: the devices come from the search; named device: one receiver
+	second->pair_scan = auto_scan && main->device[0] != '\0';
+}
+
+static bool device_used(const t_gnss_usb *g, const char *dev)
+{
+	return g->device[0] != '\0' && strcmp(g->device, dev) == 0;
+}
+
+/* /dev/gnss-ublox-* (one per receiver), else the old single link */
+static void scan(t_gnss_usb *main, t_gnss_usb *second)
+{
+	glob_t gl;
+	size_t i;
+
+	if (glob(scan_glob, 0, NULL, &gl) != 0) {
+		if (main->state == GNSS_CLOSED)
+			snprintf(main->device, sizeof(main->device), "%s", GNSS_SCAN_LINK);
+		return;
+	}
+	// a closed device whose link is gone: free it for another one
+	for (i = 0; i < gl.gl_pathc; i++)
+		if (device_used(main, gl.gl_pathv[i]))
+			break;
+	if (main->state == GNSS_CLOSED && i == gl.gl_pathc) {
+		for (i = 0; i < gl.gl_pathc; i++)
+			if (!device_used(second, gl.gl_pathv[i]) || second->state == GNSS_CLOSED) {
+				if (strcmp(main->device, gl.gl_pathv[i]) != 0)
+					main->next_open = 0.0;
+				snprintf(main->device, sizeof(main->device), "%s", gl.gl_pathv[i]);
+				break;
+			}
+	}
+	if (second->state == GNSS_CLOSED) {
+		second->device[0] = '\0';
+		for (i = 0; i < gl.gl_pathc; i++)
+			if (!device_used(main, gl.gl_pathv[i])) {
+				snprintf(second->device, sizeof(second->device), "%s", gl.gl_pathv[i]);
+				second->next_open = 0.0;
+				break;
+			}
+	}
+	globfree(&gl);
+}
+
+static void swap_receivers(t_gnss_usb *main, t_gnss_usb *second)
+{
+	t_gnss_usb t = *main;
+	int flip = main->flip;
+
+	*main = *second;
+	*second = t;
+	main->pair_scan = false;
+	second->pair_scan = true;
+	// what belongs to the aircraft stays with the receiver that is used
+	main->flip = flip;
+	main->flip_n = 0;
+	second->flip = -1;
+	main->aid_nosave = false;
+	second->aid_nosave = true;
+	// the former one was in use: XCSoar must drop it at once (void RMC)
+	main->changed = t.active != main->active;
+	second->active = false;
+}
+
+static void set_role(t_gnss_usb *g, int role, t_gnss_usb *to)
+{
+	g->rtcm_to = to;
+	if (g->role == role)
+		return;
+	g->role = role;
+	if (g->state == GNSS_RUNNING)
+		configure_role(g);
+}
+
+void gnss_usb_pair(t_gnss_usb *main, t_gnss_usb *second, double now)
+{
+	static double next_scan;
+	bool pair;
+
+	if (!second->pair_scan)
+		return;         // a named device: one receiver only
+	if (now >= next_scan) {
+		next_scan = now + PAIR_SCAN_TIME;
+		scan(main, second);
+	}
+	pair = main->state == GNSS_RUNNING && second->state == GNSS_RUNNING &&
+	       main->uid_have && second->uid_have && main->uid != second->uid;
+	if (!pair) {
+		if (main->role != GNSS_ROLE_SINGLE)
+			fprintf(stderr, "USB GNSS: one receiver only, no RTCM\n");
+		set_role(main, GNSS_ROLE_SINGLE, NULL);
+		set_role(second, GNSS_ROLE_SINGLE, NULL);
+		return;
+	}
+	// lower chip ID = moving base; the rover is the one that is used
+	if (main->uid < second->uid) {
+		fprintf(stderr, "USB GNSS: %s is the moving base, %s the rover\n",
+			main->device, second->device);
+		swap_receivers(main, second);
+		main->role = second->role = GNSS_ROLE_SINGLE;   // configured again below
+	}
+	if (main->role != GNSS_ROLE_ROVER)
+		fprintf(stderr, "USB GNSS: two receivers, RTCM from %s to %s\n",
+			second->device, main->device);
+	set_role(main, GNSS_ROLE_ROVER, NULL);
+	set_role(second, GNSS_ROLE_BASE, main);
 }

@@ -130,7 +130,10 @@ nur im RAM. Sobald sein Fix gut genug ist, liefert er die Position an XCSoar
 (Gerät A vor dem FLARM); fällt er aus, übernimmt sofort wieder das FLARM.
 Damit er nach dem Anstecken schneller bereit ist, speichert sensord_fusion
 Almanach, Schaltsekunden und letzte Position und gibt sie ihm beim nächsten
-Anstecken zurück. **Am OpenVario noch nicht erprobt.**
+Anstecken zurück. Für Dual-GNSS kommen zwei ZED-F9P-Platinen an den USB
+(Hub); sensord_fusion richtet sie als Basis und Rover ein und leitet die
+Korrekturdaten weiter, ohne Kabel zwischen den Platinen.
+**Am OpenVario noch nicht erprobt.**
 
 ### Dokumentation
 

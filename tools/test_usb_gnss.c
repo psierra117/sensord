@@ -26,6 +26,7 @@
 #include "../fusion/usb_gnss.h"
 #include <fcntl.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -158,6 +159,118 @@ static void test_aiding(void)
 	unlink(path);
 }
 
+
+/* RTCM3 frame with CRC-24Q, payload = message number 4072 and some bytes */
+static int rtcm_frame(unsigned char *f, int len)
+{
+	uint32_t crc = 0;
+	f[0] = 0xD3; f[1] = (unsigned char)(len >> 8); f[2] = (unsigned char)len;
+	for (int i = 0; i < len; i++) f[3 + i] = (unsigned char)(i == 0 ? 0xFE : i == 1 ? 0x80 : i * 7);
+	for (int i = 0; i < len + 3; i++) {
+		crc ^= (uint32_t)f[i] << 16;
+		for (int k = 0; k < 8; k++) { crc <<= 1; if (crc & 0x1000000) crc ^= 0x1864CFB; }
+	}
+	f[len + 3] = (unsigned char)(crc >> 16); f[len + 4] = (unsigned char)(crc >> 8); f[len + 5] = (unsigned char)crc;
+	return len + 6;
+}
+
+static void send_uniqid(int m, unsigned char last)
+{
+	unsigned char p[9] = { 1, 0, 0, 0, 0x12, 0x34, 0x56, 0x78, last };
+	send_ubx(m, 0x27, 0x03, p, 9);
+}
+
+static void send_relpos(int m, double heading)
+{
+	unsigned char p[64] = {0};
+	p[0] = 1; put32(p + 20, 120); put32(p + 24, (long)(heading * 1e5)); put32(p + 52, 30000);
+	put32(p + 60, 0x137);
+	send_ubx(m, 1, 0x3C, p, 64);
+}
+
+/* two ZED-F9P on USB: roles from the chip ID, RTCM from the base to the
+ * rover, order of the antennas from the track over ground */
+static void test_pair(void)
+{
+	char dir[256], l1[300], l2[300], pat[300];
+	int ma = posix_openpt(O_RDWR | O_NOCTTY), mb = posix_openpt(O_RDWR | O_NOCTTY);
+	unsigned char buf[8192], fr[300];
+	t_gnss_usb g, g2;
+	double t = 500.0;
+	int i;
+
+	grantpt(ma); unlockpt(ma); fcntl(ma, F_SETFL, O_NONBLOCK);
+	grantpt(mb); unlockpt(mb); fcntl(mb, F_SETFL, O_NONBLOCK);
+	snprintf(dir, sizeof(dir), "%s/test_usb_gnss_pairXXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
+	if (!mkdtemp(dir)) abort();
+	/* a = ttyACM0 (gets the lower ID: base), b = ttyACM1 (rover) */
+	snprintf(l1, sizeof(l1), "%s/gnss-ublox-ttyACM0", dir);
+	snprintf(l2, sizeof(l2), "%s/gnss-ublox-ttyACM1", dir);
+	if (symlink(ptsname(ma), l1) || symlink(ptsname(mb), l2)) abort();
+	snprintf(pat, sizeof(pat), "%s/gnss-ublox-*", dir);
+	gnss_usb_scan_pattern(pat);
+	gnss_usb_init(&g, "/nonexistent/gnss-ublox");
+	gnss_usb_pair_init(&g, &g2, true);
+
+	for (i = 0; i < 30; i++, t += 0.1) {
+		send_pvt(ma, 1, 0, 12, 150, 3);
+		send_pvt(mb, 1, 0, 12, 150, 3);
+		if (i == 5) { send_uniqid(ma, 0x01); send_uniqid(mb, 0x02); }
+		if (i == 5) { long r = read(ma, buf, sizeof(buf)); r = read(mb, buf, sizeof(buf)); (void)r; }
+		usleep(2000);
+		gnss_usb_poll(&g, t); gnss_usb_poll(&g2, t); gnss_usb_pair(&g, &g2, t);
+	}
+	CHECK(g.role == GNSS_ROLE_ROVER && g2.role == GNSS_ROLE_BASE && strcmp(g.device, l2) == 0,
+	      "lower chip ID is the base, the other one the rover (main)");
+	/* configuration of the roles */
+	long na = read(ma, buf, sizeof(buf)), nb;
+	int v = count_frames(buf, na, 6, 0x8A, NULL, NULL);
+	nb = read(mb, buf, sizeof(buf));
+	int vb = count_frames(buf, nb, 6, 0x8A, NULL, NULL);
+	printf("  VALSET base %d, rover %d\n", v, vb);
+	CHECK(v == 7 && vb == 9, "base: RTCM messages and output on USB; rover: RTCM in and RELPOSNED");
+
+	/* RTCM from the base reaches the rover unchanged, a broken frame does not */
+	int n1 = rtcm_frame(fr, 200);
+	if (write(ma, fr, n1) != n1) abort();
+	fr[50] ^= 1;
+	if (write(ma, fr, n1) != n1) abort();
+	fr[50] ^= 1;
+	usleep(5000);
+	t += 0.1; gnss_usb_poll(&g, t); gnss_usb_poll(&g2, t); gnss_usb_pair(&g, &g2, t);
+	usleep(5000);
+	nb = read(mb, buf, sizeof(buf));
+	CHECK(nb == n1 && memcmp(buf, fr, (size_t)n1) == 0 && g2.rtcm_out == 1,
+	      "RTCM frame forwarded to the rover, broken frame dropped");
+
+	/* track 36.9 deg, 25 m/s; base-to-rover 216.9 deg: rover antenna behind */
+	for (i = 0; i < 30; i++, t += 0.1) {
+		send_pvt(mb, 2, 0, 12, 150, 3);
+		usleep(1000);
+		gnss_usb_poll(&g, t);
+		send_relpos(mb, 216.87);
+		usleep(1000);
+		gnss_usb_poll(&g, t); gnss_usb_poll(&g2, t); gnss_usb_pair(&g, &g2, t);
+		if (i == 5)
+			CHECK(!g.relpos.valid, "heading of two antennas not used before the order is known");
+	}
+	printf("  flip %d, heading %.2f\n", g.flip, g.relpos.heading);
+	CHECK(g.flip == 1 && g.relpos.valid && fabsf(g.relpos.heading - 36.87f) < 0.01f,
+	      "order of the antennas learned from the track, heading turned by 180 deg");
+	char s[160];
+	gnss_usb_describe(&g2, t, s, sizeof(s)); printf("  %s\n", s);
+
+	/* base unplugged: rover is a single receiver again */
+	close(ma);
+	for (i = 0; i < 5; i++, t += 0.1) {
+		send_pvt(mb, 3, 0, 12, 150, 3); usleep(1000);
+		gnss_usb_poll(&g, t); gnss_usb_poll(&g2, t); gnss_usb_pair(&g, &g2, t);
+	}
+	CHECK(g.role == GNSS_ROLE_SINGLE && g2.state == GNSS_CLOSED, "base unplugged: one receiver");
+	close(mb);
+	unlink(l1); unlink(l2); rmdir(dir);
+}
+
 int main(void)
 {
 	int m = posix_openpt(O_RDWR | O_NOCTTY);
@@ -230,6 +343,7 @@ int main(void)
 	t += 0.1; gnss_usb_poll(&g, t);
 	CHECK(!g.active && g.changed && g.state == GNSS_CLOSED, "unplugged: off at once, device closed");
 	test_aiding();
+	test_pair();
 	printf(fails ? "SOME FAILED\n" : "ALL OK\n");
 	return fails != 0;
 }

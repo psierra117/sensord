@@ -39,7 +39,7 @@ unabhängig weiter (auch `raw_log`).
 
 | GNSS-Quelle | Hardware | Rate |
 |---|---|---|
-| **Dual-GNSS** | 2× u-blox ZED-F9P (Moving Base), Antennen auf der Längsachse, mindestens 1 m Abstand | 10 Hz und Steuerkurs aus zwei Antennen |
+| **Dual-GNSS** | 2× u-blox ZED-F9P, beide am USB (4.4), Antennen auf der Längsachse, mindestens 1 m Abstand | 10 Hz und Steuerkurs aus zwei Antennen |
 | **Single-GNSS** | ein u-blox-Empfänger am USB (ab Generation 7, z. B. u-blox 7, M8, M9, M10) | 10 Hz |
 | **FLARM-GNSS** | FLARM, PowerFLARM, PowerMouse über den NMEA-Ausgang von XCSoar | 1 Hz |
 | **kein GNSS** | – | – |
@@ -309,13 +309,32 @@ mehreren Minuten (4.1).
 
 ### 4.4 Dual-GNSS
 
-Sendet der Empfänger NAV-RELPOSNED (2× ZED-F9P, Moving Base), wird der
-Steuerkurs aus beiden Antennen verwendet. Die zweite Antenne muss auf der
-Längsachse sitzen, vor oder hinter der ersten, mindestens 1 m entfernt.
+Zwei ZED-F9P-Platinen mit eigenem USB-Anschluss, beide über einen USB-Hub
+am OpenVario, jede mit ihrer Antenne. Die Antennen sitzen auf der
+Längsachse, eine vor der anderen, mindestens 1 m auseinander.
 
-**Noch offen:** Die Einrichtung der beiden Empfänger (Basis sendet
-Korrekturdaten, Rover rechnet die Richtung) übernimmt sensord_fusion noch
-nicht.
+Einzustellen ist nichts (`gnss_usb auto`). Bei jedem Anstecken:
+
+- Beide Empfänger werden erkannt und im RAM eingerichtet. Einer wird
+  Basis und sendet Korrekturdaten, der andere Rover; er rechnet Position
+  und die Richtung zwischen den Antennen. Welcher welcher ist, legt
+  sensord_fusion fest; die Rollen bleiben bei jedem Anstecken gleich.
+- sensord_fusion reicht die Korrekturdaten der Basis an den Rover weiter.
+  Ein Kabel zwischen den Platinen ist nicht nötig.
+- Ob die Antenne des Rovers vorn oder hinten sitzt, lernt sensord_fusion
+  beim ersten Startlauf aus dem Kurs über Grund (ab 8 m/s) und speichert es
+  in `sensord.gnss`. Bis dahin wird der Steuerkurs aus zwei Antennen nicht
+  verwendet. Werden die Antennen später vertauscht, wird das beim nächsten
+  Startlauf erkannt.
+
+Ein Empfänger, der Basis und Rover selbst verbunden bekommt (verdrahtet,
+fest eingerichtet), funktioniert auch: Dann hängt nur der Rover am USB.
+Ist eine Platine kein ZED-F9P oder fehlt die zweite, arbeitet der
+vorhandene Empfänger als Single-GNSS.
+
+Fusion Status zeigt beim Rover „2 antennas …“ und eine Zeile „Second USB
+GNSS …, moving base, n RTCM frames to the rover“ (5.2).
+**Am OpenVario noch nicht erprobt.**
 
 ### 4.5 Larus-Navigator
 
@@ -415,6 +434,7 @@ Das Fenster schließt Enter (OK).
 | `Two antennas` | nur Dual-GNSS: stimmen überein · weichen ab, nicht verwendet · noch nicht geprüft |
 | `Wind` | gesendet · Larus · nicht gesendet, mit Grund |
 | `USB GNSS` | Empfänger, Fix, Satelliten, Rate, Genauigkeit; „in use (Single-GNSS)“ / „(Dual-GNSS)“ · „good, waiting 10 s“ · „waiting for UTC (leap seconds)“ · „not good enough“ |
+| `Second USB GNSS` | nur Dual-GNSS mit zwei Empfängern am USB: Basis, Zahl der weitergeleiteten Korrekturdaten-Rahmen; beim Rover steht „2 antennas: no RTCM from the base“ · „order not known yet (take-off run)“ · „no fixed solution yet“, bis der Steuerkurs aus zwei Antennen kommt |
 | `GPS` | eigener Empfänger über Gerät A · FLARM-RMC über Port 8881 mit Alter · Port nicht verbunden · noch kein RMC |
 
 Auf der Shell zeigt `sensord-fusion-xcsoar status` dieselbe Zusammenfassung.

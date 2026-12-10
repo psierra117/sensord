@@ -97,6 +97,7 @@ static int fusion_status_timer = 0;       // loops since the status was written
 #define USB_GNSS_LATENCY 0.05f
 #define USB_GNSS_SIG_HDG (1.0f * (float)(M_PI / 180.0))
 static t_gnss_usb usb_gnss;
+static t_gnss_usb usb_gnss2;    // second receiver: moving base of a Dual-GNSS pair
 static double gnss_now;                   // monotonic s, this loop
 static double gnss_ignore_until;          // XCSoar NmeaOut still echoes our position
 
@@ -695,8 +696,10 @@ static void gnss_line(const char *line, void *ctx)
 		if (pos)
 			gnss_position(lat, lon);
 		// start values for the own receiver (aiding)
-		if (usb_gnss.device[0])
+		if (usb_gnss.device[0]) {
 			gnss_usb_hint(&usb_gnss, gnss_now, time, t, pos, lat, lon);
+			gnss_usb_hint(&usb_gnss2, gnss_now, time, t, pos, lat, lon);
+		}
 		gnss_vn = vn;
 		gnss_ve = ve;
 		gnss_new = true;
@@ -910,6 +913,8 @@ static void usb_gnss_step(void)
 	char s[128];
 
 	gnss_usb_poll(&usb_gnss, gnss_now);
+	gnss_usb_poll(&usb_gnss2, gnss_now);
+	gnss_usb_pair(&usb_gnss, &usb_gnss2, gnss_now);
 	if (usb_gnss.changed && !usb_gnss.active) {
 		gnss_compose_rmc(s, &usb_gnss.fix, false);
 		link_send(&larus_link, s);
@@ -1257,6 +1262,10 @@ static void fusion_status_step(void)
 		char d[128];
 		gnss_usb_describe(&usb_gnss, gnss_now, d, sizeof(d));
 		fprintf(f, "%s\n", d);
+		if (usb_gnss2.state != GNSS_CLOSED) {
+			gnss_usb_describe(&usb_gnss2, gnss_now, d, sizeof(d));
+			fprintf(f, "Second %s\n", d);
+		}
 	}
 	if (usb_gnss.active)
 		fprintf(f, "GPS: own receiver to XCSoar on device A\n");
@@ -1933,11 +1942,14 @@ int main (int argc, char **argv) {
 	link_init(&gnss_link, "GNSS input", config.gnss_port);
 	gnss_usb_init(&usb_gnss, strcmp(config.gnss_usb, "off") == 0 ? "" :
 		      strcmp(config.gnss_usb, "auto") == 0 ? GNSS_USB_AUTO : config.gnss_usb);
+	// a second receiver (moving base of two ZED-F9P) only with gnss_usb auto
+	gnss_usb_pair_init(&usb_gnss, &usb_gnss2, strcmp(config.gnss_usb, "auto") == 0);
 	// almanac, UTC parameters and last position of the receiver (aiding)
 	if (usb_gnss.device[0]) {
 		char aid[PATH_MAX];
 		config_derived_name(aid, sizeof(aid), ".gnss");
 		gnss_usb_set_aid_file(&usb_gnss, aid);
+		gnss_usb_set_aid_file(&usb_gnss2, aid);
 	}
 	// Larus magnetometer calibration next to sensord.conf (data partition)
 	config_derived_name(larus_store, sizeof(larus_store), ".larus");

@@ -781,7 +781,37 @@ Sätze weiter, auch die Position aus Gerät A. Während des Gebrauchs und 3 s
 danach werden die Sätze von Port 8881 deshalb verworfen.
 
 **Zwei Antennen:** NAV-RELPOSNED wird als Steuerkurs verwendet, wenn die Flags
-eine gültige, genaue Relativlösung melden.
+eine gültige, genaue Relativlösung melden (wie Larus: `gnssFixOK`,
+`diffSoln`, `relPosValid`, feste Trägerphasenlösung, `isMoving`,
+`relPosHeadingValid`) und die Reihenfolge der Antennen bekannt ist.
+
+**Zwei Empfänger am USB** (Moving Base [ubloxF9]): Die udev-Regel legt je
+Empfänger `/dev/gnss-ublox-<tty>` an; mit `gnss_usb auto` sucht
+sensord_fusion alle 2 s danach und öffnet bis zu zwei. Beide bekommen die
+Grundeinrichtung und `SEC-UNIQID`. Sind beide F9 mit verschiedener Chip-ID,
+wird der mit der kleineren ID Basis, unabhängig vom USB-Anschluss, also bei
+jedem Anstecken gleich. Einrichtung je Schlüssel einzeln (`CFG-VALSET`, RAM):
+
+| Basis | Rover |
+|---|---|
+| RTCM3 4072.0, 1074, 1084, 1094, 1124, 1230 auf USB, jede Epoche; `USBOUTPROT-RTCM3X` an | `USBINPROT-RTCM3X` an, `NAV_RELPOSNED` auf USB |
+
+Jeder RTCM3-Rahmen der Basis wird mit CRC-24Q geprüft und unverändert an den
+Rover geschrieben (nicht blockierend; gelingt das nicht, wird er gezählt
+und verworfen). Wird ein Empfänger abgezogen, arbeitet der andere als
+Single-GNSS. Der Rover ist der verwendete Empfänger (Position an XCSoar,
+Filter); seine Startdaten-Datei schreibt nur er.
+
+**Reihenfolge der Antennen:** RELPOSNED gibt die Richtung von der Basis- zur
+Roverantenne. Bei über 8 m/s über Grund wird sie mit dem Kurs über Grund
+verglichen: unter 45° Abweichung Rover vorn, über 135° hinten, dazwischen
+keine Aussage (im Flug ist der Unterschied der Abtriftwinkel,
+weit unter 45°, solange die Fahrt über der Windgeschwindigkeit liegt).
+20 übereinstimmende Messungen (2 s) legen sie fest; das Ergebnis steht als
+`dualflip` in `<config>.gnss` und gilt beim nächsten Start sofort. Ein
+späterer Widerspruch über 2 s ändert es (vertauschte Antennen).
+Prüfung ohne Hardware: `make test_usb_gnss` (Rollen, Weiterleitung,
+Reihenfolge, Abziehen).
 
 Verwendung in den Filtern von sensord_fusion:
 
