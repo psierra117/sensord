@@ -393,6 +393,8 @@ static void larus_check(double t, float te_classic, float p_dyn)
 
 	ours(&o, p_dyn);
 	rc = lg_check(&lg, &larus_out, te_classic, &o, 0.05f);
+	// as sensord_fusion: the Larus heading is checked against the GNSS vectors
+	hw_set_ext_heading(&hw, lg.running && lg.released ? larus_out.heading : NAN);
 	if (!was && lg.released)
 		fprintf(stderr, "t=%.1f s: Larus: released\n", t);
 	if (rc == 1)
@@ -556,7 +558,7 @@ int main(int argc, char **argv)
 	       "hc_out,hc_out_deg,hc_dual,hc_dual_deg");
 	if (gnss_fp)
 		printf(",l_run,l_ok,l_roll_deg,l_pitch_deg,l_heading_deg,l_vario,l_vario_avg,l_wind_n,l_wind_e,"
-		       "l_wind_avg_n,l_wind_avg_e,l_circling,l_mag_dist,l_mag_src,l_hdg_ok");
+		       "l_wind_avg_n,l_wind_avg_e,l_circling,l_mag_dist,l_mag_src,l_hdg_ok,hc_larus,hc_larus_deg");
 	printf("\n");
 
 	while (fgets(line, sizeof(line), fp)) {
@@ -760,12 +762,14 @@ int main(int argc, char **argv)
 		       hw.check_dual.observable ? hw.check_dual.state : -hw.check_dual.state - 1,
 		       hw.check_dual.offset * 180 / M_PI);
 		if (gnss_fp)
-			printf(",%d,%d,%.2f,%.2f,%.2f,%.4f,%.4f,%.3f,%.3f,%.3f,%.3f,%d,%.3f,%d,%d",
+			printf(",%d,%d,%.2f,%.2f,%.2f,%.4f,%.4f,%.3f,%.3f,%.3f,%.3f,%d,%.3f,%d,%d,%d,%.2f",
 			       lg.running, lg_in_use(&lg), larus_out.roll * 180 / M_PI, larus_out.pitch * 180 / M_PI,
 			       larus_out.heading * 180 / M_PI, larus_out.vario, larus_out.vario_average,
 			       larus_out.wind_n, larus_out.wind_e, larus_out.wind_avg_n, larus_out.wind_avg_e,
 			       larus_out.circling, larus_out.magnetic_disturbance, larus_out.mag_source,
-			       lg.running && lg.heading_ok);
+			       lg.running && lg.heading_ok,
+			       hw.check_ext.observable ? hw.check_ext.state : -hw.check_ext.state - 1,
+			       hw.check_ext.offset * 180 / M_PI);
 		printf("\n");
 		rows++;
 	}

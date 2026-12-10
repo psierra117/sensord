@@ -204,6 +204,17 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 						config->larus_nav = strcmp(arg, "off") != 0;
 					}
 
+					// attitude, heading and wind sent to XCSoar:
+					// our filters or, for comparison, the Larus
+					// navigator (own receiver; not ready: ours)
+					// format: nav_source [fusion|larus]
+					if (strcmp(tmp,"nav_source") == 0)
+					{
+						char arg[8] = "fusion";
+						sscanf(line, "%19s %7s", tmp, arg);
+						config->nav_source = strcmp(arg, "larus") == 0 ? NAV_LARUS : NAV_FUSION;
+					}
+
 					// 3D magnetometer calibration of the heading
 					// filter, learned while circling (default on)
 					// format: mag_3d [on|off]

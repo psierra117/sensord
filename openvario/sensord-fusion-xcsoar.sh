@@ -5,7 +5,14 @@
 # scripts in /usr/share/sensord-fusion):
 #   status  what sensord fusion uses and sends right now
 #   toggle  select the next vario (Classic, Fusion, Larus), then the status
+#   navtoggle  attitude, heading and wind from Fusion or Larus, then the status
 # With the classic sensord running, toggle changes nothing.
+# For OpenSoar, which has no system tools (FusionOpenSoar.xci), also:
+#   daemon     switch the sensor daemon (classic <-> sensord fusion)
+#   cal status|six|mount|compass   IMU calibration (sensord-fusion-imucal)
+# Both only on the ground: with sensord fusion running its status must
+# say "Flight: on ground" (airspeed). The measurements are not followed
+# here (the quick menu would wait): "cal status" shows the progress.
 
 STATUS=/run/sensord-fusion-status
 
@@ -16,8 +23,17 @@ fusion_running() {
 classic_note() {
 	echo "The classic sensord is running."
 	echo "The vario selection only works with sensord fusion."
-	echo "Select it on the ground: Config > Setup > System Tools >"
-	echo "Sensor daemon: sensord fusion"
+	echo "Select it on the ground: XCSoar: Config > Setup > System Tools >"
+	echo "Sensor daemon: sensord fusion; OpenSoar: quick menu Sensor daemon"
+}
+
+on_ground() {
+	[ -f "$STATUS" ] && [ $(( $(date +%s) - $(stat -c %Y "$STATUS") )) -le 5 ] &&
+		grep -q '^Flight: on ground' "$STATUS"
+}
+
+flying_note() {
+	echo "Only on the ground (sensord fusion measures airspeed)."
 }
 
 show_status() {
@@ -52,7 +68,52 @@ case "$1" in
 		sleep 1
 		echo
 		show_status ;;
+	navtoggle)
+		if ! fusion_running; then
+			classic_note
+			exit 0
+		fi
+		mode=$(/usr/bin/sensord-fusion-vario-mode nav toggle)
+		case "$mode" in
+			larus) echo "Attitude, heading and wind: LARUS selected (own receiver; Fusion until Larus is ready)" ;;
+			*) echo "Attitude, heading and wind: FUSION selected" ;;
+		esac
+		sleep 1
+		echo
+		show_status ;;
+	daemon)
+		if fusion_running; then
+			if ! on_ground; then
+				flying_note
+				exit 0
+			fi
+			/usr/bin/sensord-variant classic
+		else
+			/usr/bin/sensord-variant fusion
+		fi ;;
+	cal)
+		if ! fusion_running; then
+			echo "The classic sensord is running."
+			echo "The IMU calibration needs sensord fusion (quick menu: Sensor daemon)."
+			exit 0
+		fi
+		case "$2" in
+			status) /usr/bin/sensord-fusion-imucal status ;;
+			six|mount|compass)
+				if ! on_ground; then
+					flying_note
+					exit 0
+				fi
+				case "$2" in
+					six) /usr/bin/sensord-fusion-imucal start ;;
+					*) /usr/bin/sensord-fusion-imucal "$2" ;;
+				esac
+				echo "Progress: quick menu IMU calibration status." ;;
+			*)
+				echo "usage: $0 cal status|six|mount|compass" >&2
+				exit 2 ;;
+		esac ;;
 	*)
-		echo "usage: $0 status|toggle" >&2
+		echo "usage: $0 status|toggle|navtoggle|daemon|cal status|six|mount|compass" >&2
 		exit 2 ;;
 esac

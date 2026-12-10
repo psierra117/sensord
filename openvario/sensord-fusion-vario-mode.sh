@@ -10,6 +10,10 @@
 #   toggle:  next one: classic -> fusion -> larus -> classic
 #   status:  print the selected one
 # A selected vario that is not ready sends Classic (the status says why).
+# With "nav" first: the source of attitude, heading and wind instead
+# (nav_source):
+#   nav fusion|larus|toggle|status
+# Larus needs the own receiver; while it is not ready, Fusion is sent.
 # The fusion keeps running in all modes (LARUS output, wind, raw log), so
 # switching is instant and works in flight: sensord re-reads the setting on
 # SIGHUP without a restart. Only the first switch from a config without
@@ -19,6 +23,38 @@
 # the link by a file
 CONF=$(readlink -f /opt/conf/sensord.conf)
 UNIT=sensord.service
+
+if [ "$1" = nav ]; then
+	shift
+	case "$1" in
+		fusion|larus) mode=$1 ;;
+		toggle)
+			if grep -q '^[[:space:]]*nav_source[[:space:]]\+larus' "$CONF"; then
+				mode=fusion
+			else
+				mode=larus
+			fi ;;
+		status|"")
+			if grep -q '^[[:space:]]*nav_source[[:space:]]\+larus' "$CONF"; then
+				echo larus
+			else
+				echo fusion
+			fi
+			exit 0 ;;
+		*) echo "usage: $0 nav fusion|larus|toggle|status" >&2; exit 2 ;;
+	esac
+	if grep -q '^[[:space:]]*nav_source' "$CONF"; then
+		sed -i "s/^[[:space:]]*nav_source.*/nav_source $mode/" "$CONF"
+	else
+		printf '\n# set by sensord-fusion-vario-mode\nnav_source %s\n' "$mode" >> "$CONF"
+	fi
+	sync
+	if systemctl -q is-active "$UNIT" && pidof sensord_fusion >/dev/null; then
+		systemctl kill -s HUP "$UNIT"
+	fi
+	echo "$mode"
+	exit 0
+fi
 
 current() {
 	m=$(sed -n 's/^[[:space:]]*vario_fusion[[:space:]]\+\([a-z]*\).*/\1/p' "$CONF" | tail -n 1)

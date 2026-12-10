@@ -59,6 +59,7 @@
 #define MOUNT_MIN_CHANGE (0.3 * DEG)
 #define MOUNT_MAX (30.0 * DEG)            // ground measurement
 #define MOUNT_OFS_MAX (2.0 * DEG)      // roll offset learned in flight on the ground measurement
+#define MOUNT_SETTLE 30.0              // s after a new roll offset: the attitude follows it
 
 // ground measurement of the mounting (sensord)
 #define GM_STILL_DPS 1.0               // deg/s
@@ -651,8 +652,7 @@ int imu_cal_learn_mount(t_imu_cal *cal, int rotation, bool flying, bool straight
 	// would take the offsets and make the attitude worse while circling
 	if (!cal->learn || !(cal->acc_valid || cal->new_acc))
 		return 0;
-	// only a roll offset on the ground measurement is learned in flight;
-	// measured on the ground in this session: used from the next start
+	// only a roll offset on the ground measurement is learned in flight
 	if (!(cal->mount_valid && cal->mount_ground) || cal->new_mount)
 		return 0;
 	// smoothed: gusts move the instant values all the time
@@ -664,6 +664,12 @@ int imu_cal_learn_mount(t_imu_cal *cal, int rotation, bool flying, bool straight
 		  cal->mount_f_lp[2] * cal->mount_f_lp[2]) / (g_ref > 0 ? g_ref : G);
 	wn = sqrt(cal->mount_w_lp[0] * cal->mount_w_lp[0] + cal->mount_w_lp[1] * cal->mount_w_lp[1] +
 		  cal->mount_w_lp[2] * cal->mount_w_lp[2]);
+	// after a new roll offset the attitude filter moves to it over some
+	// seconds: samples of that time would still hold part of the old offset
+	if (cal->mount_settle > 0) {
+		cal->mount_settle -= dt;
+		return 0;
+	}
 	if (!flying || !straight || wn > MOUNT_RATE_MAX || fabs(fn - 1.0) > MOUNT_G_TOL) {
 		cal->mount_steady = 0;
 		return 0;
@@ -692,9 +698,6 @@ int imu_cal_learn_mount(t_imu_cal *cal, int rotation, bool flying, bool straight
 
 		if (limited)
 			o = o > 0 ? MOUNT_OFS_MAX : -MOUNT_OFS_MAX;
-		// same as the result waiting for the next start: nothing new
-		if (cal->new_ofs && fabs(o - cal->next_ofs_roll) < MOUNT_MIN_CHANGE)
-			return 0;
 		if (fabs(o - cal->mount_ofs) < MOUNT_MIN_CHANGE) {
 			cal_msg(cal, "mounting: ground measurement confirmed (residual roll %.2f deg%s, "
 				"%.0f s straight flight)\n", dr / DEG,
@@ -702,12 +705,24 @@ int imu_cal_learn_mount(t_imu_cal *cal, int rotation, bool flying, bool straight
 				cal->mount_time);
 			return 0;
 		}
-		cal->next_ofs_rotation = rotation;
-		cal->next_ofs_roll = (float)o;
-		cal->new_ofs = true;
+		/*
+		 * In use at once, without a restart of the fusion: the attitude
+		 * filter moves to the new frame within seconds (the offset is
+		 * limited to 2 deg). The learner waits for that and starts again
+		 * from the new trim.
+		 */
+		double t = cal->mount_time;
+
+		cal->ofs_loaded = true;
+		cal->ofs_rotation = rotation;
+		cal->ofs_roll = (float)o;
+		cal->new_ofs = false;
+		mount_select(cal, false);
+		cal->mount_sum_roll = cal->mount_time = cal->mount_saved_at = 0;
+		cal->mount_settle = MOUNT_SETTLE;
 		cal->dirty = true;
 		cal_msg(cal, "mounting: roll offset %+.1f deg on the ground measurement from %.0f s "
-			"straight flight%s (used from the next start)\n", o / DEG, cal->mount_time,
+			"straight flight%s, in use now\n", o / DEG, t,
 			limited ? ", limited to 2 deg: repeat the ground measurement" : "");
 		return 1;
 	}
@@ -910,8 +925,6 @@ int imu_cal_write_status(const t_imu_cal *cal, const char *path, const char *con
 	if (cal->new_mount)
 		fprintf(fp, "  new ground measurement: roll %+.1f pitch %+.1f deg\n",
 			cal->next_mount_roll / DEG, cal->next_mount_pitch / DEG);
-	if (cal->new_ofs)
-		fprintf(fp, "  new roll offset: %+.1f deg, used from the next start\n", cal->next_ofs_roll / DEG);
 	if ((cal->acc_valid || cal->new_acc) && cal->learn && cal->mount_valid && cal->mount_ground)
 		fprintf(fp, "  roll offset in calm straight flight: %.0f s (first result after %.0f s)\n",
 			cal->mount_time, MOUNT_FIRST);

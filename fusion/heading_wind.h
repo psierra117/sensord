@@ -144,6 +144,12 @@ typedef struct {
 	double dual_t;           // ... its time (history time base)
 	double dual_psi_int;     // ... and the heading integral then
 	bool dual_seen;
+	// another heading under test (Larus navigator), not used by the filter
+	t_heading_check check_ext;
+	float ext_heading;       // rad, last heading ...
+	double ext_t;            // ... its time (history time base)
+	double ext_psi_int;      // ... and the heading integral then
+	bool ext_seen;
 
 	// --- outputs ---
 	bool heading_valid;
@@ -201,6 +207,11 @@ const char *hw_mag_state_name(int state);
 // the heading of the filter deviates from the GNSS vectors: neither heading
 // nor wind should be sent
 bool hw_heading_bad(const t_heading_wind *hw);
+
+// another heading (Larus navigator) to be checked against the GNSS vectors
+// like ours, every loop while it exists; NAN: none (resets its check)
+void hw_set_ext_heading(t_heading_wind *hw, float heading);
+bool hw_ext_heading_bad(const t_heading_wind *hw);
 
 // wind for display: direction it comes from (deg, 0..360) and speed (km/h)
 void hw_wind_from(const t_heading_wind *hw, float *dir_deg, float *speed_kmh);

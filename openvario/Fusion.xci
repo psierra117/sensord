@@ -2,17 +2,21 @@
 # Copyright (C) 2026 The openvario project
 # -------------
 # OpenVario XCI overlay for sensord fusion
-# = openvario.xci + two entries at the end of the quick menu (key F1, also
-#   on the remote stick; operated with the cursor keys and Enter):
+# = openvario.xci + three entries at the end of the quick menu (key F1,
+#   also on the remote stick; operated with the cursor keys and Enter;
+#   locations 47-49, free in XCSoar 7.46 and OpenSoar 7.44):
 #   Vario source       selects the next vario of sensord_fusion: Classic
 #                      (pressures only, as the classic sensord), Fusion
 #                      (IMU and pressures), Larus (GNSS/INS, own receiver);
 #                      instant, also in flight. A message shows the
 #                      selected vario and the status. No function while the
 #                      classic sensord runs.
+#   Nav source         attitude, heading and wind from our filters (Fusion)
+#                      or, for comparison, from the Larus navigator (own
+#                      receiver; Fusion until Larus is ready).
 #   Fusion Status      shows what sensord fusion uses and sends: vario,
 #                      IMU, calibration, attitude, heading, wind, GPS.
-# Both run a Lua script from /usr/share/sensord-fusion.
+# Each runs a Lua script from /usr/share/sensord-fusion.
 # Choosing the sensor daemon and the IMU calibration are only in
 # Config > Setup > System Tools, which XCSoar blocks in flight.
 # Select in XCSoar: Config > System > Language, Input > Events = Fusion.xci
@@ -152,7 +156,15 @@ data=0
 event=Mode default
 event=RunLuaFile /usr/share/sensord-fusion/fusion-toggle.lua
 label=Vario\nsource
-location=31
+location=47
+
+mode=RemoteStick
+type=key
+data=0
+event=Mode default
+event=RunLuaFile /usr/share/sensord-fusion/fusion-nav.lua
+label=Nav\nsource
+location=48
 
 mode=RemoteStick
 type=key
@@ -160,4 +172,4 @@ data=0
 event=Mode default
 event=RunLuaFile /usr/share/sensord-fusion/fusion-status.lua
 label=Fusion\nStatus
-location=32
+location=49

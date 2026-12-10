@@ -113,11 +113,14 @@ static float imu_f_last[3];               // last specific force, body frame
 static float mag_body[3];                 // last magnetometer sample, body frame (uT)
 static bool imu_f_have;
 static bool larus_in_use(void);
+static bool larus_nav_ready(void);
+static bool nav_larus_used(void);
 static void larus_supervise(float te_classic, float dt);
 
 // settings from XCSoar ($PLARS,H on device A, Larus driver), < 0: not received
 static float xcs_mc = -1.0f, xcs_ballast = -1.0f, xcs_bugs = -1.0f, xcs_qnh = -1.0f;
 static float xcs_overload = 1.0f;   // mass with water / mass without
+static bool xcs_overload_sent;      // OpenSoar: the host sends the overload
 static float aoa_coeff_config;
 static void xcsoar_setting(const char *line, void *ctx);
 
@@ -303,15 +306,17 @@ static void sigusrHandler(int sig_num)
 }
 
 /*
- * Switch the vario sent to XCSoar without a restart (no new calibration,
- * no gap in flight): only "vario_fusion classic|fusion|larus" is taken from the file.
- * Called from the measurement loop, not from the signal handler.
+ * Switch the vario and the source of attitude, heading and wind sent to
+ * XCSoar without a restart (no new calibration, no gap in flight): only
+ * "vario_fusion classic|fusion|larus" and "nav_source fusion|larus" are
+ * taken from the file. Called from the measurement loop, not from the
+ * signal handler.
  */
 static void reload_vario_source(void)
 {
 	FILE *fp;
 	char line[70], key[20], mode[8];
-	int source = VARIO_CLASSIC;
+	int source = VARIO_CLASSIC, nav = NAV_FUSION;
 
 	reload_requested = 0;
 	// write the status in the next loop (vario switched from XCSoar)
@@ -322,8 +327,12 @@ static void reload_vario_source(void)
 		return;
 	}
 	while (fgets(line, sizeof(line), fp) != NULL) {
-		if (sscanf(line, "%19s %7s", key, mode) == 2 && strcmp(key, "vario_fusion") == 0)
+		if (sscanf(line, "%19s %7s", key, mode) != 2)
+			continue;
+		if (strcmp(key, "vario_fusion") == 0)
 			source = vario_source_parse(mode);
+		else if (strcmp(key, "nav_source") == 0)
+			nav = strcmp(mode, "larus") == 0 ? NAV_LARUS : NAV_FUSION;
 	}
 	fclose(fp);
 
@@ -334,6 +343,10 @@ static void reload_vario_source(void)
 	if (source != config.vario_source)
 		fprintf(stderr, "Reload: vario selected: %s\n", vario_source_name(source));
 	config.vario_source = source;
+	if (nav != config.nav_source)
+		fprintf(stderr, "Reload: attitude, heading and wind selected: %s\n",
+			nav == NAV_LARUS ? "Larus" : "Fusion");
+	config.nav_source = nav;
 }
 
 static void sigintHandler(int sig_num)
@@ -453,44 +466,45 @@ static void larus_output(void)
 			"(lay the device on each of its six sides, or imu_require_cal off)\n");
 	}
 
-	// attitude and wind also wait for the release: after an alignment in
-	// flight the attitude may be off by several degrees at first
-	/* attitude, heading and wind: our filters, with the own receiver aided
+	// the Larus heading is checked against the GNSS vectors like ours
+	hw_set_ext_heading(&heading_wind, larus_nav_ready() ? larus_out.heading : NAN);
+
+	/*
+	 * Attitude, heading and wind: our filters, with the own receiver aided
 	 * by it (usb_gnss_step); in the simulator they were better than the
 	 * Larus navigator with one and with two antennas (tools/sim/README.md,
-	 * "Best algorithm per quantity"). Larus only while ours is not ready. */
-	if (larus_link.connected && ours_attitude_ready()) {
-		/* heading and wind only while the heading agrees with the GNSS
-		 * vectors (heading_check.h); before our heading is valid the
-		 * checked Larus heading */
-		bool hbad = hw_heading_bad(&heading_wind);
+	 * "Best algorithm per quantity"). For comparison in flight the pilot
+	 * may select the Larus navigator (nav_source larus); while it is not
+	 * ready ours go out. Nothing switches without the pilot: with ours
+	 * selected and not ready, nothing goes out. Both wait for a release:
+	 * after an alignment in flight the attitude may be off by several
+	 * degrees at first. Heading and wind only while that heading agrees
+	 * with the GNSS vectors (heading_check.h).
+	 */
+	if (larus_link.connected && nav_larus_used()) {
+		bool hbad = hw_ext_heading_bad(&heading_wind);
 
 		if (nmea_counter % 8 == 0) {
-			bool hv = !hbad && (heading_wind.heading_valid || larus_in_use());
-			float hdg = heading_wind.heading_valid ? heading_wind.heading : larus_out.heading;
-			Compose_PLARA(s, fusion.roll * 57.29578f, fusion.pitch * 57.29578f,
-				      hv, hdg * 57.29578f);
-			link_send(&larus_link, s);
-		}
-		if (hbad) {
-			// nothing
-		} else if (nmea_counter % 80 == 0 && heading_wind.wind_valid) {
-			float dir, speed;
-			hw_wind_from(&heading_wind, &dir, &speed);
-			Compose_PLARW(s, dir, speed);
-			link_send(&larus_link, s);
-		} else if (nmea_counter % 80 == 0 && larus_in_use() && larus_out.airborne) {
-			larus_wind_sentence(s, larus_out.wind_avg_n, larus_out.wind_avg_e);
-			link_send(&larus_link, s);
-		}
-	} else if (larus_link.connected && larus_in_use()) {
-		if (nmea_counter % 8 == 0) {
-			Compose_PLARA(s, larus_out.roll * 57.29578f, larus_out.pitch * 57.29578f, 1,
+			Compose_PLARA(s, larus_out.roll * 57.29578f, larus_out.pitch * 57.29578f, !hbad,
 				      larus_out.heading * 57.29578f);
 			link_send(&larus_link, s);
 		}
-		if (nmea_counter % 80 == 0 && larus_out.airborne) {
+		if (!hbad && nmea_counter % 80 == 0 && larus_out.airborne) {
 			larus_wind_sentence(s, larus_out.wind_avg_n, larus_out.wind_avg_e);
+			link_send(&larus_link, s);
+		}
+	} else if (larus_link.connected && ours_attitude_ready()) {
+		bool hbad = hw_heading_bad(&heading_wind);
+
+		if (nmea_counter % 8 == 0) {
+			Compose_PLARA(s, fusion.roll * 57.29578f, fusion.pitch * 57.29578f,
+				      !hbad && heading_wind.heading_valid, heading_wind.heading * 57.29578f);
+			link_send(&larus_link, s);
+		}
+		if (!hbad && nmea_counter % 80 == 0 && heading_wind.wind_valid) {
+			float dir, speed;
+			hw_wind_from(&heading_wind, &dir, &speed);
+			Compose_PLARW(s, dir, speed);
 			link_send(&larus_link, s);
 		}
 	}
@@ -704,9 +718,10 @@ static void xcsoar_setting(const char *line, void *ctx)
 {
 	char key[8];
 	float value;
+	int decimals;
 
 	(void)ctx;
-	if (!Parse_PLARS(line, key, sizeof(key), &value))
+	if (!Parse_PLARS(line, key, sizeof(key), &value, &decimals))
 		return;
 	if (strcmp(key, "MC") == 0)
 		xcs_mc = value;
@@ -714,15 +729,35 @@ static void xcsoar_setting(const char *line, void *ctx)
 		xcs_bugs = value;
 	else if (strcmp(key, "QNH") == 0)
 		xcs_qnh = value;
-	else if (strcmp(key, "BAL") == 0 && value >= 0.0f && value <= 1.0f) {
+	else if (strcmp(key, "BAL") == 0) {
+		/*
+		 * XCSoar: water ballast as fraction 0..1 ("%0.3f"), converted
+		 * with fusion_mass and fusion_ballast_max. OpenSoar: the overload
+		 * itself, 1.00..1.60 ("%0.2f"); 1.00 is told apart from a full
+		 * tank in XCSoar by the number of decimals.
+		 */
+		bool overload_sent = value > 1.0005f || (value >= 1.0f && decimals == 2);
 		float overload = 1.0f;
 
-		if (config.glider_mass > 0.0f)
-			overload = 1.0f + value * config.ballast_max / config.glider_mass;
-		if (fabsf(value - xcs_ballast) > 0.001f)
-			fprintf(stderr, "XCSoar: water ballast %.0f %%, overload %.3f%s\n", value * 100.0f,
-				overload, config.glider_mass > 0.0f ? "" : " (fusion_mass not set)");
+		if (overload_sent) {
+			if (value > 2.0f)
+				return;
+			overload = value;
+		} else if (value >= 0.0f && value <= 1.0f) {
+			if (config.glider_mass > 0.0f)
+				overload = 1.0f + value * config.ballast_max / config.glider_mass;
+		} else {
+			return;
+		}
+		if (fabsf(value - xcs_ballast) > 0.001f || overload_sent != xcs_overload_sent) {
+			if (overload_sent)
+				fprintf(stderr, "Host: overload %.2f\n", overload);
+			else
+				fprintf(stderr, "Host: water ballast %.0f %%, overload %.3f%s\n", value * 100.0f,
+					overload, config.glider_mass > 0.0f ? "" : " (fusion_mass not set)");
+		}
 		xcs_ballast = value;
+		xcs_overload_sent = overload_sent;
 		xcs_overload = overload;
 		fusion.aoa_coeff = aoa_coeff_config * xcs_overload;
 	}
@@ -825,10 +860,25 @@ static void larus_supervise(float te_classic, float dt)
 			larus_guard.why);
 }
 
-// Larus results go to XCSoar (attitude, heading, wind; vario if selected)
+// the Larus vario may go to XCSoar (if selected): released and, with one
+// antenna, its heading agrees with ours
 static bool larus_in_use(void)
 {
 	return lg_in_use(&larus_guard) && imu_trusted();
+}
+
+// Larus attitude, heading and wind may go to XCSoar if selected
+// (nav_source larus): released (vario and attitude agree); its heading is
+// checked against the GNSS vectors like ours, not against ours, so that
+// both can be compared in flight
+static bool larus_nav_ready(void)
+{
+	return config.larus_nav && larus_guard.running && larus_guard.released && imu_trusted();
+}
+
+static bool nav_larus_used(void)
+{
+	return config.nav_source == NAV_LARUS && larus_nav_ready();
 }
 
 // every IMU read: the samples at 100 Hz, every 10th sample the 10 Hz step
@@ -1045,7 +1095,7 @@ static void imu_watchdog(void)
 static void fusion_status_step(void)
 {
 	FILE *f;
-	bool vario_sent, attitude_sent;
+	bool vario_sent, attitude_sent, nav_larus;
 	const char *why = NULL;
 
 	if (gnss_loops < ~0UL)
@@ -1055,11 +1105,15 @@ static void fusion_status_step(void)
 	fusion_status_timer = 0;
 
 	vario_sent = vario_used() != VARIO_CLASSIC;
-	attitude_sent = larus_link.connected && (ours_attitude_ready() || larus_in_use());
+	nav_larus = nav_larus_used();
+	attitude_sent = larus_link.connected && (nav_larus || ours_attitude_ready());
 
 	f = fopen(FUSION_STATUS ".tmp", "w");
 	if (f == NULL)
 		return;
+	// on the ground (airspeed): the quick menu takes calibrations and the
+	// choice of the sensor daemon only then (sensord-fusion-xcsoar)
+	fprintf(f, "Flight: %s\n", dynamic_sensor.p * 100.0f < IMU_CAL_GROUND_PA ? "on ground" : "flying");
 	// device A and the GNSS source
 	fprintf(f, "XCSoar device A (Larus, port %d): %s\n", config.larus_port,
 		larus_link.connected ? "connected" : "not connected");
@@ -1102,14 +1156,24 @@ static void fusion_status_step(void)
 	fprintf(f, "Mounting: %s\n", !imu_cal.mount_valid ? "not measured (panel taken as level)" :
 		"ground measurement");
 	// settings from XCSoar ($PLARS)
-	if (xcs_ballast >= 0.0f || xcs_mc >= 0.0f)
+	if (xcs_overload_sent)
+		fprintf(f, "XCSoar: MC %.1f, overload %.2f, bugs %.0f %%, QNH %.1f\n", xcs_mc,
+			xcs_overload, xcs_bugs, xcs_qnh);
+	else if (xcs_ballast >= 0.0f || xcs_mc >= 0.0f)
 		fprintf(f, "XCSoar: MC %.1f, ballast %.0f %%, bugs %.0f %%, QNH %.1f\n", xcs_mc,
 			xcs_ballast * 100.0f, xcs_bugs, xcs_qnh);
 	if (oat_age < OAT_KEEP_LOOPS)
 		fprintf(f, "Outside air: %.1f C\n", oat_c);
-	// attitude, heading, wind (LARUS output)
+	// attitude, heading, wind (LARUS output): which source is selected
+	if (config.nav_source == NAV_LARUS)
+		fprintf(f, "Nav source: %s\n", nav_larus ? "Larus (selected)" :
+			!config.larus_nav ? "Larus selected, sending Fusion (larus_nav off)" :
+			!usb_gnss.active ? "Larus selected, sending Fusion (no own GNSS receiver in use)" :
+			"Larus selected, sending Fusion (Larus not released yet)");
+	else
+		fprintf(f, "Nav source: Fusion (selected)\n");
 	if (attitude_sent)
-		fprintf(f, "Attitude: sent%s\n", !ours_attitude_ready() ? " (Larus)" :
+		fprintf(f, "Attitude: sent%s\n", nav_larus ? " (Larus)" :
 			usb_gnss.active && fusion.gnss_e_age < 0.5f ? " (IMU, aided by the own GNSS)" : "");
 	else
 		fprintf(f, "Attitude: not sent (%s)\n",
@@ -1132,20 +1196,20 @@ static void fusion_status_step(void)
 		else if (!larus_guard.released)
 			fprintf(f, "Larus: running, checking against classic vario and our attitude%s\n",
 				larus_guard.trips ? " (restarted)" : "");
-		else if (!larus_guard.heading_ok)
-			fprintf(f, "Larus: running, not used: one antenna and its heading differs from ours\n");
 		else if (!imu_trusted())
 			fprintf(f, "Larus: running, not used (accelerometer not calibrated)\n");
 		else
-			fprintf(f, "Larus: %s, heading %s, magnetometer %s\n",
-				config.vario_source == VARIO_LARUS ? "in use (vario selected)" :
-				ours_attitude_ready() ? "ready" : "in use (attitude, heading, wind)",
+			fprintf(f, "Larus: released%s%s, heading %s, magnetometer %s\n",
+				config.vario_source != VARIO_LARUS ? "" : larus_in_use() ? ", vario in use" :
+				", vario held back: one antenna and its heading differs from ours",
+				nav_larus ? ", attitude, heading and wind in use" : "",
 				larus_out.heading_dgnss ? "two antennas (D-GNSS)" : "GNSS + magnetometer",
 				mag[larus_out.mag_source]);
 	}
-	if (!ours_attitude_ready() && larus_in_use())
-		fprintf(f, "Heading: %s\n", larus_out.heading_dgnss ? "Larus, two antennas" :
-			"Larus, GNSS + magnetometer (agrees with ours)");
+	if (nav_larus && attitude_sent)
+		fprintf(f, "Heading: %s\n", hw_ext_heading_bad(&heading_wind) ?
+			"not sent (Larus heading deviates from the GNSS vectors)" :
+			larus_out.heading_dgnss ? "Larus, two antennas" : "Larus, GNSS + magnetometer");
 	else
 		fprintf(f, "Heading: %s%s\n", !attitude_sent ? "not sent" :
 			!heading_wind.heading_valid ? "not yet (needs GPS and airspeed)" :
@@ -1178,12 +1242,14 @@ static void fusion_status_step(void)
 			!mag3d.enabled ? "off" : mag3d.have ? "in use" : "not yet (circles both ways)",
 			mag3d.msg[0] ? ": " : "", mag3d.msg);
 	}
-	if (attitude_sent && ours_attitude_ready() && hw_heading_bad(&heading_wind))
+	if (attitude_sent && nav_larus)
+		fprintf(f, "Wind: %s\n", hw_ext_heading_bad(&heading_wind) ?
+			"not sent (Larus heading deviates from the GNSS vectors)" :
+			larus_out.airborne ? "Larus (average)" : "not sent (on ground)");
+	else if (attitude_sent && hw_heading_bad(&heading_wind))
 		fprintf(f, "Wind: not sent (heading deviates from the GNSS vectors)\n");
 	else if (attitude_sent && heading_wind.wind_valid)
 		fprintf(f, "Wind: sent\n");
-	else if (attitude_sent && larus_in_use())
-		fprintf(f, "Wind: %s\n", larus_out.airborne ? "Larus (average)" : "not sent (on ground)");
 	else
 		fprintf(f, "Wind: not sent\n");
 	// GPS: own receiver while the USB GNSS is in use, else the FLARM RMC XCSoar forwards

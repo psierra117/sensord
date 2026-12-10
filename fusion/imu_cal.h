@@ -144,6 +144,7 @@ typedef struct {
 	// mounting trim
 	float mount_f_lp[3], mount_w_lp[3];
 	float mount_steady;     // s calm straight flight in a row
+	float mount_settle;     // s to wait after a new roll offset
 	double mount_sum_roll, mount_time;
 	double mount_saved_at;  // mount_time of the last result
 	// ground measurement of the mounting

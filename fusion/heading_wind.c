@@ -84,6 +84,7 @@ void hw_init(t_heading_wind *hw)
 	hw->mag_norm_lp = 1.0f;
 	hc_init(&hw->check_out);
 	hc_init(&hw->check_dual);
+	hc_init(&hw->check_ext);
 	/* a wrong antenna heading costs little to drop (the GNSS vectors and
 	 * the gyro carry the heading), a wrong filter heading means no heading
 	 * and no wind: the antennas are checked more strictly. Offsets above
@@ -95,6 +96,25 @@ void hw_init(t_heading_wind *hw)
 bool hw_heading_bad(const t_heading_wind *hw)
 {
 	return hw->check_out.state == HC_BAD;
+}
+
+void hw_set_ext_heading(t_heading_wind *hw, float heading)
+{
+	if (!isfinite(heading)) {
+		if (hw->ext_seen)
+			hc_init(&hw->check_ext);
+		hw->ext_seen = false;
+		return;
+	}
+	hw->ext_heading = heading;
+	hw->ext_t = hw->t;
+	hw->ext_psi_int = hw->psi_int;
+	hw->ext_seen = true;
+}
+
+bool hw_ext_heading_bad(const t_heading_wind *hw)
+{
+	return hw->check_ext.state == HC_BAD;
 }
 
 const char *hw_mag_state_name(int state)
@@ -429,6 +449,11 @@ int hw_update_gnss(t_heading_wind *hw, float vn, float ve)
 		if (hw->dual_seen && fabs(hw->dual_t - t_then) <= 0.5)
 			hc_add(&hw->check_dual, t_then,
 			       hw->dual_heading + (hw->hist[i].psi_int - hw->dual_psi_int),
+			       hw->hist[i].ax, hw->hist[i].ay, vn, ve);
+		// the other heading is current: carried back by the gyro
+		if (hw->ext_seen && fabs(hw->ext_t - t_then) <= 2.0)
+			hc_add(&hw->check_ext, t_then,
+			       hw->ext_heading + (hw->hist[i].psi_int - hw->ext_psi_int),
 			       hw->hist[i].ax, hw->hist[i].ay, vn, ve);
 	}
 	hw->t_gnss = hw->t;

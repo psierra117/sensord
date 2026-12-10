@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The openvario project
+# -------------
+# OpenSoar XCI overlay for sensord fusion: entries at the end of the quick
+# menu (locations 47-54, free in default.xci and defaultOV.xci of OpenSoar
+# 7.44). OpenSoar has no system tools, so the choice of the sensor daemon
+# and the IMU calibration are here too; sensord fusion takes them only on
+# the ground (airspeed).
+#   Vario source       next vario: Classic, Fusion, Larus (also in flight)
+#   Nav source         attitude, heading and wind from Fusion or Larus
+#   Fusion Status      what sensord fusion uses and sends
+#   Sensor daemon      classic sensord <-> sensord fusion
+#   IMU cal. status    state and progress of the calibration
+#   IMU cal. six sides accelerometer, device on each of its six sides
+#   IMU cal. mounting  aircraft in flight attitude, wings level, 10 s still
+#   IMU cal. magnetometer  turn the aircraft once on its main wheel
+# Each runs a Lua script from /usr/share/sensord-fusion. The start script
+# of sensord (both variants) copies this file into data/OpenSoarData.
+# Select in OpenSoar: Config > System > Language, Input > Events =
+# FusionOpenSoar.xci
+# -------------
+
+mode=RemoteStick
+type=key
+data=0
+event=Mode default
+event=RunLuaFile /usr/share/sensord-fusion/fusion-toggle.lua
+label=Vario\nsource
+location=47
+
+mode=RemoteStick
+type=key
+data=0
+event=Mode default
+event=RunLuaFile /usr/share/sensord-fusion/fusion-nav.lua
+label=Nav\nsource
+location=48
+
+mode=RemoteStick
+type=key
+data=0
+event=Mode default
+event=RunLuaFile /usr/share/sensord-fusion/fusion-status.lua
+label=Fusion\nStatus
+location=49
+
+mode=RemoteStick
+type=key
+data=0
+event=Mode default
+event=RunLuaFile /usr/share/sensord-fusion/fusion-daemon.lua
+label=Sensor\ndaemon
+location=50
+
+mode=RemoteStick
+type=key
+data=0
+event=Mode default
+event=RunLuaFile /usr/share/sensord-fusion/fusion-cal-status.lua
+label=IMU cal.\nstatus
+location=51
+
+mode=RemoteStick
+type=key
+data=0
+event=Mode default
+event=RunLuaFile /usr/share/sensord-fusion/fusion-cal-six.lua
+label=IMU cal.\nsix sides
+location=52
+
+mode=RemoteStick
+type=key
+data=0
+event=Mode default
+event=RunLuaFile /usr/share/sensord-fusion/fusion-cal-mount.lua
+label=IMU cal.\nmounting
+location=53
+
+mode=RemoteStick
+type=key
+data=0
+event=Mode default
+event=RunLuaFile /usr/share/sensord-fusion/fusion-cal-compass.lua
+label=IMU cal.\nmagnetometer
+location=54

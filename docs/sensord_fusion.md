@@ -55,8 +55,15 @@ Realität am nächsten kommt.
 | Vario | Quellen | bereit, wenn |
 |---|---|---|
 | **Classic** | Drücke, wie der klassische sensord | immer |
-| **Fusion** | IMU und Drücke; mit eigenem Empfänger Lage von diesem gestützt | Fusion ausgerichtet und freigegeben (stimmt mit dem klassischen Vario überein) |
+| **Fusion** | IMU und Drücke; mit eigenem Empfänger Lage von diesem gestützt | Fusion ausgerichtet und freigegeben |
 | **Larus** | Single- oder Dual-GNSS, IMU, Drücke (GNSS/INS-Vario der Larus-Firmware) | eigener Empfänger in Gebrauch, Larus freigegeben (4.5) |
+
+**Freigabe:** Eine genaue Übereinstimmung mit dem klassischen Vario gibt es
+nie; verglichen werden geglättete Werte. Freigegeben wird, wenn die
+Differenz zum klassischen Vario, über 3 s gemittelt, 5 s lang unter 1 m/s
+bleibt (bei Larus zusätzlich die Lage, über 3 s gemittelt, unter 5° zur
+Fusion). Weicht das Vario danach dauerhaft ab (über 30 s gemittelt mehr als
+3 m/s), startet das Verfahren neu (7).
 
 Ist das gewählte Vario nicht bereit, geht **Classic** hinaus, nie das
 jeweils andere; die Statuszeile `Vario` nennt den Grund.
@@ -64,17 +71,17 @@ jeweils andere; die Statuszeile `Vario` nennt den Grund.
 ### 1.3 Lage, Steuerkurs und Wind
 
 Lage, Steuerkurs und Wind kommen unabhängig von der Vario-Wahl aus den
-Filtern von sensord_fusion, mit eigenem Empfänger von diesem gestützt. Sie
-gehen nur mit kalibriertem Beschleunigungssensor hinaus (6.1). Alle
+Filtern von sensord_fusion, mit eigenem Empfänger von diesem gestützt. Mit
+eigenem Empfänger kann zum Vergleich im Flug der Larus-Navigator gewählt
+werden (Schnellmenü „Nav source“, 4.5). Sie gehen nur mit kalibriertem
+Beschleunigungssensor hinaus (6.1) und erst nach der Freigabe (1.2). Alle
 Richtungen sind rechtweisend.
 
 | Ausstattung | Wind im Geradeausflug |
 |---|---|
 | Dual-GNSS | ja, sofort |
-| Single- oder FLARM-GNSS mit Magnetometer | ja; mit Bodenkalibrierung (6.4) vom Start an, sonst nach dem ersten Vollkreis |
-| GNSS ohne Magnetometer | nur einige Minuten nach Kurven |
-| nur IMU, kein GNSS | nein |
-| Staurohr blockiert | kein Wind |
+| Single- oder FLARM-GNSS mit Magnetometer | ja; mit Bodenkalibrierung oder gespeichertem Modell (6.4) vom Start an, sonst nach dem ersten Vollkreis |
+| GNSS ohne Magnetometer, kein GNSS oder Staurohr blockiert | nein (ohne Magnetometer nur einige Minuten nach Kurven) |
 
 Der Wind setzt koordinierten Flug voraus: Ein Schiebewinkel verfälscht ihn
 wie ein Steuerkursfehler gleicher Größe.
@@ -95,10 +102,12 @@ Alle Daten gehen über Gerät A (Larus-Treiber, Port 8880):
 | `$PLARD` | Luftdichte (gemessen oder geschätzt) | 1 Hz | immer |
 | `$GPRMC`, `$GPGGA` | Position des eigenen Empfängers | 10 Hz | Single-/Dual-GNSS in Gebrauch |
 
-Zurück kommt `$PLARS,H,…`: MacCready, Wasserballast (Anteil 0–1), Mücken,
-QNH. sensord_fusion verwendet den **Ballast** für die
-Anstellwinkel-Schätzung (erfordert `fusion_mass` und `fusion_ballast_max`,
-Abschnitt 8) und zeigt die übrigen Werte im Status.
+Zurück kommt `$PLARS,H,…`: MacCready, Wasserballast, Mücken, QNH.
+sensord_fusion verwendet den **Ballast** für die Anstellwinkel-Schätzung und
+zeigt die übrigen Werte im Status. XCSoar sendet den Ballast als Anteil der
+Tankfüllung; dafür sind `fusion_mass` und `fusion_ballast_max` nötig
+(Abschnitt 8). OpenSoar sendet die Überladung selbst; dann ist nichts
+einzustellen.
 
 Nicht verfügbare Größen werden weggelassen. XCSoar bezieht sie dann von einem
 anderen Gerät (Position vom FLARM) oder berechnet sie selbst (Wind im
@@ -142,20 +151,24 @@ Zum Paket gehören:
   u-blox-Empfänger am USB (4).
 - die XCSoar-Menüdatei `Fusion.xci`. Das OpenVario-Menü kopiert sie beim
   nächsten Start nach `data/XCSoarData/input/`.
+- die OpenSoar-Menüdatei `FusionOpenSoar.xci`. Das Startskript kopiert sie
+  bei jedem Start nach `data/OpenSoarData/`, sobald OpenSoar einmal
+  gelaufen ist.
 
 Das XCSoar-Profil, das OpenVario-Menü, `sensord.service` und XCSoar selbst
 bleiben unverändert.
 
-**variod:** sensord_fusion arbeitet ohne variod. `sensord-variant fusion`
-schaltet variod ab (wie das OpenVario-Menü, wenn XCSoar gewählt ist).
-`sensord-variant classic` schaltet es wieder ein, wenn OpenSoar die gewählte
-Anwendung ist. sensord_fusion zusammen mit OpenSoar wird nicht unterstützt.
+**variod:** sensord_fusion arbeitet ohne variod, mit XCSoar und mit
+OpenSoar; das Audio-Vario erzeugt die Anwendung selbst. `sensord-variant
+fusion` schaltet variod ab. `sensord-variant classic` schaltet es wieder
+ein, wenn OpenSoar die gewählte Anwendung ist (klassischer sensord unter
+OpenSoar wie bisher).
 
 **Ältere Konfiguration:** Fehlen in `sensord.conf` die IMU-Zeilen, ergänzt
 `sensord-variant fusion` die Standardwerte (`imu_sensor`, `vario_fusion`,
 Ports 4353/8880/8881).
 
-## 3. Einrichtung in XCSoar
+## 3. Einrichtung in XCSoar und OpenSoar
 
 Die Schritte stehen in der README. Ergänzend:
 
@@ -189,6 +202,30 @@ variod unter OpenSoar frei.
 im Experten-Modus sichtbar). Mit `openvario.xci` gilt wieder das
 Original-Menü.
 
+### 3.4 OpenSoar
+
+OpenSoar hat denselben Larus-Treiber und dieselben Ports. Einrichtung:
+
+1. Geräte wie in 3.1 (A 8880 Larus, D 8881 NMEA output, FLARM wie
+   bisher). Für den klassischen sensord unter OpenSoar bleibt das Gerät
+   „OpenVario“ auf Port 4352 (über variod) wie bisher.
+2. Wind: „External wind“ an.
+3. Audio-Vario von OpenSoar einschalten (variod ist mit sensord_fusion aus).
+4. *Language, Input → Events*: **`FusionOpenSoar.xci`**. Die Datei liegt
+   nach dem ersten Start von OpenSoar und einem Neustart des OpenVario in
+   `data/OpenSoarData`.
+
+OpenSoar hat keine System Tools. `FusionOpenSoar.xci` legt deshalb alles ins
+Schnellmenü: Vario source, Nav source, Fusion Status, **Sensor daemon**
+(klassischer sensord ↔ sensord_fusion) und die vier Einträge **IMU cal.**
+(status, six sides, mounting, magnetometer). Dienstwahl und Kalibrierung
+nimmt sensord_fusion nur am Boden an (Fahrt unter etwa 30 km/h); die
+Kalibrierung zeigt keinen laufenden Fortschritt, dafür „IMU cal. status“
+erneut wählen.
+
+Den Ballast sendet OpenSoar als Überladung; `fusion_mass` und
+`fusion_ballast_max` sind dann nicht nötig.
+
 ## 4. Eigener GNSS-Empfänger am USB (optional)
 
 ### 4.1 Gebrauch
@@ -204,6 +241,10 @@ Bedingungen erfüllt:
 | Rate | mindestens 8 Hz |
 | Uhrzeit | UTC sicher (Schaltsekunden bekannt) |
 | Dauer | 10 s ununterbrochen erfüllt |
+
+Mit gespeicherten Startdaten (4.3) sollte das Warten auf die Schaltsekunden
+entfallen; erwartet wird bis zum Gebrauch etwa 30 s nach dem Anstecken,
+sofern die Datei nicht älter als 180 Tage ist. **Noch nicht gemessen.**
 
 - In Gebrauch sendet sensord_fusion die Position als `$GPRMC` und `$GPGGA`
   (10 Hz) über Gerät A. A steht vor dem FLARM (C), XCSoar nimmt deshalb diese
@@ -222,18 +263,24 @@ möglich sind bis zu 12,5 min). So lange zeigt der Status „waiting for UTC
 ### 4.2 Empfänger und Anschluss
 
 u-blox ab Generation 7 (NAV-PVT), z. B. VK-162 (u-blox 7), M10, ZED-F9P.
-sensord_fusion richtet den Empfänger bei jedem Anstecken ein, nur im RAM,
-nie in seinem Flash: 10 Hz, NAV-PVT, Dynamikmodell „Airborne < 4 g“, NMEA
-aus.
+sensord_fusion richtet den Empfänger bei jedem Anstecken ein: 10 Hz,
+NAV-PVT, Dynamikmodell „Airborne < 4 g“, NMEA aus. Die Einstellungen
+stehen nur im Arbeitsspeicher des Empfängers und sind nach dem Abstecken
+wieder weg. Ein VK-162 (u-blox 7) hat ohnehin keinen Flash, in dem sie
+bleiben könnten. Empfänger mit Flash werden bewusst nicht verändert: Sie
+arbeiten an anderen Geräten weiter wie gewohnt, und da das Einrichten beim
+Anstecken automatisch geschieht, bringt dauerhaftes Speichern nichts.
 
 - Ein Empfänger mit eigenem USB (Hersteller-ID 1546) erscheint als
   `/dev/gnss-ublox` und wird ohne Einstellung gefunden (`gnss_usb auto`).
+  Die udev-Regel dafür gehört zum Paket; in jedem Image mit sensord_fusion
+  ist nichts einzurichten.
 - Hinter einem USB-UART-Adapter (CH340, CP2102) ist das Gerät anzugeben,
   z. B. `gnss_usb /dev/ttyUSB0`; die Baudrate wird gesucht. Nicht das Gerät
   des FLARM-Kabels eintragen.
 
 Ein VK-162 lief am PC mit dem Code von sensord_fusion (10,0 Hz, keine
-fehlerhaften Rahmen). Am OpenVario steht der Test aus.
+fehlerhaften Rahmen). **Am OpenVario steht der Test aus.**
 
 ### 4.3 Startdaten
 
@@ -242,9 +289,8 @@ starten nach jedem Anstecken kalt. sensord_fusion speichert deshalb
 Almanach, UTC-Parameter (Schaltsekunden) und letzte Position in
 `sensord.gnss` neben `sensord.conf` und gibt sie dem Empfänger beim
 Anstecken zurück, zusammen mit Uhrzeit und Position des FLARM. Erwartet
-wird vor allem, dass das Warten auf die Schaltsekunden entfällt.
-Ephemeriden werden nicht gespeichert; die empfängt der Empfänger weiterhin
-selbst (etwa 30 s).
+wird, dass der Empfänger dann nach etwa 30 s in Gebrauch ist statt nach
+mehreren Minuten (4.1).
 
 - Die Daten werden vom Empfänger gelesen, solange sein Fix gut ist; die
   Datei wird nur bei Änderung geschrieben.
@@ -264,25 +310,32 @@ selbst (etwa 30 s).
 ### 4.4 Dual-GNSS
 
 Sendet der Empfänger NAV-RELPOSNED (2× ZED-F9P, Moving Base), wird der
-Steuerkurs aus beiden Antennen verwendet. Die Empfänger müssen vorher
-eingerichtet sein (wie bei Larus). Die zweite Antenne muss auf der
+Steuerkurs aus beiden Antennen verwendet. Die zweite Antenne muss auf der
 Längsachse sitzen, vor oder hinter der ersten, mindestens 1 m entfernt.
+
+**Noch offen:** Die Einrichtung der beiden Empfänger (Basis sendet
+Korrekturdaten, Rover rechnet die Richtung) übernimmt sensord_fusion noch
+nicht.
 
 ### 4.5 Larus-Navigator
 
 Mit eigenem Empfänger rechnet neben den Filtern von sensord_fusion der
-Navigator der Larus-Firmware (Quellen unverändert in `larus/`). Er liefert:
+Navigator der Larus-Firmware (Quellen unverändert in `larus/`). Zum
+Vergleich im Flug ist er wählbar:
 
-- das **Vario Larus**, wenn es gewählt ist;
-- Lage, Steuerkurs und Wind nur als **Rückfall**, solange die Filter von
-  sensord_fusion noch nicht freigegeben sind.
+- **Vario source → Larus:** sein GNSS/INS-Vario;
+- **Nav source → Larus:** seine Lage, sein Steuerkurs und sein Wind.
 
-Larus wird erst verwendet, wenn sein Vario mit dem klassischen und seine
-Lage mit der Fusion übereinstimmen; mit einer Antenne zusätzlich nur,
-solange sein Steuerkurs mit dem von sensord_fusion übereinstimmt und das
-Magnetometer kalibriert ist. Weicht er ab, sendet Vario Larus das
-klassische Vario; nach drei Neustarts bleibt Larus aus, bis der Empfänger
-das nächste Mal in Gebrauch kommt. Grenzwerte: Technik-Dokument 11.3.
+Larus wird erst verwendet, wenn er freigegeben ist: Sein Vario stimmt mit
+dem klassischen und seine Lage mit der Fusion überein (1.2); mit einer
+Antenne muss zusätzlich das Magnetometer kalibriert sein. Das Vario Larus
+wird mit einer Antenne außerdem nur verwendet, solange sein Steuerkurs mit
+dem von sensord_fusion übereinstimmt. Seinen Steuerkurs prüft
+sensord_fusion wie den eigenen gegen die GNSS-Vektoren (4.6); weicht er ab,
+gehen Steuerkurs und Wind nicht hinaus. Ist Larus nicht freigegeben, gehen
+Classic bzw. die Werte von sensord_fusion hinaus; der Status nennt den
+Grund. Nach drei Neustarts bleibt Larus aus, bis der Empfänger das nächste
+Mal in Gebrauch kommt. Grenzwerte: Technik-Dokument 11.3.
 
 Larus lernt seine eigene Magnetometer-Kalibrierung im Kreisflug und
 speichert sie in `sensord.larus`. Ohne sie startet er mit der Kalibrierung
@@ -299,7 +352,7 @@ gegen die GNSS-Geschwindigkeit (Winddreieck über die letzten etwa 30 s):
 | Steuerkurs | Grenze | Folge |
 |---|---|---|
 | zwei Antennen (Dual-GNSS) | über 5° für 10 s | nicht mehr verwendet (auch nicht von Larus), bis er 10 s unter 3° liegt |
-| gesendeter Steuerkurs | über 8° für 10 s | Steuerkurs und Wind nicht gesendet, bis er 10 s unter 4° liegt |
+| Steuerkurs von sensord_fusion oder, bei Nav source Larus, von Larus | über 8° für 10 s | Steuerkurs und Wind nicht gesendet, bis er 10 s unter 4° liegt |
 
 Im Geradeausflug gilt das Ergebnis der letzten Kreise. Die Statuszeilen
 `Heading check` und `Two antennas` zeigen Ergebnis und Alter.
@@ -320,19 +373,21 @@ Im Geradeausflug gilt das Ergebnis der letzten Kreise. Die Statuszeilen
 - Beim Umschalten fehlt das Vario 1–2 s.
 - Der klassische sensord benötigt Gerät B (3.1).
 
-### 5.2 Schnellmenü: Vario source und Fusion Status (auch im Flug)
+### 5.2 Schnellmenü (auch im Flug)
 
 Mit `Fusion.xci` enthält das Schnellmenü (**F1**, auch am Knüppel) am Ende
-zwei Einträge, Auswahl mit Cursortasten und Enter:
+drei Einträge, Auswahl mit Cursortasten und Enter (OpenSoar: 3.4):
 
 | Eintrag | Wirkung |
 |---|---|
 | **Vario source** | wählt das nächste Vario (Classic → Fusion → Larus → Classic) und zeigt das gewählte Vario und den Status |
+| **Nav source** | Lage, Steuerkurs und Wind von Fusion oder Larus (4.5) |
 | **Fusion Status** | zeigt, was sensord_fusion gerade verwendet und sendet |
 
 Das Fenster schließt Enter (OK).
 
-- Die Wahl wirkt sofort, ohne Neustart. Ab Werk ist **Classic** eingestellt.
+- Die Wahl wirkt sofort, ohne Neustart. Ab Werk: Vario **Classic**, Nav
+  **Fusion**.
 - Für den Vergleich im Flug: in ruhiger Luft, im Bart und in Turbulenz
   nacheinander alle drei wählen. `raw_log` zeichnet alle drei auf.
 - Läuft der klassische sensord, hat der Eintrag keine Funktion; das Fenster
@@ -342,6 +397,7 @@ Das Fenster schließt Enter (OK).
 
 | Zeile | Mögliche Werte |
 |---|---|
+| `Flight` | on ground · flying (nach Staudruck) |
 | `XCSoar device A` | Port 8880 verbunden · nicht verbunden |
 | `GNSS source` | Dual-GNSS (USB) · Single-GNSS (USB) · FLARM-GNSS · none |
 | `Vario` | Classic / Fusion / Larus (selected) · „Fusion/Larus selected, sending Classic“ mit Grund (IMU ohne Daten, wartet auf ruhigen Flug, Vergleich mit dem klassischen Vario läuft, wich ab; kein eigener Empfänger, Larus noch nicht freigegeben, `larus_nav off`) |
@@ -350,9 +406,10 @@ Das Fenster schließt Enter (OK).
 | `Mounting` | Bodenmessung · nicht gemessen (Brett als waagerecht angenommen) |
 | `XCSoar` | MC, Ballast, Mücken, QNH, wie von XCSoar gesendet |
 | `Outside air` | Außentemperatur (nur mit Sensor) |
+| `Nav source` | Fusion (selected) · Larus (selected) · „Larus selected, sending Fusion“ mit Grund |
 | `Attitude` | gesendet (vom eigenen GNSS gestützt) · gesendet · gesendet (Larus) · nicht gesendet, mit Grund |
-| `Larus` | nur mit USB-Empfänger: in Gebrauch · bereit · Rückfall für Lage, Steuerkurs und Wind · Vergleich läuft · nicht verwendet (Steuerkurs weicht ab) · wartet · aus; mit Zustand seines Magnetometers |
-| `Heading` | GPS + IMU (+ Magnetometer) (+ zwei Antennen) · Larus · nicht gesendet (weicht von den GNSS-Vektoren ab) · noch nicht (benötigt GPS und Fahrt) |
+| `Larus` | nur mit USB-Empfänger: freigegeben, was davon verwendet wird (Vario; Lage, Steuerkurs und Wind) · Vario zurückgehalten (Steuerkurs weicht von unserem ab) · Vergleich läuft · wartet · aus; mit Zustand seines Magnetometers |
+| `Heading` | GPS + IMU (+ Magnetometer) (+ zwei Antennen) · Larus · nicht gesendet (weicht von den GNSS-Vektoren ab, auch der von Larus) · noch nicht (benötigt GPS und Fahrt) |
 | `Magnetometer` | learning · in use · off, 3D-Kalibrierung in use · not yet (circles both ways) · off, mit letzter Meldung |
 | `Heading check` | stimmt überein / weicht ab, mit Abweichung und Alter · noch nicht (benötigt einen Kreis) |
 | `Two antennas` | nur Dual-GNSS: stimmen überein · weichen ab, nicht verwendet · noch nicht geprüft |
@@ -365,7 +422,8 @@ Auf der Shell zeigt `sensord-fusion-xcsoar status` dieselbe Zusammenfassung.
 ### 5.3 Notfall
 
 Verhält sich das Vario im Flug nicht wie erwartet: im Schnellmenü **Vario
-source** wählen, bis das Fenster CLASSIC meldet. Am Boden schaltet *System
+source** wählen, bis das Fenster CLASSIC meldet. Lage, Steuerkurs oder Wind
+von Larus unplausibel: **Nav source** zurück auf FUSION. Am Boden schaltet *System
 Tools* > „Sensor daemon: classic sensord“ zurück auf den unveränderten
 klassischen sensord (Gerät B erforderlich).
 
@@ -462,9 +520,11 @@ Voraussetzung ist 6.1.
    Werte über 30° werden abgelehnt.
 
 Im Flug lernt sensord_fusion nur einen **Roll-Versatz von höchstens ±2°**
-im ruhigen Geradeausflug (nach insgesamt 120 s, wirksam ab dem nächsten
-Start). Erreicht er 2°, meldet der Status „repeat the ground measurement“.
-Eine neue Bodenmessung verwirft ihn.
+im ruhigen Geradeausflug (erstes Ergebnis nach insgesamt 120 s, danach alle
+300 s). Er gilt sofort, ohne Neustart; die Lage folgt innerhalb weniger
+Sekunden. Gespeichert wird er für die nächsten Flüge. Erreicht er 2°,
+meldet der Status „repeat the ground measurement“. Eine neue Bodenmessung
+verwirft ihn.
 
 ### 6.3 Speicherort
 
@@ -500,7 +560,11 @@ einen Vollkreis; bis dahin ist der Steuerkurs im Geradeausflug ungenau.
 2. Flugzeug **abseits von Hallen, Fahrzeugen und Stahl** aufstellen, alle
    Geräte wie im Flug einschalten, auch das Funkgerät (nicht senden).
 3. Auf eine **GPS-Position** warten (FLARM über Gerät D oder
-   USB-Empfänger). Ohne Position wird nur der waagerechte Anteil gemessen.
+   USB-Empfänger). Aus der Position folgt, wie steil das Erdfeld dort
+   einfällt (in Mitteleuropa etwa 65°). Erst damit lässt sich beim Drehen
+   der senkrechte Anteil des Cockpitfelds vom Erdfeld trennen. Ohne
+   Position wird nur der waagerechte Anteil gemessen; der senkrechte wird
+   im Flug gelernt, bis dahin ist der Steuerkurs in Schräglage ungenauer.
 4. **IMU calibration: magnetometer** wählen.
 5. Flugzeug **langsam auf dem Hauptrad drehen** (Sporn am Boden, eine Fläche
    führen), etwas mehr als eine volle Drehung in etwa einer Minute,
@@ -513,12 +577,19 @@ einen Vollkreis; bis dahin ist der Steuerkurs im Geradeausflug ungenau.
 Neu messen nach Änderungen im Cockpit (neues Gerät, andere Kabel), nach
 einem Tausch des Sensorboards oder einem Umbau in ein anderes Flugzeug.
 
-**Im Flug** lernt sensord_fusion weiter: Cockpitfeld und Erdfeldstärke
-laufend, nach Kreisen in beide Richtungen auch die Verzerrung durch Eisen
-nahe am Board (3D-Kalibrierung, `mag_3d`). Das Gelernte wird alle 5 min
-gespeichert und gilt beim nächsten Start; eine neue Bodenkalibrierung
-ersetzt es. Die Richtung des Erdfelds kommt aus dem Erdfeldmodell an der
-GNSS-Position.
+**Im Flug** lernt sensord_fusion weiter, und alles gilt sofort:
+
+- Cockpitfeld und Erdfeldstärke laufend. Ohne Bodenkalibrierung und ohne
+  gespeichertes Modell ist das Magnetometer nach dem ersten Vollkreis in
+  Gebrauch.
+- Nach Kreisen in beide Richtungen die Verzerrung durch Eisen nahe am Board
+  (3D-Kalibrierung, `mag_3d`). Ein plausibles Ergebnis wird sofort
+  verwendet; unplausible werden verworfen.
+
+Das Gelernte wird alle 5 min und nach jeder neuen 3D-Kalibrierung
+gespeichert und gilt beim nächsten Start von Beginn an; eine neue
+Bodenkalibrierung ersetzt es. Die Richtung des Erdfelds kommt aus dem
+Erdfeldmodell an der GNSS-Position.
 
 ### 6.5 Außentemperatur (optional)
 
@@ -533,7 +604,7 @@ Feuchte gehen mit `$PLARB` an XCSoar. Der Sensor muss die Außenluft messen
 
 | Situation | Verhalten |
 |---|---|
-| **Start im Flug** (Dienstwechsel, Neustart) | Ist die Drehrate nicht ruhig, gilt der zuletzt gespeicherte Gyro-Nullpunkt. Die Lage richtet sich bei 3 s ruhigem Geradeausflug aus; bis dahin sendet Vario Fusion das klassische Vario. Ohne Bodenkalibrierung braucht das Magnetometer wieder einen Vollkreis. |
+| **Start im Flug** (Dienstwechsel, Neustart) | Ist die Drehrate nicht ruhig, gilt der zuletzt gespeicherte Gyro-Nullpunkt. Die Lage richtet sich bei 3 s ruhigem Geradeausflug aus; bis dahin sendet Vario Fusion das klassische Vario. Das Magnetometer startet mit Bodenkalibrierung oder gespeichertem Modell; ohne beides nach dem ersten Vollkreis, die 3D-Kalibrierung nach Kreisen in beide Richtungen. |
 | **Freigabe** | Vario Fusion, Lage und Wind werden erst gesendet, wenn das neue Vario 5 s lang mit dem klassischen übereinstimmt (am Boden etwa 5 s, nach einem Start im Flug 10–30 s). |
 | **Dauerhafte Abweichung** vom klassischen Vario | Die Fusion startet neu; nach dem dritten Mal sendet Vario Fusion bis zum nächsten Programmstart das klassische Vario. |
 | **IMU liefert nichts oder hängt** | Vario Fusion sendet nach höchstens 0,5 s das klassische Vario; sensord_fusion versucht, den Chip neu einzurichten. |
@@ -560,12 +631,13 @@ keine Änderung nötig.
 | `gnss_input [port]` | 8881 | FLARM-GNSS von XCSoar (Gerät D) |
 | `gnss_usb auto\|off\|<gerät>` | `auto` | eigener u-blox-Empfänger (4) |
 | `larus_nav on\|off` | `on` | Larus-Navigator mit Single-/Dual-GNSS (4.5) |
+| `nav_source fusion\|larus` | `fusion` | Lage, Steuerkurs und Wind; das Schnellmenü setzt diesen Wert (4.5) |
 | `imu_mag on\|off` | on | Magnetometer verwenden |
 | `mag_3d on\|off` | on | 3D-Kalibrierung des Magnetometers im Kreisflug (6.4) |
 | `imu_autocal on\|off` | on | Selbstkalibrierung ohne Befehl (sechs Seiten, Roll-Versatz) |
 | `imu_require_cal on\|off` | on | Lage und Wind erst nach der Kalibrierung des Beschleunigungssensors |
 | `fusion_aoa_coeff` | 6.0 | Flugzeugmasse / (Flügelfläche · 5,5) in kg/m², ohne Wasser; ±25 % sind tolerierbar |
-| `fusion_mass`, `fusion_ballast_max` | aus | Masse ohne Wasser und Wasser bei 100 % in kg; damit wird der Ballast aus XCSoar verwendet |
+| `fusion_mass`, `fusion_ballast_max` | aus | Masse ohne Wasser und Wasser bei 100 % in kg; damit wird der Ballast aus XCSoar verwendet (OpenSoar sendet die Überladung, dort nicht nötig) |
 | `fusion_tek 1.0\|off` | 1.0 | TEK-Kompensationsfaktor, `off` = ohne TEK-Druck |
 | `fusion_output_tau` | 0.5 | Glättung des Varios in s |
 | `gnss_latency` | 0.3 | Startwert der GPS-Verzögerung in s (wird gelernt) |
@@ -575,8 +647,9 @@ keine Änderung nötig.
 
 `xcsoar_port` (4353) gilt nur für den klassischen sensord.
 
-Nach Änderungen: `systemctl restart sensord`. `vario_fusion` wird auch ohne
-Neustart übernommen (`systemctl kill -s HUP sensord`).
+Nach Änderungen: `systemctl restart sensord`. `vario_fusion` und
+`nav_source` werden auch ohne Neustart übernommen (`systemctl kill -s HUP
+sensord`).
 
 ## 9. Grenzen
 
@@ -591,8 +664,11 @@ Neustart übernommen (`systemctl kill -s HUP sensord`).
   und die 10-Hz-Stützung gibt es nur mit eigenem Empfänger.
 - **Erdfeldmodell:** deckt acht Gebiete ab; außerhalb misst die
   Magnetometer-Bodenkalibrierung nur den waagerechten Anteil.
-- **XCSoar-Treiber Larus (7.46):** nimmt nur den Mittelwind; Ballast kommt
-  als Anteil, daher `fusion_mass` und `fusion_ballast_max`.
+- **Larus-Treiber:** XCSoar 7.46 nimmt nur den Mittelwind; sensord_fusion
+  sendet nur diesen. XCSoar sendet den Ballast als Anteil, daher
+  `fusion_mass` und `fusion_ballast_max`.
+- **OpenSoar:** Bedienung über das Schnellmenü ist am Gerät noch nicht
+  erprobt.
 - **Bekannte Schwächen:** Nickfehler beim Anrollen (verschwindet im
   Steigflug); ein blockiertes Staurohr macht Vario Fusion unkompensiert; ein
   Sprung im Gyro-Nullpunkt wird erst nach etwa 95 s erkannt.

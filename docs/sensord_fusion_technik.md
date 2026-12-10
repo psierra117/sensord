@@ -591,7 +591,7 @@ den Wind im Geradeausflug.
 ### 8.8 Prüfung gegen die GNSS-Vektoren
 
 `fusion/heading_check.c`, unabhängig vom EKF. Geprüft wird ein Steuerkurs ψ_t
-(Steuerkurs der zwei Antennen oder der Steuerkurs des EKF vor der jeweiligen
+(Steuerkurs der zwei Antennen, Steuerkurs des Larus-Navigators oder der Steuerkurs des EKF vor der jeweiligen
 GNSS-Messung). Ist er um e versetzt und die Fahrt um einen Faktor k, gilt
 mit p = R(ψ_t) · a (Luftgeschwindigkeit a im Steuerkurssystem, wie in 8.3, mit
 ψ_t gedreht) das Winddreieck
@@ -605,13 +605,15 @@ Das ist linear in (c, s, w_N, w_E). Je GNSS-Geschwindigkeit (1 Hz) werden
 die Normalgleichungen mit Vergessensfaktor exp(−Δt/τ), τ = 30 s,
 fortgeschrieben und gelöst; e = atan2(s, c), k = √(c² + s²). Der Steuerkurs der
 zwei Antennen wird dazu mit dem Kreisel auf den Zeitpunkt der
-GNSS-Geschwindigkeit fortgeschrieben (höchstens 0,5 s).
+GNSS-Geschwindigkeit fortgeschrieben (höchstens 0,5 s), der aktuelle
+Larus-Steuerkurs ebenso zurück (höchstens 2 s).
 
 | Größe | Wert |
 |---|---|
 | beobachtbar | mindestens 15 (gewichtete) Messungen und Länge des mittleren Steuerkurs-Einheitsvektors unter 0,5 (Kreisflug) |
 | Unsicherheit σ_e | aus der Restvarianz und (AᵀA)⁻¹, Varianz ×5 wegen der zeitlich korrelierten Reste |
 | zwei Antennen | schlecht bei \|e\| > 5° und > 3 σ_e für 10 s, gut bei \|e\| < 3° für 10 s; schlecht: `hw_update_heading` verwirft den Steuerkurs, Larus erhält ihn nicht |
+| Steuerkurs des Larus-Navigators | wie der des EKF; schlecht: Steuerkurs und Wind von Larus werden nicht gesendet (nur bei `nav_source larus`) |
 | Steuerkurs des EKF | schlecht bei \|e\| > 8° und > 3 σ_e für 10 s, gut bei \|e\| < 4° für 10 s; schlecht: Steuerkurs und Wind werden nicht gesendet |
 | erste Prüfung | gut sofort, schlecht nach 10 s |
 
@@ -679,8 +681,11 @@ beeinflusst das kaum.
 `imu_cal_learn_mount`: Im ruhigen Geradeausflug (Geradeausflug nach 5.3,
 Drehrate unter 2 °/s, Lastvielfaches 1 ± 0,1, jeweils nach 5 s Ruhe) wird der
 mittlere Rollwinkel gesammelt. Nach 120 s, danach alle weiteren 300 s,
-entsteht ein Roll-Versatz auf die Bodenmessung, begrenzt auf ±2° und
-wirksam ab dem nächsten Start. Der Nickwinkel wird im Flug nicht gelernt: Die
+entsteht ein Roll-Versatz auf die Bodenmessung, begrenzt auf ±2°. Er gilt
+sofort, ohne Neustart der Fusion: Das Lagefilter folgt dem neuen
+Bezugssystem innerhalb weniger Sekunden; das Lernen wartet 30 s und beginnt
+dann neu. Im Simulator (Bodenmessung um 1° falsch) sank der mittlere
+Rollfehler im selben Flug von −0,9° auf etwa −0,2°. Der Nickwinkel wird im Flug nicht gelernt: Die
 Rumpflage im Geradeausflug hängt von der Fahrt ab. Das Verfahren ist eine
 eingeschränkte Form von `fine_tune_sensor_orientation` der Larus-Firmware.
 
@@ -824,14 +829,16 @@ falsche Lage.
 
 | Prüfung | Kriterium | Folge |
 |---|---|---|
-| Freigabe | 5 s lang: Vario-Differenz zum klassischen Vario (τ = 3 s) unter 1 m/s, Roll- und Nickdifferenz zur Fusion (τ = 3 s) unter 5°; mit einer Antenne zusätzlich Magnetometer-Kalibrierung vorhanden | Larus in Gebrauch (Vario Larus, Rückfall für Lage, Steuerkurs und Wind) |
-| eine Antenne | Steuerkursdifferenz zum EKF (τ = 3 s) 5 s lang unter 3° | Larus-Vario in Gebrauch; über 6° sofort zurückgehalten |
+| Freigabe | 5 s lang: Vario-Differenz zum klassischen Vario (τ = 3 s) unter 1 m/s, Roll- und Nickdifferenz zur Fusion (τ = 3 s) unter 5°; mit einer Antenne zusätzlich Magnetometer-Kalibrierung vorhanden | Larus freigegeben: Lage, Steuerkurs und Wind, wenn gewählt (`nav_source larus`); Steuerkurs und Wind nur, solange der Steuerkurs zu den GNSS-Vektoren passt (8.8) |
+| eine Antenne, Vario | Steuerkursdifferenz zum EKF (τ = 3 s) 5 s lang unter 3° | Vario Larus in Gebrauch; über 6° sofort zurückgehalten |
 | Lagesprung | Roll- oder Nickdifferenz (τ = 3 s) über 8° | sofort zurückgehalten, erneute Freigabe nach 5 s Übereinstimmung |
 | Dauer | Vario-Differenz (τ = 30 s) über 3 m/s oder Lagedifferenz über 10° | Neustart; nach drei Neustarts aus, bis der Empfänger erneut in Gebrauch kommt |
 
 Der Steuerkursvergleich mit einer Antenne hat folgenden Grund: Das GNSS/INS-Vario
 rechnet mit dem eigenen Wind des Navigators; ein Steuerkursfehler verfälscht Wind
-und Vario gemeinsam.
+und Vario gemeinsam. Für Lage, Steuerkurs und Wind gilt er nicht: Sonst
+ließen sich die Steuerkurse beider Verfahren im Flug nicht vergleichen. Der
+Larus-Steuerkurs wird dort wie der eigene gegen die GNSS-Vektoren geprüft.
 
 ### 11.4 Magnetometer-Startwert
 
@@ -871,16 +878,19 @@ Keines ist überall genauer.
 ### 12.2 Lage, Steuerkurs und Wind
 
 Unabhängig von der Vario-Wahl, nur mit kalibriertem Beschleunigungssensor
-(`imu_require_cal`), je Größe das im Simulator genauere Verfahren:
+(`imu_require_cal`). Der Pilot wählt die Quelle (`nav_source fusion|larus`,
+Schnellmenü „Nav source“, wirksam über SIGHUP); Standard ist Fusion, das im
+Simulator genauere Verfahren. Es gibt keinen stillen Wechsel:
 
 ```
-Fusion ausgerichtet und freigegeben   → Lage aus 5, Steuerkurs und Wind aus 8
-                                        (mit eigenem Empfänger gestützt, 5.5, 10)
-                                        Steuerkurs weicht von den GNSS-Vektoren ab (8.8)
-                                          → kein Steuerkurs, kein Wind
-                                        Wind ungültig, Larus in Gebrauch → Larus-Wind
-sonst: Larus in Gebrauch              → Lage, Steuerkurs, Wind von Larus
-sonst                                 → nichts
+Larus gewählt, Larus freigegeben (11.3)  → Lage, Steuerkurs, Wind von Larus
+                                           Larus-Steuerkurs weicht von den GNSS-Vektoren ab (8.8)
+                                             → kein Steuerkurs, kein Wind
+sonst: Fusion ausgerichtet und freigegeben → Lage aus 5, Steuerkurs und Wind aus 8
+                                           (mit eigenem Empfänger gestützt, 5.5, 10)
+                                           Steuerkurs weicht von den GNSS-Vektoren ab (8.8)
+                                             → kein Steuerkurs, kein Wind
+sonst                                    → nichts
 ```
 
 Im Standardaufbau (Single-GNSS, alle Bodenkalibrierungen, neun Flüge) waren
@@ -901,12 +911,18 @@ Steuerkurs und Wind in jedem Lauf genauer.
 | `$PLARD` | Luftdichte (g/m³), `M` gemessen oder `E` geschätzt | 1 Hz |
 | `$GPRMC`, `$GPGGA` | Position des eigenen Empfängers | 10 Hz |
 
-Gelesen wird `$PLARS,H,<Schlüssel>,<Wert>` (MC, BAL als Anteil 0–1, BUGS,
-QNH).
+Gelesen wird `$PLARS,H,<Schlüssel>,<Wert>` (MC, BAL, BUGS, QNH). BAL
+sendet XCSoar als Anteil des Wasserballasts 0–1 mit drei Nachkommastellen
+(umgerechnet mit `fusion_mass` und `fusion_ballast_max`), OpenSoar als
+Überladung 1,00–1,60 mit zwei Nachkommastellen (direkt verwendet). Werte
+über 1 sind immer eine Überladung; den Wert 1 unterscheidet die Zahl der
+Nachkommastellen. OpenSoar sendet außerdem `CIR` (Vario/Sollfahrt); es wird
+ignoriert.
 
-### 12.4 Bedienung aus XCSoar
+### 12.4 Bedienung aus XCSoar und OpenSoar
 
-Die Einträge im Schnellmenü (`Fusion.xci`) starten Lua-Skripte aus
+Die Einträge im Schnellmenü (`Fusion.xci`, Plätze 47–49; unter OpenSoar
+`FusionOpenSoar.xci`, Plätze 47–54) starten Lua-Skripte aus
 `/usr/share/sensord-fusion`; XCSoar selbst bleibt unverändert. Ein Skript
 ruft per Run-Event `sensord-fusion-xcsoar` auf und zeigt dessen Ausgabe mit
 `alert()`. Das Lua von XCSoar hat kein `io`/`os`; die Ausgabe wird deshalb
@@ -914,15 +930,31 @@ ruft per Run-Event `sensord-fusion-xcsoar` auf und zeigt dessen Ausgabe mit
 jede Sekunde nach `/run/sensord-fusion-status`. Die System Tools sind
 Shell-Skripte in `/usr/libexec/xcsoar/system-tools`.
 
+Die Plätze 47 und folgende sind in XCSoar 7.46 und OpenSoar 7.44 frei
+(XCSoar belegt 1–46, OpenSoar bis 41 bzw. 34 und ab 58). OpenSoar hat keine
+System Tools; Wahl des Dienstes und Kalibrierung liegen dort deshalb auch im
+Schnellmenü. `sensord-fusion-xcsoar` nimmt sie nur an, wenn der Status
+„Flight: on ground“ meldet (Staudruck unter 50 Pa); vom klassischen sensord
+zu sensord_fusion wird ohne Prüfung gewechselt (sensord_fusion startet auch
+im Flug). Das Startskript `/opt/bin/sensord` kopiert `FusionOpenSoar.xci`
+bei jedem Start nach `data/OpenSoarData`, sobald es das Verzeichnis gibt.
+
+**variod:** Mit sensord_fusion ist variod abgeschaltet; das Audio-Vario
+erzeugt XCSoar bzw. OpenSoar selbst aus `$PLARV`. Schaltet das
+OpenVario-Menü variod beim Wechsel zu OpenSoar wieder ein, wartet es
+ungenutzt auf Port 4353 (sensord_fusion verbindet sich nicht dorthin).
+
 ## 13. Rückfallverhalten
 
 | Ereignis | Wirkung |
 |---|---|
-| Fusion nicht ausgerichtet oder nicht freigegeben | Vario Fusion sendet Classic; Lage, Steuerkurs und Wind von Larus, wenn Larus in Gebrauch ist, sonst keine |
+| Fusion nicht ausgerichtet oder nicht freigegeben | Vario Fusion sendet Classic; Lage, Steuerkurs und Wind nur, wenn Larus gewählt und freigegeben ist, sonst keine |
+| Larus gewählt, nicht freigegeben | Lage, Steuerkurs und Wind von sensord_fusion (Status nennt den Grund) |
 | IMU hängt oder liefert nichts | Vario Fusion sendet Classic nach 0,25 s bzw. 0,5 s |
 | Dauerhafte Abweichung zum klassischen Vario | Neustart, nach drei Neustarts bis zum Programmende aus (Vario Fusion sendet Classic) |
 | Empfänger schlecht, stumm oder abgezogen | ungültige Position an XCSoar; Fusion weiter, Larus hält an (Vario Larus sendet Classic); FLARM-GNSS |
-| Larus weicht ab | zurückgehalten oder Neustart (11.3); Vario, Lage, Steuerkurs und Wind von sensord_fusion unberührt |
+| Larus weicht ab | zurückgehalten oder Neustart (11.3); gewählte Larus-Werte werden durch die von sensord_fusion ersetzt |
+| Larus-Steuerkurs weicht von den GNSS-Vektoren ab | bei `nav_source larus` Steuerkurs und Wind nicht gesendet (8.8) |
 | Steuerkurs zweier Antennen weicht von den GNSS-Vektoren ab | nicht mehr verwendet (EKF und Larus), bis er wieder übereinstimmt (8.8) |
 | Steuerkurs von sensord_fusion weicht von den GNSS-Vektoren ab | Steuerkurs und Wind nicht gesendet, bis er wieder übereinstimmt (8.8) |
 | GNSS fällt ganz aus | Steuerkurs aus Gyro und Magnetometer; Wind nach 30 s nicht mehr gesendet |
@@ -1009,8 +1041,11 @@ höchstens 1,6° Abweichung, kein Fehlalarm. Zwei Antennen mit 10° Fehler:
 erkannt beim nächsten Kreisen (Windenstart 39 s nach Fehlerbeginn,
 Streckenflug beim nächsten Bart nach 380 s). Der gesendete Steuerkurs blieb
 auf 0,5° genau, weil das Filter die Werte schon einzeln verworfen hat;
-Larus übernahm den falschen Steuerkurs (4–9°) und ist für Steuerkurs und
-Wind deshalb nur Rückfall.
+Larus übernahm den falschen Steuerkurs (4–9°); er ist deshalb nicht
+Standard. Die Prüfung des Larus-Steuerkurses gegen die GNSS-Vektoren
+(Single-GNSS, je ein Flug): Streckenflug Abweichung −2,6…0,6°, Windenstart
+−3,9…−2,8°, kein Fehlalarm; im gemischten Flug lag Larus nach dem Start
+10–15° daneben und wurde als abweichend erkannt.
 
 ## 15. Herkunft der Verfahren und Literatur
 

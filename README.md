@@ -28,10 +28,13 @@ nicht erforderlich.
 | Position | – | mit eigenem USB-Empfänger 10 Hz |
 | Ballast, MC, Mücken, QNH aus XCSoar | – | ja |
 
-sensord_fusion meldet sich bei XCSoar als Gerät mit dem Treiber **Larus**;
-eine Larus-Hardware ist nicht nötig. Ist das gewählte Vario nicht bereit,
-sendet sensord_fusion das klassische Vario. Lage und Wind werden erst
-gesendet, wenn das neue Vario mit dem klassischen übereinstimmt.
+sensord_fusion meldet sich bei XCSoar und OpenSoar als Gerät mit dem
+Treiber **Larus**; eine Larus-Hardware ist nicht nötig. Ist das gewählte
+Vario nicht bereit, sendet sensord_fusion das klassische Vario. Vario
+Fusion, Lage und Wind werden erst gesendet, wenn das neue Vario mit dem
+klassischen übereinstimmt: Die Differenz, über 3 s gemittelt, muss 5 s
+lang unter 1 m/s bleiben. Mit eigenem Empfänger sind Lage, Steuerkurs und
+Wind zum Vergleich auch vom Larus-Navigator wählbar.
 
 ### Ausbaustufen
 
@@ -42,7 +45,7 @@ gesendet, wenn das neue Vario mit dem klassischen übereinstimmt.
 | + Magnetometer am Boden kalibriert | Steuerkurs und Wind vom Start an |
 | + u-blox-Empfänger am USB (Single-GNSS, ca. 20–40 €) | 10-Hz-Position, glattere Flugspur, Lage und Wind gestützt, Vario Larus wählbar |
 | + zweiter Empfänger, zwei Antennen (Dual-GNSS) | Steuerkurs ohne Magnetometer, bester Wind |
-| + Außentemperatursensor | genauere Luftdichte und wahre Fahrt |
+| + Außentemperatursensor | genauere Luftdichte und wahre Fahrt (TAS) |
 
 ### Installation
 
@@ -58,9 +61,11 @@ Boden):
 - **Sensor daemon: sensord fusion**
 - **Sensor daemon: classic sensord**
 
-Die Auswahl bleibt auch über ein Systemupdate erhalten. sensord_fusion
-arbeitet ohne variod; der Umschalter stellt variod passend ab und wieder an.
-OpenSoar läuft weiter mit dem klassischen sensord.
+Unter OpenSoar, das keine System Tools hat, liegt dieselbe Auswahl im
+Schnellmenü (siehe unten). Die Auswahl bleibt auch über ein Systemupdate
+erhalten. sensord_fusion arbeitet ohne variod, das Audio-Vario erzeugt
+XCSoar bzw. OpenSoar selbst; der Umschalter stellt variod passend ab und
+wieder an.
 
 ### Einrichtung in XCSoar
 
@@ -79,13 +84,19 @@ OpenSoar läuft weiter mit dem klassischen sensord.
 2. *Konfiguration → Glide Computer → Wind*: **External wind** an
    (XCSoar-Standard).
 3. *Konfiguration → System → Language, Input → Events* (Experten-Modus):
-   **`Fusion.xci`**. Damit hat das Schnellmenü (F1) die Einträge **Vario
-   source** und **Fusion Status**.
+   **`Fusion.xci`**. Damit hat das Schnellmenü (F1) am Ende die Einträge
+   **Vario source**, **Nav source** und **Fusion Status**.
+
+**OpenSoar:** Geräte und Wind genauso, dazu das Audio-Vario von OpenSoar
+einschalten und als Events **`FusionOpenSoar.xci`** wählen (liegt nach dem
+ersten Start von OpenSoar und einem Neustart in `data/OpenSoarData`). Das
+Schnellmenü enthält dann zusätzlich **Sensor daemon** und die
+Kalibriereinträge **IMU cal.**; beide nimmt sensord_fusion nur am Boden an.
 
 ### Kalibrieren (einmalig, am Boden)
 
-Alle Schritte unter *System Tools*, jeweils mit Anleitung auf dem
-Bildschirm:
+Alle Schritte unter *System Tools* (OpenSoar: Schnellmenü „IMU cal.“),
+jeweils mit Anleitung auf dem Bildschirm:
 
 1. **IMU calibration: six sides** – Gerät ausgebaut nacheinander auf alle
    sechs Seiten legen, je 5 s still. Einmal pro Gerät. **Ohne diese
@@ -105,9 +116,11 @@ Flüge.
 
 - **Vario source** (Schnellmenü) wählt Classic → Fusion → Larus → Classic,
   sofort und ohne Neustart. Ab Werk: Classic.
+- **Nav source** wählt Lage, Steuerkurs und Wind von Fusion (ab Werk) oder
+  vom Larus-Navigator (nur mit eigenem Empfänger).
 - **Fusion Status** zeigt, was gerade verwendet und gesendet wird.
 - **Notfall:** Vario source wählen, bis CLASSIC erscheint. Am Boden zurück
-  zum klassischen sensord über *System Tools*.
+  zum klassischen sensord über *System Tools* (OpenSoar: Sensor daemon).
 
 ### Eigener GNSS-Empfänger (optional)
 
@@ -117,7 +130,7 @@ nur im RAM. Sobald sein Fix gut genug ist, liefert er die Position an XCSoar
 (Gerät A vor dem FLARM); fällt er aus, übernimmt sofort wieder das FLARM.
 Damit er nach dem Anstecken schneller bereit ist, speichert sensord_fusion
 Almanach, Schaltsekunden und letzte Position und gibt sie ihm beim nächsten
-Anstecken zurück.
+Anstecken zurück. **Am OpenVario noch nicht erprobt.**
 
 ### Dokumentation
 

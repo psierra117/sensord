@@ -93,7 +93,8 @@ fusion_replay: tools/fusion_replay.c $(OBJ_REPLAY) $(OBJ_LARUS) $(wildcard fusio
 # sensord, sensorcal and the config are installed: /opt/bin/sensord becomes
 # the start script that runs the classic sensord (/opt/bin/sensord_classic)
 # or sensord_fusion, as sensord_variant in the config says. Plus the helper
-# scripts, the XCSoar system tools and the XCSoar menu Fusion.xci.
+# scripts, the XCSoar system tools, the XCSoar menu Fusion.xci and the
+# OpenSoar menu FusionOpenSoar.xci (copied into OpenSoarData by the start script).
 prefix ?= /usr
 bindir ?= $(prefix)/bin
 libexecdir ?= $(prefix)/libexec
@@ -122,6 +123,7 @@ install-openvario: sensord sensord_fusion
 		$(DESTDIR)$(sysconfdir)/udev/rules.d/99-sensord-gnss.rules
 	install -d $(DESTDIR)$(datadir)/sensord-fusion
 	install -m 0644 openvario/lua/*.lua $(DESTDIR)$(datadir)/sensord-fusion/
+	install -m 0644 openvario/FusionOpenSoar.xci $(DESTDIR)$(datadir)/sensord-fusion/
 
 install: sensord sensorcal
 	install -D sensord $(BINDIR)/$(EXECUTABLE)

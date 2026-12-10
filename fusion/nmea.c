@@ -589,18 +589,26 @@ int Parse_RMC(const char *line, float *vn, float *ve)
 }
 
 /**
-* @brief Settings from the host (XCSoar, Larus driver): $PLARS,H,<key>,<value>
-* (MC MacCready m/s, BAL water ballast fraction 0..1, BUGS bugs %, QNH hPa)
+* @brief Settings from the host (XCSoar or OpenSoar, Larus driver):
+* $PLARS,H,<key>,<value> (MC MacCready m/s, BAL water ballast, BUGS bugs %,
+* QNH hPa). BAL: XCSoar sends the fraction 0..1 with three decimals,
+* OpenSoar the overload 1.00..1.60 with two.
+* @param decimals digits after the decimal point of the value (may be NULL)
 * @return 1 if parsed
 */
-int Parse_PLARS(const char *line, char *key, int key_size, float *value)
+int Parse_PLARS(const char *line, char *key, int key_size, float *value, int *decimals)
 {
 	char v[24];
+	const char *dot;
 
 	if (strncmp(line, "$PLARS,H,", 9) != 0 || !NMEA_verify(line))
 		return 0;
 	if (!nmea_field(line, 2, key, key_size) || !nmea_field(line, 3, v, sizeof(v)) || v[0] == '\0')
 		return 0;
 	*value = (float)atof(v);
+	if (decimals != NULL) {
+		dot = strchr(v, '.');
+		*decimals = dot != NULL ? (int)strspn(dot + 1, "0123456789") : 0;
+	}
 	return 1;
 }
