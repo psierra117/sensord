@@ -743,9 +743,9 @@ static void xcsoar_setting(const char *line, void *ctx)
 	else if (strcmp(key, "BAL") == 0) {
 		/*
 		 * XCSoar: water ballast as fraction 0..1 ("%0.3f"), converted
-		 * with fusion_mass and fusion_ballast_max. OpenSoar: the overload
-		 * itself, 1.00..1.60 ("%0.2f"); 1.00 is told apart from a full
-		 * tank in XCSoar by the number of decimals.
+		 * with fusion_mass and fusion_ballast_max; OpenSoar 7.46 the same.
+		 * OpenSoar 7.44: the overload itself, 1.00..1.60 ("%0.2f"); 1.00
+		 * is told apart from a full tank by the number of decimals.
 		 */
 		bool overload_sent = value > 1.0005f || (value >= 1.0f && decimals == 2);
 		float overload = 1.0f;

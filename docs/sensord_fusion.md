@@ -104,10 +104,9 @@ Alle Daten gehen über Gerät A (Larus-Treiber, Port 8880):
 
 Zurück kommt `$PLARS,H,…`: MacCready, Wasserballast, Mücken, QNH.
 sensord_fusion verwendet den **Ballast** für die Anstellwinkel-Schätzung und
-zeigt die übrigen Werte im Status. XCSoar sendet den Ballast als Anteil der
-Tankfüllung; dafür sind `fusion_mass` und `fusion_ballast_max` nötig
-(Abschnitt 8). OpenSoar sendet die Überladung selbst; dann ist nichts
-einzustellen.
+zeigt die übrigen Werte im Status. XCSoar und OpenSoar senden den Ballast
+als Anteil der Tankfüllung; dafür sind `fusion_mass` und
+`fusion_ballast_max` nötig (Abschnitt 8).
 
 Nicht verfügbare Größen werden weggelassen. XCSoar bezieht sie dann von einem
 anderen Gerät (Position vom FLARM) oder berechnet sie selbst (Wind im
@@ -223,8 +222,8 @@ nimmt sensord_fusion nur am Boden an (Fahrt unter etwa 30 km/h); die
 Kalibrierung zeigt keinen laufenden Fortschritt, dafür „IMU cal. status“
 erneut wählen.
 
-Den Ballast sendet OpenSoar als Überladung; `fusion_mass` und
-`fusion_ballast_max` sind dann nicht nötig.
+Den Ballast sendet OpenSoar wie XCSoar als Anteil; `fusion_mass` und
+`fusion_ballast_max` werden auch hier gebraucht.
 
 ## 4. Eigener GNSS-Empfänger am USB (optional)
 
@@ -657,7 +656,7 @@ keine Änderung nötig.
 | `imu_autocal on\|off` | on | Selbstkalibrierung ohne Befehl (sechs Seiten, Roll-Versatz) |
 | `imu_require_cal on\|off` | on | Lage und Wind erst nach der Kalibrierung des Beschleunigungssensors |
 | `fusion_aoa_coeff` | 6.0 | Flugzeugmasse / (Flügelfläche · 5,5) in kg/m², ohne Wasser; ±25 % sind tolerierbar |
-| `fusion_mass`, `fusion_ballast_max` | aus | Masse ohne Wasser und Wasser bei 100 % in kg; damit wird der Ballast aus XCSoar verwendet (OpenSoar sendet die Überladung, dort nicht nötig) |
+| `fusion_mass`, `fusion_ballast_max` | aus | Masse ohne Wasser und Wasser bei 100 % in kg; damit wird der Ballast aus XCSoar bzw. OpenSoar verwendet |
 | `fusion_tek 1.0\|off` | 1.0 | TEK-Kompensationsfaktor, `off` = ohne TEK-Druck |
 | `fusion_output_tau` | 0.5 | Glättung des Varios in s |
 | `gnss_latency` | 0.3 | Startwert der GPS-Verzögerung in s (wird gelernt) |

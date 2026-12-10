@@ -942,12 +942,13 @@ Steuerkurs und Wind in jedem Lauf genauer.
 | `$GPRMC`, `$GPGGA` | Position des eigenen Empfängers | 10 Hz |
 
 Gelesen wird `$PLARS,H,<Schlüssel>,<Wert>` (MC, BAL, BUGS, QNH). BAL
-sendet XCSoar als Anteil des Wasserballasts 0–1 mit drei Nachkommastellen
-(umgerechnet mit `fusion_mass` und `fusion_ballast_max`), OpenSoar als
-Überladung 1,00–1,60 mit zwei Nachkommastellen (direkt verwendet). Werte
-über 1 sind immer eine Überladung; den Wert 1 unterscheidet die Zahl der
-Nachkommastellen. OpenSoar sendet außerdem `CIR` (Vario/Sollfahrt); es wird
-ignoriert.
+senden XCSoar 7.46 und OpenSoar 7.46 als Anteil des Wasserballasts 0–1 mit
+drei Nachkommastellen (umgerechnet mit `fusion_mass` und
+`fusion_ballast_max`). OpenSoar 7.44 sandte die Überladung 1,00–1,60 mit
+zwei Nachkommastellen; sie wird weiter erkannt und direkt verwendet (Werte
+über 1, den Wert 1 unterscheidet die Zahl der Nachkommastellen). `CIR`
+(Vario/Sollfahrt) wird ignoriert. Die Polare sendet keiner der beiden
+Treiber.
 
 ### 12.4 Bedienung aus XCSoar und OpenSoar
 
