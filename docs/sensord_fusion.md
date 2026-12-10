@@ -133,6 +133,15 @@ sensord_fusion liest das Flugzeug, mit dem XCSoar oder OpenSoar fliegt
 - Leermasse, Wasserballast und Flügelfläche müssen in der Flugzeugdatei
   stimmen. Steht dort Wasserballast 0, wird ein in XCSoar eingestellter
   Ballast nicht berücksichtigt.
+- **Pilotengewicht:** Es gilt das Standard-Pilotengewicht des Profils
+  (Konfiguration → System → Logger, „Crew weight default“). Eine Änderung
+  im Flug-Setup erreicht sensord_fusion nicht: XCSoar speichert sie nicht
+  im Profil, und der Larus-Treiber sendet sie nicht. Für mehrere Piloten
+  je Pilot ein Profil anlegen oder den Standardwert vor dem Flug anpassen.
+- **Wasser und Mücken** kommen im Flug laufend von XCSoar. Das Wasser
+  wirkt sofort auf die Anstellwinkel-Schätzung. Die Mücken zeigt der
+  Status; Netto-Vario und Sollfahrt rechnet XCSoar mit seiner eigenen
+  Polare samt Mücken, Wasser und Pilotengewicht.
 - Die Statuszeile `Plane` zeigt, was gilt. Ohne Flugzeugdatei oder mit
   `fusion_mass` in `sensord.conf` gelten die Werte aus `sensord.conf`
   (Abschnitt 8).
