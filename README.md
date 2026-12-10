@@ -5,23 +5,138 @@ Daemon to poll air data from Openvario sensorboard
 
 ## sensord_fusion
 
-`sensord_fusion` is an upgrade for the OpenVario on hardware that is already
-there in the OpenVario sensorboard and in common setups (e.g. SteFly
-OpenVario with FLARM): it uses the MPU-9150 IMU of the sensorboard and the
-FLARM GPS for an inertial vario, attitude, heading and wind (Larus
-compatible NMEA output for XCSoar); an own GNSS receiver on USB is optional,
-see [docs/sensord_fusion.md](docs/sensord_fusion.md) (German). Data paths,
-algorithms and the origin of each method:
-[docs/sensord_fusion_technik.md](docs/sensord_fusion_technik.md) (German).
+sensord_fusion ist ein Upgrade für das OpenVario. Es nutzt Hardware, die im
+OpenVario-Sensorboard und in gängigen Konfigurationen (z. B. SteFly OpenVario
+mit FLARM) bereits vorhanden ist: die Drucksensoren wie der klassische
+sensord, zusätzlich die **IMU MPU-9150** des Sensorboards (Gyroskop,
+Beschleunigungssensor, Magnetometer) und das GPS des FLARM. Neue Hardware ist
+nicht erforderlich.
 
-`make` builds the classic `sensord` and `sensord_fusion` side by side. The C
-sources in the top directory are the classic sensord, unchanged by
-sensord_fusion; its own sources are in `fusion/`, the OpenVario integration
-(start script, switch, calibration scripts, XCSoar system tools) in
-`openvario/`. On the OpenVario (meta-openvario recipe
-`sensord-fusion_0.1.0.bb`) `make install-openvario` installs both; the
-line `sensord_variant classic|fusion` in `sensord.conf` selects which one
-`sensord.service` runs (default: classic).
+> **Status:** Entwickelt und im Simulator geprüft, **noch nicht im Flug
+> erprobt**. Der klassische sensord bleibt im Image und ist ab Werk aktiv;
+> die Rückkehr zu ihm ist jederzeit in XCSoar möglich.
+
+### Funktionen
+
+| | klassischer sensord | sensord_fusion |
+|---|---|---|
+| Vario | Drücke (TEK) | wählbar, auch im Flug: **Classic** (wie bisher), **Fusion** (IMU und Drücke, schneller), **Larus** (nur mit eigenem GNSS-Empfänger) |
+| Höhe, Fahrt, Temperatur, Spannung | ja | ja |
+| Lage (Quer- und Längsneigung) | – | ja |
+| Steuerkurs (rwSK) | – | ja, aus Kreisel, GPS und Magnetometer |
+| Wind | XCSoar im Kreisflug | ja, auch im Geradeausflug |
+| Position | – | mit eigenem USB-Empfänger 10 Hz |
+| Ballast, MC, Mücken, QNH aus XCSoar | – | ja |
+
+sensord_fusion meldet sich bei XCSoar als Gerät mit dem Treiber **Larus**;
+eine Larus-Hardware ist nicht nötig. Ist das gewählte Vario nicht bereit,
+sendet sensord_fusion das klassische Vario. Lage und Wind werden erst
+gesendet, wenn das neue Vario mit dem klassischen übereinstimmt.
+
+### Ausbaustufen
+
+| Ausstattung | Ergebnis |
+|---|---|
+| OpenVario mit Sensorboard | Vario Fusion, Lage |
+| + FLARM über XCSoar „NMEA output“ (FLARM-GNSS) | Steuerkurs und Wind, auch im Geradeausflug |
+| + Magnetometer am Boden kalibriert | Steuerkurs und Wind vom Start an |
+| + u-blox-Empfänger am USB (Single-GNSS, ca. 20–40 €) | 10-Hz-Position, glattere Flugspur, Lage und Wind gestützt, Vario Larus wählbar |
+| + zweiter Empfänger, zwei Antennen (Dual-GNSS) | Steuerkurs ohne Magnetometer, bester Wind |
+| + Außentemperatursensor | genauere Luftdichte und wahre Fahrt |
+
+### Installation
+
+Das Paket `sensord-fusion` (Rezept `sensord-fusion_0.1.0.bb` in
+meta-openvario) ersetzt im Image das Paket `sensord` und enthält beide
+Programme. Es gibt weiterhin einen Dienst (`sensord.service`) und eine
+Konfiguration (`/opt/conf/sensord.conf`). Ab Werk läuft der klassische
+sensord.
+
+Umschalten in XCSoar unter *Konfiguration → Setup → System Tools* (am
+Boden):
+
+- **Sensor daemon: sensord fusion**
+- **Sensor daemon: classic sensord**
+
+Die Auswahl bleibt auch über ein Systemupdate erhalten. sensord_fusion
+arbeitet ohne variod; der Umschalter stellt variod passend ab und wieder an.
+OpenSoar läuft weiter mit dem klassischen sensord.
+
+### Einrichtung in XCSoar
+
+1. *Konfiguration → Geräte*, jeweils Port-Typ „TCP port“:
+
+   | Gerät | Port | Treiber | Zweck |
+   |---|---|---|---|
+   | A | 8880 | Larus | sensord_fusion |
+   | B | 4353 | OpenVario | nur für den klassischen sensord |
+   | C | – | FLARM | wie bisher |
+   | D | 8881 | NMEA output | gibt das FLARM-GPS an sensord_fusion weiter |
+
+   Alle Geräte können eingetragen bleiben; das jeweils nicht laufende
+   Programm bleibt ohne Verbindung. Das OpenVario-Profil trägt für den
+   klassischen sensord Port 4352 ein; mit XCSoar ist 4353 richtig.
+2. *Konfiguration → Glide Computer → Wind*: **External wind** an
+   (XCSoar-Standard).
+3. *Konfiguration → System → Language, Input → Events* (Experten-Modus):
+   **`Fusion.xci`**. Damit hat das Schnellmenü (F1) die Einträge **Vario
+   source** und **Fusion Status**.
+
+### Kalibrieren (einmalig, am Boden)
+
+Alle Schritte unter *System Tools*, jeweils mit Anleitung auf dem
+Bildschirm:
+
+1. **IMU calibration: six sides** – Gerät ausgebaut nacheinander auf alle
+   sechs Seiten legen, je 5 s still. Einmal pro Gerät. **Ohne diese
+   Kalibrierung sendet sensord_fusion keine Lage und keinen Wind**; das
+   Vario arbeitet trotzdem.
+2. **IMU calibration: mounting** – eingebaut, Flächen waagerecht, Heck in
+   Fluglage (nach Wägebericht), 10 s Ruhe. Einmal pro Einbau.
+3. **IMU calibration: magnetometer** – mit GPS-Position, abseits von Hallen
+   und Fahrzeugen, alle Geräte an; Flugzeug in etwa einer Minute einmal auf
+   dem Hauptrad drehen. Neu nach Änderungen im Cockpit.
+
+**IMU calibration: status** zeigt den Stand. Ohne Schritt 3 lernt
+sensord_fusion das Magnetometer im Kreisflug und behält es für die nächsten
+Flüge.
+
+### Im Flug
+
+- **Vario source** (Schnellmenü) wählt Classic → Fusion → Larus → Classic,
+  sofort und ohne Neustart. Ab Werk: Classic.
+- **Fusion Status** zeigt, was gerade verwendet und gesendet wird.
+- **Notfall:** Vario source wählen, bis CLASSIC erscheint. Am Boden zurück
+  zum klassischen sensord über *System Tools*.
+
+### Eigener GNSS-Empfänger (optional)
+
+Ein u-blox-Empfänger ab Generation 7 am USB (z. B. VK-162, M8, M9, M10,
+ZED-F9P) wird ohne Einstellung erkannt und bei jedem Anstecken eingerichtet,
+nur im RAM. Sobald sein Fix gut genug ist, liefert er die Position an XCSoar
+(Gerät A vor dem FLARM); fällt er aus, übernimmt sofort wieder das FLARM.
+Damit er nach dem Anstecken schneller bereit ist, speichert sensord_fusion
+Almanach, Schaltsekunden und letzte Position und gibt sie ihm beim nächsten
+Anstecken zurück.
+
+### Dokumentation
+
+- [docs/sensord_fusion.md](docs/sensord_fusion.md) – ausführliche Anleitung:
+  Einrichtung im Detail, Kalibrierung, Statusanzeige, Konfiguration,
+  Verhalten in besonderen Situationen, Grenzen.
+- [docs/sensord_fusion_technik.md](docs/sensord_fusion_technik.md) –
+  Technik: Datenpfade, Filter und Algorithmen, physikalische Hintergründe,
+  Ergebnisse im Simulator, Herkunft der Verfahren und Literatur.
+- [tools/sim/README.md](tools/sim/README.md) – Simulator, Replay und
+  Versuchsprotokolle (Englisch).
+
+### Bauen
+
+`make` baut den klassischen `sensord` und `sensord_fusion` nebeneinander. Die
+C-Quellen im Hauptordner sind der klassische sensord, unverändert;
+sensord_fusion liegt in `fusion/`, die OpenVario-Anbindung (Startskript,
+Umschalter, Kalibrierskripte, XCSoar System Tools) in `openvario/`.
+`make install-openvario` installiert beides wie das Rezept.
 
 ## License
 

@@ -25,7 +25,7 @@ What the Larus firmware does around the library (`organizer_t`, the
 magnetometer calculation task, the flash file system and the
 configuration) is done by `fusion/larus_nav.cpp` of sensord. The
 differences to the firmware are listed there and in
-`docs/sensord_fusion.md`.
+`docs/sensord_fusion_technik.md` (section 11).
 
 sensord_fusion is not a Larus product and is not affiliated with the
 larus-breeze project.

@@ -1,6 +1,6 @@
 # sensord_fusion – Funktionsweise, Datenpfade und Algorithmen
 
-Stand: 2026-12-09 · Branch `sensord-fusion` des sensord-Repositorys
+Stand: 2026-12-10 · Branch `sensord-fusion` des sensord-Repositorys
 
 sensord_fusion ist ein Upgrade für das OpenVario auf vorhandener Hardware
 (Sensorboard mit Drucksensoren und IMU, FLARM-GPS; optional ein
@@ -31,7 +31,7 @@ nennt für jedes Verfahren seine Herkunft und die zugrunde liegende Literatur.
 11. Larus-Navigator (Vario Larus)
 12. Vario-Auswahl und Ausgabe an XCSoar
 13. Rückfallverhalten
-14. Werkzeuge zur Prüfung
+14. Werkzeuge und Ergebnisse im Simulator
 15. Herkunft der Verfahren und Literatur
 
 ---
@@ -48,7 +48,6 @@ nennt für jedes Verfahren seine Herkunft und die zugrunde liegende Literatur.
 | Steuerkurs ψ (rechtweisend) | *true heading*: Richtung der Rumpflängsachse gegen geografisch Nord; Zustand des EKF (8), gesendet in `$PLARA` |
 | Kurs über Grund χ (rechtweisend) | *track*: Richtung der GNSS-Geschwindigkeit, χ = atan2(v_E, v_N); geht nur als Messung (v_N, v_E) ins EKF, gesendet in `$GPRMC` |
 | Schiebewinkel β | Winkel zwischen Rumpflängsachse und Anströmung; im Modell null (8.3), nicht gemessen |
-| Luvwinkel | χ − ψ, Folge des Seitenwinds |
 | GNSS-Steuerkurs | Steuerkurs, wie ihn das EKF allein aus GNSS-Geschwindigkeit, Fahrt und Kurvenflug bestimmt (ohne Magnetometer und Antennen) |
 | q | Staudruck (Pa) |
 | TAS | wahre Fahrt (*true airspeed*) |
@@ -77,6 +76,14 @@ sensord liefern hPa (Faktor 100 an den Übergabestellen).
 | `fusion/xcsoar_link.c`, `fusion/nmea.c` | nicht blockierende TCP-Verbindungen, NMEA-Sätze |
 | `larus/` | Quellen des Larus-Navigators, unverändert übernommen |
 | Hauptordner | Treiber der Drucksensoren und klassisches Vario (`KalmanFilter1d.c`), gemeinsam mit dem klassischen sensord genutzt und unverändert |
+| `openvario/` | Startskript, Umschalter, Kalibrierskripte, XCSoar System Tools, Lua-Skripte und `Fusion.xci` |
+| `tools/` | Simulator, Replay und Auswertung (Abschnitt 14) |
+
+Die Quelldateien im Hauptordner sind der klassische sensord, unverändert wie
+im offiziellen `master` (gleicher Objektcode); ergänzt sind dort nur
+`Makefile`, `sensord.conf`, `README.md`, `AUTHORS` und `.gitignore`.
+sensord_fusion hat eigene Fassungen von `main.c`, `nmea.c`, `24c16.c`,
+`cmdline_parser.c` und `configfile_parser.c` in `fusion/`.
 
 ### 2.2 Messschleife
 
@@ -197,7 +204,9 @@ R = 287,05 J/(kg·K). Die Temperatur stammt, in dieser Reihenfolge:
    Vergleich von GNSS-Höhe und Druck): „gemessen“;
 3. aus der Standardatmosphäre, T = 288,15 K − 0,0065 K/m · h: „geschätzt“.
 
-Wahre Fahrt: `TAS = √(2 q / ρ)`. Unter 30 Pa Staudruck (etwa 25 km/h) gilt
+Wahre Fahrt: `TAS = √(2 q / ρ)`. Weicht die Außentemperatur um 15 K von der
+Standardatmosphäre ab, ändert sich die Dichte um etwa 5 % und die TAS um
+etwa 2,5 %; deshalb lohnt ein Außentemperatursensor. Unter 30 Pa Staudruck (etwa 25 km/h) gilt
 das Flugzeug als am Boden; die Fahrt wird dann im Vertikalkanal nicht
 verwendet.
 
@@ -622,6 +631,11 @@ ein; der Simulator kennt keinen Schiebewinkel. Ergebnisse:
 `fusion/imu_cal.c`, `imu_cal_learn_acc`. Verfahren aus der Larus-Firmware
 (`organizer.cpp`, `manage_acceleration_calibration`), erweitert.
 
+Der MPU-9150 darf nach Datenblatt ab Werk 0,08 g (X, Y) bzw. 0,15 g (Z)
+Nullpunktfehler haben. Das ergibt mehrere Grad Lagefehler; im Simulator war
+der Windfehler damit drei- bis sechsmal so groß. Deshalb gehen Lage und Wind
+nur mit Kalibrierung hinaus (`imu_require_cal`).
+
 1. **Lage erkennen:** zwei Achsen unter 0,25 g, die dritte über 0,5 g:
    Lage ±X, ±Y oder ±Z oben.
 2. **Messen:** Drehrate je Achse unter 1,5 °/s; 1 s warten, 2 s mitteln.
@@ -654,6 +668,11 @@ Abbruch nach 60 s ohne Ruhe. Aus der mittleren spezifischen Kraft
 ```
 
 Grenze 30° je Winkel. Die Messung setzt die Kalibrierung aus 9.1 voraus.
+
+Ohne Messung gilt das Brett als waagerecht. Bei 10° Brettneigung stünde der
+Horizont dauerhaft 10° nase-hoch, und der Steuerkurs wäre im Kreis um
+mehrere Grad falsch (im Simulator 4–5° statt 1,5°); Wind und Vario
+beeinflusst das kaum.
 
 ### 9.3 Roll-Versatz im Flug
 
@@ -885,6 +904,16 @@ Steuerkurs und Wind in jedem Lauf genauer.
 Gelesen wird `$PLARS,H,<Schlüssel>,<Wert>` (MC, BAL als Anteil 0–1, BUGS,
 QNH).
 
+### 12.4 Bedienung aus XCSoar
+
+Die Einträge im Schnellmenü (`Fusion.xci`) starten Lua-Skripte aus
+`/usr/share/sensord-fusion`; XCSoar selbst bleibt unverändert. Ein Skript
+ruft per Run-Event `sensord-fusion-xcsoar` auf und zeigt dessen Ausgabe mit
+`alert()`. Das Lua von XCSoar hat kein `io`/`os`; die Ausgabe wird deshalb
+über den HTTP-Client (`file://`) gelesen. sensord_fusion schreibt den Status
+jede Sekunde nach `/run/sensord-fusion-status`. Die System Tools sind
+Shell-Skripte in `/usr/libexec/xcsoar/system-tools`.
+
 ## 13. Rückfallverhalten
 
 | Ereignis | Wirkung |
@@ -900,22 +929,88 @@ QNH).
 | Magnetometer gestört | aus, Steuerkurs aus GNSS und Gyro; Wiedereinschalten nach 30 s Übereinstimmung |
 | XCSoar nicht verbunden | Messung läuft weiter; Verbindungsversuch alle 2 s |
 
-## 14. Werkzeuge zur Prüfung
+## 14. Werkzeuge und Ergebnisse im Simulator
+
+### 14.1 Werkzeuge
 
 | Werkzeug | Inhalt |
 |---|---|
-| `tools/sim/simulate.py` | Punktmassenmodell eines Segelflugzeugs (350 kg, 10,5 m², Polare c_D = c_D0 + k c_L², c_Lα = 5,5/rad) in einer Luftmasse mit Wind, Aufwinden und Turbulenz; Sensormodelle mit Rauschen, Nullpunktfehlern, Tiefpass, TEK-Faktor und Schlauchverzögerung; Szenarien Gleitflug bis Windenstart |
+| `tools/sim/simulate.py` | Punktmassenmodell eines Segelflugzeugs (350 kg, 10,5 m², Polare c_D = c_D0 + k c_L², c_Lα = 5,5/rad) in einer Luftmasse mit Wind, Aufwinden und Turbulenz; Sensormodelle mit Rauschen, Nullpunktfehlern, Tiefpass, TEK-Faktor und Schlauchverzögerung; schreibt das `raw_log`-Format und eine Datei mit den wahren Werten |
+| Szenarien | `winch` (Windenstart vom Boden: 20 s Stand, Anrollen, Steigflug 42°, Ausklinken), `swing` (am Boden zweimal im Kreis geschoben, dann Windenstart), `groundcal` (Fluglage für die Einbaulage, dann Drehung auf dem Hauptrad), `mixed`, `xc`, `turbulence` u. a. (Start in 1500 m) |
+| Optionen | `--gnss10 [--dgnss]` eigener Empfänger 10 Hz (`<prefix>.gnss.csv`), `--device N --acc-bias 1.0` Gerät mit großem Sensorfehler, `--soft-iron F` Verzerrung des Magnetometers |
 | Aufwindmodell | Gaußförmiger Aufwind mit Abwindring: w = w_max · e^(−r²/R²) · (1 − 0,6 r²/R²) |
 | Turbulenz | farbiges Rauschen: zwei hintereinander geschaltete Tiefpässe erster Ordnung (Gauß-Markov) auf weißem Rauschen |
 | `tools/sim/sixpos.py` | Werkstatt-Log der sechs Lagen |
-| `fusion_replay` | dieselben Filter wie auf dem Gerät auf einem Log, auch auf echten `raw_log`-Dateien |
-| `tools/sim/evaluate*.py` | Fehlermaße gegen die Simulator-Wahrheit |
+| `fusion_replay` | dieselben Filter wie auf dem Gerät auf einem Log, auch auf echten `raw_log`-Dateien. `-c`/`-C` Kalibrierung laden/speichern, `-L` ohne Lernen, `-m [-P lat,lon]` Magnetometer-Bodenkalibrierung, `-3 0` ohne 3D-Kalibrierung, `-G <prefix>.gnss.csv [-M datei] [-S] [-g t] [-u t]` zusätzlich der Larus-Navigator mit Start, Freigabe und Überwachung wie im Gerät |
+| `tools/sim/evaluate.py`, `evaluate_wind.py`, `evaluate_larus.py` | Fehlermaße gegen die Simulator-Wahrheit: Vario; Steuerkurs, Wind und Magnetometer; Larus gegen die Filter von sensord_fusion |
 | `test_usb_gnss` | UBX-Protokoll, Gebrauchsentscheidung und Startdaten über ein Pseudo-Terminal |
 | `gnss_live` | eigener Empfänger am PC: Zeit bis zum ersten Fix, zur sicheren UTC und zum Gebrauch, mit und ohne Startdaten |
 
+Beispiel, ein Gerät mit großem Sensorfehler von der Werkstatt bis zum
+Streckenflug:
+
+```
+make fusion_replay
+python3 tools/sim/sixpos.py /tmp/ws --device 7 --acc-bias 1.0
+./fusion_replay -C /tmp/cal /tmp/ws.csv > /dev/null
+python3 tools/sim/simulate.py swing /tmp/sw --seed 1 --device 7 --acc-bias 1.0
+./fusion_replay -m -P 50,8.5 -c /tmp/cal -C /tmp/cal /tmp/sw.csv > /tmp/sw.r.csv
+python3 tools/sim/simulate.py xc /tmp/xc --seed 1 --device 7 --acc-bias 1.0
+./fusion_replay -c /tmp/cal -P 50,8.5 /tmp/xc.csv > /tmp/xc.r.csv
+python3 tools/sim/evaluate_wind.py /tmp/xc.truth.csv /tmp/xc.r.csv --plot /tmp/xc.png
+```
+
 Fehlermaß des Varios `air1s`: Effektivwert der Abweichung von „Steigen der
-Luftmasse minus Eigensinken“, über 1 s geglättet. Ergebnisse und
-Versuchsprotokolle: `tools/sim/README.md`.
+Luftmasse minus Eigensinken“, über 1 s geglättet. Der Simulator und die
+sw_tools der Larus-Firmware werden nicht benötigt: Der Navigator läuft
+unverändert im Replay. Versuchsprotokolle: `tools/sim/README.md`.
+
+### 14.2 Ergebnisse im Überblick
+
+Alle Werte aus dem Simulator, nicht im Flug geprüft.
+
+**Vario Fusion gegen Classic:** Verzögerung im Aufwind etwa 0,5 s statt
+1,5 s, Fehler in Turbulenz etwa ein Drittel kleiner.
+
+**Steuerkurs und Wind** (dieselben neun Flüge: Standardausstattung, Gerät
+mit großem Sensorfehler, Streckenflug, gemischter Flug, starke Turbulenz,
+Windenstart):
+
+| Quellen | Steuerkurs | Wind |
+|---|---|---|
+| Dual-GNSS + IMU | 0,05–0,1° | 0,25–0,6 m/s |
+| Single-GNSS + IMU + kalibriertes Magnetometer | 0,6–2,9° | 0,3–1,5 m/s |
+| FLARM-GNSS + IMU + kalibriertes Magnetometer | 0,5–5,1° | 0,3–2,4 m/s |
+
+Das Steuerkursfilter erhält in allen drei Fällen die GNSS-Geschwindigkeit
+einmal pro Sekunde; der eigene Empfänger stützt mit 10 Hz die Lage. Der
+Gewinn von Single- gegenüber FLARM-GNSS liegt deshalb vor allem in
+Turbulenz (Steuerkurs 1,0–2,9° gegen 2,6–5,1°, Wind 0,9–1,5 gegen
+1,6–2,4 m/s); in ruhiger Luft sind beide etwa gleich.
+
+**Magnetometer-Bodenkalibrierung:** Steuerkurs in den ersten zwei Minuten
+3–4° statt 7–20°, nach etwa einer Minute 2°. 3D-Kalibrierung und
+Erdfeldmodell: Abschnitt 8.4.
+
+**sensord_fusion gegen Larus-Navigator** (Single- / Dual-GNSS):
+
+| Größe | sensord_fusion | Larus |
+|---|---|---|
+| Rollwinkel | 0,2–0,4° / 0,1–0,2° | 0,1–1,2° |
+| Steuerkurs | 0,6–2,9° / 0,05–0,1° | 1,8–3,5° / 0,1–1,8° |
+| Wind | 0,3–1,5 / 0,25–0,6 m/s | 0,6–2,1 / 0,5–0,7 m/s |
+| Vario air1s (Single-GNSS) | Windenstart 0,21–0,24, gemischt 0,34–0,36, Strecke 0,32–0,34, starke Böen 0,68–0,82 m/s | 0,30–0,32; 0,67; 0,35–0,36; 0,31–0,38 m/s |
+
+Mit einer Antenne lag der Larus-Steuerkurs im ersten Flug 4–5° daneben, und
+sein Vario war schlechter (Grund für die Steuerkursbedingung in 11.3).
+
+**Steuerkursprüfung** (je neun Flüge Single- und Dual-GNSS): ohne Fehler
+höchstens 1,6° Abweichung, kein Fehlalarm. Zwei Antennen mit 10° Fehler:
+erkannt beim nächsten Kreisen (Windenstart 39 s nach Fehlerbeginn,
+Streckenflug beim nächsten Bart nach 380 s). Der gesendete Steuerkurs blieb
+auf 0,5° genau, weil das Filter die Werte schon einzeln verworfen hat;
+Larus übernahm den falschen Steuerkurs (4–9°) und ist für Steuerkurs und
+Wind deshalb nur Rückfall.
 
 ## 15. Herkunft der Verfahren und Literatur
 
