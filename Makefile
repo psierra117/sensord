@@ -69,6 +69,10 @@ $(ODIR)/larus/%.o: larus/%.c
 	mkdir -p $(dir $@)
 	$(CC) -c -o $@ $< $(CFLAGS) -O2 $(LARUS_INC) -w
 
+# version in the logs of sensord_fusion: the tag if there is one, else the
+# commit (the classic "git describe" is empty in a repository without tags)
+FUSION_VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo unknown)
+
 # the fusion objects record their headers (-MMD): a changed struct in a
 # header rebuilds every object that uses it
 $(ODIR)/fusion/larus_nav.o: fusion/larus_nav.cpp
@@ -77,7 +81,7 @@ $(ODIR)/fusion/larus_nav.o: fusion/larus_nav.cpp
 
 $(ODIR)/fusion/%.o: fusion/%.c
 	mkdir -p $(ODIR)/fusion
-	$(CC) -MMD -MP -DVERSION_GIT=\"$(GIT_VERSION)\" -I. -c -o $@ $< $(CFLAGS)
+	$(CC) -MMD -MP -DVERSION_GIT=\"$(FUSION_VERSION)\" -I. -c -o $@ $< $(CFLAGS)
 
 -include $(wildcard $(ODIR)/fusion/*.d)
 
@@ -143,10 +147,10 @@ clean:
 test_usb_gnss: tools/test_usb_gnss.c fusion/usb_gnss.c fusion/usb_gnss.h
 	$(CC) -std=gnu11 -Wall -Wextra -O2 -o $@ tools/test_usb_gnss.c fusion/usb_gnss.c -lm
 
-# own receiver on a PC: start time with and without aiding (host tool)
 test_plane: tools/test_plane.c fusion/plane.c fusion/plane.h
 	$(CC) -std=gnu11 -Wall -Wextra -O2 -o $@ tools/test_plane.c fusion/plane.c
 
+# own receiver on a PC: start time with and without aiding (host tool)
 gnss_live: tools/gnss_live.c fusion/usb_gnss.c fusion/usb_gnss.h
 	$(CC) -std=gnu11 -Wall -Wextra -O2 -o $@ tools/gnss_live.c fusion/usb_gnss.c -lm
 

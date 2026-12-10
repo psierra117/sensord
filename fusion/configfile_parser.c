@@ -67,8 +67,12 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 				if((!(line[0] == '#')) && (!(line[0] == '\n')))
 				{
 
-					// get first config tag
-					sscanf(line, "%19s", tmp);
+					// get first config tag; a line of blanks only (or the
+					// empty line of a file with CR LF line ends) has none
+					// and must not repeat the tag of the line before
+					tmp[0] = '\0';
+					if (sscanf(line, "%19s", tmp) != 1)
+						continue;
 
 					// check for output of POV_E sentence
 					if (strcmp(tmp,"output_POV_E") == 0)

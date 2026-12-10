@@ -60,6 +60,8 @@
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <strings.h>
 #include <sys/time.h>
 #include <arpa/inet.h>
 #include <syslog.h>
@@ -132,7 +134,7 @@ static bool xcs_overload_sent;      // OpenSoar: the host sends the overload
 static float aoa_coeff_config;
 // aircraft of XCSoar/OpenSoar (fusion_plane): mass, water, wing area
 static t_plane plane;
-static const char *const plane_dirs[] = { "/home/root/data/XCSoarData", "/home/root/data/OpenSoarData", NULL };
+#define MAIN_APP_FILE "/boot/config.uEnv"
 static void xcsoar_setting(const char *line, void *ctx);
 
 // outside air temperature and humidity (optional sensor): last reading,
@@ -144,6 +146,8 @@ static int vario_used(void);
 
 // SIGHUP: re-read the vario source (vario_fusion classic|fusion|larus) from the config file
 static volatile sig_atomic_t reload_requested = 0;
+// SIGTERM (systemctl stop, shutdown): close the logs, then exit
+static volatile sig_atomic_t terminate_requested = 0;
 // SIGUSR1: start the six position accelerometer calibration,
 // SIGUSR2: measure the mounting on the ground,
 // SIGRTMIN+1: magnetometer ground calibration (sensord-fusion-imucal)
@@ -306,6 +310,12 @@ static void sighupHandler(int sig_num)
 	reload_requested = 1;
 }
 
+static void sigtermHandler(int sig_num)
+{
+	(void)sig_num;
+	terminate_requested = 1;
+}
+
 static void sigusrHandler(int sig_num)
 {
 	if (sig_num == SIGUSR1)
@@ -326,7 +336,7 @@ static void sigusrHandler(int sig_num)
 static void reload_vario_source(void)
 {
 	FILE *fp;
-	char line[70], key[20], mode[8];
+	char line[256], key[20], mode[8];
 	int source = VARIO_CLASSIC, nav = NAV_FUSION;
 
 	reload_requested = 0;
@@ -338,7 +348,7 @@ static void reload_vario_source(void)
 		return;
 	}
 	while (fgets(line, sizeof(line), fp) != NULL) {
-		if (sscanf(line, "%19s %7s", key, mode) != 2)
+		if (line[0] == '#' || sscanf(line, "%19s %7s", key, mode) != 2)
 			continue;
 		if (strcmp(key, "vario_fusion") == 0)
 			source = vario_source_parse(mode);
@@ -756,6 +766,42 @@ static void apply_ballast(void)
  * Aircraft from the XCSoar/OpenSoar profile: at the start and every 10 s
  * on the ground (a new plane chosen in XCSoar); in flight it stays.
  */
+/*
+ * Data directory of the application the OpenVario starts
+ * (main_app=xcsoar|OpenSoar in /boot/config.uEnv): there the profile with
+ * the plane is looked for, and "raw_log auto" writes there. Not known:
+ * both, the most recently changed profile counts (raw log: XCSoarData).
+ * Without this a profile of the other application, changed later, would be
+ * taken.
+ */
+static const char *const *app_data_dirs(void)
+{
+	static const char *const xcsoar[] = { "/home/root/data/XCSoarData", NULL };
+	static const char *const opensoar[] = { "/home/root/data/OpenSoarData", NULL };
+	static const char *const both[] = { "/home/root/data/XCSoarData", "/home/root/data/OpenSoarData", NULL };
+	const char *const *dirs = both;
+	char line[160];
+	FILE *f = fopen(MAIN_APP_FILE, "r");
+
+	if (f == NULL)
+		return both;
+	while (fgets(line, sizeof(line), f) != NULL) {
+		const char *v = line + strspn(line, " \t");
+
+		if (strncmp(v, "main_app=", 9) != 0)
+			continue;
+		v += 9;
+		if (*v == '"' || *v == '\'')
+			v++;
+		if (strncasecmp(v, "opensoar", 8) == 0)
+			dirs = opensoar;
+		else if (strncasecmp(v, "xcsoar", 6) == 0)
+			dirs = xcsoar;
+	}
+	fclose(f);
+	return dirs;
+}
+
 static void plane_step(bool on_ground)
 {
 	static unsigned timer;
@@ -767,7 +813,7 @@ static void plane_step(bool on_ground)
 	if (!on_ground && plane.valid)
 		return;
 	if (strcmp(config.plane, "auto") == 0) {
-		changed = plane_load(&plane, plane_dirs);
+		changed = plane_load(&plane, app_data_dirs());
 	} else {
 		t_plane n;
 		plane_read(&n, config.plane, NULL);
@@ -779,6 +825,9 @@ static void plane_step(bool on_ground)
 	plane_describe(&plane, d, sizeof(d));
 	fprintf(stderr, "%s%s\n", d, plane.valid && config.glider_mass > 0.0f ?
 		" (fusion_mass in sensord.conf wins)" : "");
+	if (plane.profile[0] != '\0')
+		fprintf(stderr, "Plane: profile %s%s%s\n", plane.profile, plane.file[0] ? ", plane file " : "",
+			plane.file);
 	if (plane.valid && plane.polar_v[0] > 0.0f)
 		fprintf(stderr, "Plane: polar %.0f km/h %.2f m/s, %.0f km/h %.2f m/s, %.0f km/h %.2f m/s "
 			"at %.0f kg (not used by the filters yet)\n",
@@ -1517,6 +1566,18 @@ static void fusion_step(int static_updated, int reject)
 	vf_update_dynamic(&fusion, dynamic_sensor.p * 100.0f);
 }
 
+/* free space of the raw log directory (MB), < 0: not known */
+#define RAW_LOG_MIN_MB  300     // below: no raw log is started
+#define RAW_LOG_STOP_MB 100     // below: a running raw log is stopped
+static long raw_log_free_mb(void)
+{
+	struct statvfs v;
+
+	if (statvfs(config.raw_log_dir, &v) != 0)
+		return -1;
+	return (long)((unsigned long long)v.f_bavail * v.f_frsize / (1024ULL * 1024ULL));
+}
+
 /**
 * @brief Write one line of raw sensor data (config: raw_log)
 *
@@ -1567,10 +1628,27 @@ static void write_raw_log(int meas_counter, int reject)
 
 	// flush about once per second
 	if (++lines >= 80) {
+		static int seconds = 0;
+
 		fflush(fp_rawlog);
 		if (fp_rawgnss != NULL)
 			fflush(fp_rawgnss);
 		lines = 0;
+		// once a minute: XCSoar needs the rest of the data partition
+		if (++seconds >= 60) {
+			long mb = raw_log_free_mb();
+
+			seconds = 0;
+			if (mb >= 0 && mb < RAW_LOG_STOP_MB) {
+				fprintf(stderr, "Raw log: stopped, only %ld MB free in %s (delete old logs)\n",
+					mb, config.raw_log_dir);
+				fclose(fp_rawlog);
+				fp_rawlog = NULL;
+				if (fp_rawgnss != NULL)
+					fclose(fp_rawgnss);
+				fp_rawgnss = NULL;
+			}
+		}
 	}
 }
 
@@ -1633,7 +1711,7 @@ static void msglog_file(const char *title, const char *path)
 		return;
 	fprintf(fp_msglog, "# ---- %s (%s)\n", title, path);
 	while (fgets(line, sizeof(line), f) != NULL) {
-		if (line[0] == '#' || line[0] == '\n')
+		if (line[0] == '#' || line[strspn(line, " \t\r\n")] == '\0')
 			continue;       // comments of sensord.conf: not needed
 		fputs("# ", fp_msglog);
 		fputs(line, fp_msglog);
@@ -1674,9 +1752,13 @@ static void msglog_gnss_time(double unix_time, const char *source)
  */
 static void msglog_status_changes(void)
 {
-	static const char *const keys[] = { "GNSS source:", "Vario:", "Nav source:", "Attitude:",
+	// take-off and landing ("Flight:"), what is used and sent, the state
+	// of IMU and calibration. Of the heading check only the result: its
+	// line also holds the offset and an age, which change all the time.
+	static const char *const keys[] = { "Flight:", "GNSS source:", "Vario:", "Nav source:", "Attitude:",
 					    "Heading:", "Wind:", "Larus:", "Magnetometer:",
-					    "Heading check:", "Two antennas:", "XCSoar device A:" };
+					    "Heading check (GNSS vectors):", "Two antennas:",
+					    "XCSoar device A", "IMU:", "Accelerometer:", "Mounting:" };
 	static char last[sizeof(keys) / sizeof(keys[0])][160];
 	char line[200];
 	FILE *f;
@@ -1688,10 +1770,15 @@ static void msglog_status_changes(void)
 		line[strcspn(line, "\n")] = '\0';
 		for (k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
 			size_t n = strlen(keys[k]);
+			char what[sizeof(last[k])];
+
 			if (strncmp(line, keys[k], n) != 0)
 				continue;
-			if (strncmp(line + n, last[k], sizeof(last[k])) != 0) {
-				snprintf(last[k], sizeof(last[k]), "%s", line + n);
+			snprintf(what, sizeof(what), "%s", line + n);
+			if (strncmp(keys[k], "Heading check", 13) == 0)
+				what[strcspn(what, ",")] = '\0';
+			if (strcmp(what, last[k]) != 0) {
+				memcpy(last[k], what, sizeof(what));
 				fprintf(stderr, "Status: %s\n", line);
 			}
 			break;
@@ -1700,44 +1787,123 @@ static void msglog_status_changes(void)
 	fclose(f);
 }
 
-static void open_raw_log(void)
+/* the directory of the logs, with its parents (as mkdir -p) */
+static void make_dirs(const char *dir)
 {
-	char filename[PATH_MAX];
-	char stamp[32];
+	char path[PATH_MAX];
+	char *c;
+
+	snprintf(path, sizeof(path), "%s", dir);
+	for (c = path + 1; *c; c++)
+		if (*c == '/') {
+			*c = '\0';
+			mkdir(path, 0755);
+			*c = '/';
+		}
+	mkdir(path, 0755);
+}
+
+/*
+ * Name of the logs of this run without extension:
+ * <raw_log>/sensord-raw-<system time>[-n]. The OpenVario has no battery
+ * clock: after each switch-on the system time may start at the same value,
+ * so a name in use gets a number instead of replacing the earlier flight.
+ */
+static char log_base[PATH_MAX];
+
+static bool log_base_name(void)
+{
+	char stamp[32], name[PATH_MAX + 16];
+	static const char *const ext[] = { ".csv", ".log", ".gnss.csv" };
 	time_t t = time(NULL);
 	struct tm tm;
+	long mb;
+	int n;
+	size_t e;
 
 	if (config.raw_log_dir[0] == '\0')
-		return;
-
+		return false;
+	make_dirs(config.raw_log_dir);
+	mb = raw_log_free_mb();
+	if (mb >= 0 && mb < RAW_LOG_MIN_MB) {
+		fprintf(stderr, "Raw log: not started, only %ld MB free in %s (delete old logs)\n", mb,
+			config.raw_log_dir);
+		return false;
+	}
 	localtime_r(&t, &tm);
 	strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
-	snprintf(filename, sizeof(filename), "%s/sensord-raw-%s.gnss.csv", config.raw_log_dir, stamp);
+	for (n = 1; n < 1000; n++) {
+		bool used = false;
+
+		if (n == 1)
+			snprintf(log_base, sizeof(log_base), "%s/sensord-raw-%s", config.raw_log_dir, stamp);
+		else
+			snprintf(log_base, sizeof(log_base), "%s/sensord-raw-%s-%d", config.raw_log_dir, stamp, n);
+		for (e = 0; e < sizeof(ext) / sizeof(ext[0]); e++) {
+			snprintf(name, sizeof(name), "%s%s", log_base, ext[e]);
+			if (access(name, F_OK) == 0)
+				used = true;
+		}
+		if (!used)
+			return true;
+	}
+	log_base[0] = '\0';
+	return false;
+}
+
+/*
+ * The message log, opened before the sensors are set up: what is found
+ * and calibrated at the start is in it too (the journal of the OpenVario
+ * is lost when it is switched off).
+ */
+static void open_msg_log(void)
+{
+	static const cookie_io_functions_t tee = { .write = msglog_write };
+	char filename[PATH_MAX + 16];
+	FILE *s;
+
+	if (!log_base_name())
+		return;
+	snprintf(filename, sizeof(filename), "%s.log", log_base);
+	fp_msglog = fopen(filename, "w");
+	if (fp_msglog == NULL) {
+		fprintf(stderr, "Cannot open message log %s: %s\n", filename, strerror(errno));
+		return;
+	}
+	fprintf(fp_msglog, "# sensord_fusion messages, version %s; columns: monotonic s (as in the\n"
+		"# raw log), system time UTC (may be wrong before GNSS time), message.\n"
+		"# \"Clock:\" lines give the GNSS time (UTC) at a monotonic time,\n"
+		"# \"Status:\" lines each change of what is used and sent.\n", VERSION_GIT);
+	msglog_file("configuration", config_filename);
+	s = fopencookie(NULL, "w", tee);
+	if (s != NULL) {
+		setvbuf(s, NULL, _IOLBF, 0);
+		stderr = s;
+	}
+}
+
+static void open_raw_log(void)
+{
+	char filename[PATH_MAX + 16];
+
+	if (log_base[0] == '\0')
+		return;
+	if (fp_msglog != NULL) {
+		char aid[PATH_MAX];
+
+		// as in use now (the sensorboard may have replaced the file)
+		msglog_file("IMU calibration", imu_cal_name);
+		config_derived_name(aid, sizeof(aid), ".gnss");
+		msglog_file("GNSS aiding (two antennas: dualflip)", aid);
+		fflush(fp_msglog);
+	}
+	snprintf(filename, sizeof(filename), "%s.gnss.csv", log_base);
 	fp_rawgnss = fopen(filename, "w");
 	if (fp_rawgnss != NULL) {
 		setvbuf(fp_rawgnss, NULL, _IOFBF, 16384);
 		fprintf(fp_rawgnss, "t_mono_s,lat,lon,h_msl,h_ell,vn,ve,vd,sacc,hacc,num_sv,fix,dgnss_heading\n");
 	}
-	snprintf(filename, sizeof(filename), "%s/sensord-raw-%s.log", config.raw_log_dir, stamp);
-	fp_msglog = fopen(filename, "w");
-	if (fp_msglog != NULL) {
-		static const cookie_io_functions_t tee = { .write = msglog_write };
-		FILE *s = fopencookie(NULL, "w", tee);
-		char cal[PATH_MAX];
-
-		fprintf(fp_msglog, "# sensord_fusion messages, version %s; columns: monotonic s (as in the\n"
-			"# raw log), system time UTC (may be wrong before GNSS time), message.\n"
-			"# \"Clock:\" lines give the GNSS time (UTC) at a monotonic time.\n", VERSION_GIT);
-		msglog_file("configuration", config_filename);
-		msglog_file("IMU calibration", imu_cal_name);
-		config_derived_name(cal, sizeof(cal), ".gnss");
-		msglog_file("GNSS aiding (two antennas: dualflip)", cal);
-		if (s != NULL) {
-			setvbuf(s, NULL, _IOLBF, 0);
-			stderr = s;
-		}
-	}
-	snprintf(filename, sizeof(filename), "%s/sensord-raw-%s.csv", config.raw_log_dir, stamp);
+	snprintf(filename, sizeof(filename), "%s.csv", log_base);
 
 	fp_rawlog = fopen(filename, "w");
 	if (fp_rawlog == NULL) {
@@ -2077,6 +2243,31 @@ static void temperature_measurement_handler(void)
  * sensord measures only while XCSoar is connected on port 4353): device A
  * is connected and reconnected in the loop (heading_wind_step).
  */
+/* SIGTERM: keep what was learned, close the logs */
+static void terminate(void)
+{
+	fprintf(stderr, "Terminating (SIGTERM)\n");
+	if (larus_guard.running)
+		larus_nav_save();
+	if (heading_wind_on() && fusion_active && fusion.kf_init)
+		m3_store(&mag3d, &heading_wind, &imu_cal);
+	if (imu_cal.dirty && imu_cal_name[0] != '\0')
+		imu_cal_save(&imu_cal, imu_cal_name);
+	if (fp_rawlog != NULL)
+		fclose(fp_rawlog);
+	if (fp_rawgnss != NULL)
+		fclose(fp_rawgnss);
+	if (fp_msglog != NULL) {
+		FILE *f = fp_msglog;
+
+		fflush(stderr);
+		fp_msglog = NULL;
+		fclose(f);
+	}
+	sync();
+	exit(EXIT_SUCCESS);
+}
+
 static void measurement_loop(void)
 {
 	int j = 0;
@@ -2093,6 +2284,8 @@ static void measurement_loop(void)
 		larus_output();
 		if (reload_requested)
 			reload_vario_source();
+		if (terminate_requested)
+			terminate();
 	}
 }
 
@@ -2169,6 +2362,9 @@ int main (int argc, char **argv) {
 		cfgfile_parser(fp_config, &static_sensor, &tep_sensor, &dynamic_sensor, &voltage_sensor, &temp_sensor, &imu_sensor, &fusion, &config);
 		fclose(fp_config);
 	}
+	// raw_log auto: where the data export of the application in use finds it
+	if (strcmp(config.raw_log_dir, "auto") == 0)
+		snprintf(config.raw_log_dir, sizeof(config.raw_log_dir), "%s/sensord-logs", app_data_dirs()[0]);
 	setup_imu_rotation();
 	hw_init(&heading_wind);
 	if (config.gnss_latency > 0.0f)
@@ -2208,6 +2404,8 @@ int main (int argc, char **argv) {
 	sigaction(SIGUSR1, &sigact, NULL);
 	sigaction(SIGUSR2, &sigact, NULL);
 	sigaction(SIGRTMIN + 1, &sigact, NULL);
+	sigact.sa_handler = sigtermHandler;
+	sigaction(SIGTERM, &sigact, NULL);
 
 	// check if we are a daemon or stay in foreground
 	if (g_foreground)
@@ -2270,6 +2468,9 @@ int main (int argc, char **argv) {
 
 	// ignore SIGPIPE
 	signal(SIGPIPE, SIG_IGN);
+
+	// messages from here on also into the .log next to the raw log
+	open_msg_log();
 
 	// get config from EEPROM
 	// open eeprom object

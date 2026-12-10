@@ -155,24 +155,31 @@ bool plane_load(t_plane *p, const char *const *data_dirs)
 	t_plane n;
 	int d;
 
-	// the most recently changed profile of XCSoar or OpenSoar
+	// the most recently changed profile of XCSoar or OpenSoar: in the
+	// folder "profiles" (XCSoar 7.46) or in the data directory itself
+	// (OpenSoar 7.44, XCSoar before 7.46)
 	for (d = 0; data_dirs[d] != NULL; d++) {
-		char pat[600];
-		glob_t gl;
-		size_t i;
+		static const char *const where[] = { "/profiles", "" };
+		size_t w;
 
-		snprintf(pat, sizeof(pat), "%s/*.prf", data_dirs[d]);
-		if (glob(pat, 0, NULL, &gl) != 0)
-			continue;
-		for (i = 0; i < gl.gl_pathc; i++) {
-			time_t t = mtime(gl.gl_pathv[i]);
-			if (t > best_t) {
-				best_t = t;
-				snprintf(best, sizeof(best), "%s", gl.gl_pathv[i]);
-				snprintf(best_dir, sizeof(best_dir), "%s", data_dirs[d]);
+		for (w = 0; w < sizeof(where) / sizeof(where[0]); w++) {
+			char pat[600];
+			glob_t gl;
+			size_t i;
+
+			snprintf(pat, sizeof(pat), "%s%s/*.prf", data_dirs[d], where[w]);
+			if (glob(pat, 0, NULL, &gl) != 0)
+				continue;
+			for (i = 0; i < gl.gl_pathc; i++) {
+				time_t t = mtime(gl.gl_pathv[i]);
+				if (t > best_t) {
+					best_t = t;
+					snprintf(best, sizeof(best), "%s", gl.gl_pathv[i]);
+					snprintf(best_dir, sizeof(best_dir), "%s", data_dirs[d]);
+				}
 			}
+			globfree(&gl);
 		}
-		globfree(&gl);
 	}
 	if (best[0] == '\0' || !plane_path(best, best_dir, xcp, sizeof(xcp))) {
 		bool changed = p->valid || strcmp(p->profile, best) != 0;

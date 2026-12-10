@@ -93,6 +93,16 @@ int main(void)
 	CHECK(plane_load(&pl, dirs) && !pl.valid, "newest profile has no plane: none");
 	plane_describe(&pl, s, sizeof(s)); printf("  %s\n", s);
 
+	/* XCSoar 7.46 keeps the profiles in the folder "profiles" */
+	sleep(1);
+	snprintf(p, sizeof(p), "%s/profiles", dir);
+	mkdir(p, 0755);
+	snprintf(p, sizeof(p), "%s/profiles/default.prf", dir);
+	put(p, "CrewWeightTemplate=\"75\"\nPlanePath=\"%LOCAL_PATH%\\\\planes\\\\D-0000.xcp\"\n");
+	CHECK(plane_load(&pl, dirs) && pl.valid && fabsf(pl.mass - 310.0f) < 0.01f,
+	      "profile in the folder profiles (XCSoar 7.46) found");
+	plane_describe(&pl, s, sizeof(s)); printf("  %s\n", s);
+
 	printf(fails ? "SOME FAILED\n" : "ALL OK\n");
 	return fails != 0;
 }
