@@ -373,7 +373,7 @@ geglättet.
 10 Hz):
 
 ```
-α = c_α · (−f_z) / q,       c_α = m / (S · c_Lα)   (Konfiguration fusion_aoa_coeff, Standard 6 kg/m²)
+α = c_α · (−f_z) / q,       c_α = m / (S · c_Lα)   (m, S aus der Flugzeugdatei, c_Lα = 5,5/rad; sonst fusion_aoa_coeff, Standard 6 kg/m²)
 ```
 
 begrenzt auf ±0,3 rad. Mit Wasserballast aus XCSoar wird c_α mit der
@@ -943,8 +943,11 @@ Steuerkurs und Wind in jedem Lauf genauer.
 
 Gelesen wird `$PLARS,H,<Schlüssel>,<Wert>` (MC, BAL, BUGS, QNH). BAL
 senden XCSoar 7.46 und OpenSoar 7.46 als Anteil des Wasserballasts 0–1 mit
-drei Nachkommastellen (umgerechnet mit `fusion_mass` und
-`fusion_ballast_max`). OpenSoar 7.44 sandte die Überladung 1,00–1,60 mit
+drei Nachkommastellen, umgerechnet mit Masse und Wasser aus der
+Flugzeugdatei (`fusion/plane.c`: `PlanePath` des zuletzt geänderten
+Profils, `PlaneEmptyMass` + `CrewWeightTemplate` (Standard 90 kg) wie
+XCSoar, `MaxBallast`, `WingArea`; Vorrang haben `fusion_mass`,
+`fusion_ballast_max`, `fusion_aoa_coeff` aus `sensord.conf`). OpenSoar 7.44 sandte die Überladung 1,00–1,60 mit
 zwei Nachkommastellen; sie wird weiter erkannt und direkt verwendet (Werte
 über 1, den Wert 1 unterscheidet die Zahl der Nachkommastellen). `CIR`
 (Vario/Sollfahrt) wird ignoriert. Die Polare sendet keiner der beiden

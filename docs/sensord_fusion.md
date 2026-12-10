@@ -105,12 +105,37 @@ Alle Daten gehen über Gerät A (Larus-Treiber, Port 8880):
 Zurück kommt `$PLARS,H,…`: MacCready, Wasserballast, Mücken, QNH.
 sensord_fusion verwendet den **Ballast** für die Anstellwinkel-Schätzung und
 zeigt die übrigen Werte im Status. XCSoar und OpenSoar senden den Ballast
-als Anteil der Tankfüllung; dafür sind `fusion_mass` und
-`fusion_ballast_max` nötig (Abschnitt 8).
+als Anteil der Tankfüllung. Masse und Wasser bei vollem Tank liest
+sensord_fusion aus der Flugzeugdatei von XCSoar bzw. OpenSoar (1.5).
 
 Nicht verfügbare Größen werden weggelassen. XCSoar bezieht sie dann von einem
 anderen Gerät (Position vom FLARM) oder berechnet sie selbst (Wind im
 Kreisflug).
+
+### 1.5 Flugzeug
+
+sensord_fusion liest das Flugzeug, mit dem XCSoar oder OpenSoar fliegt
+(Konfiguration → Flugzeug), aus dessen Flugzeugdatei
+(`.xcp` in `data/XCSoarData/planes` bzw. `Planes`). Verwendet werden:
+
+| Wert in der Flugzeugdatei | Verwendung |
+|---|---|
+| Leermasse + Pilotengewicht des Profils | Masse ohne Wasser (wie in XCSoar; ohne Leermasse die Bezugsmasse der Polare) |
+| Wasserballast (max.) | Wasser bei vollem Tank, für den Ballast aus XCSoar |
+| Flügelfläche | Anstellwinkel-Schätzung |
+| Polare | wird gelesen und im Log festgehalten, von den Filtern noch nicht verwendet |
+
+- Maßgeblich ist das zuletzt geänderte Profil (`*.prf`) im Datenordner von
+  XCSoar oder OpenSoar; auf dem OpenVario gibt es meist nur eines.
+- Gelesen wird beim Start und am Boden alle 10 s; ein in XCSoar
+  gewechseltes Flugzeug gilt also nach spätestens 10 s. Im Flug bleibt es
+  fest.
+- Leermasse, Wasserballast und Flügelfläche müssen in der Flugzeugdatei
+  stimmen. Steht dort Wasserballast 0, wird ein in XCSoar eingestellter
+  Ballast nicht berücksichtigt.
+- Die Statuszeile `Plane` zeigt, was gilt. Ohne Flugzeugdatei oder mit
+  `fusion_mass` in `sensord.conf` gelten die Werte aus `sensord.conf`
+  (Abschnitt 8).
 
 ## 2. Installation
 
@@ -222,8 +247,8 @@ nimmt sensord_fusion nur am Boden an (Fahrt unter etwa 30 km/h); die
 Kalibrierung zeigt keinen laufenden Fortschritt, dafür „IMU cal. status“
 erneut wählen.
 
-Den Ballast sendet OpenSoar wie XCSoar als Anteil; `fusion_mass` und
-`fusion_ballast_max` werden auch hier gebraucht.
+Den Ballast sendet OpenSoar wie XCSoar als Anteil; Masse und Wasser kommen
+wie bei XCSoar aus der Flugzeugdatei (1.5).
 
 ## 4. Eigener GNSS-Empfänger am USB (optional)
 
@@ -422,6 +447,7 @@ Das Fenster schließt Enter (OK).
 | `IMU` | ok · keine Daten · Lage im Panel noch nicht erkannt |
 | `Accelerometer` | kalibriert (6 Seiten) · nicht kalibriert |
 | `Mounting` | Bodenmessung · nicht gemessen (Brett als waagerecht angenommen) |
+| `Plane` | Kennzeichen, Typ, Masse ohne Wasser, Wasser, Flügelfläche · „no plane file in the profile“ · „from sensord.conf“ |
 | `XCSoar` | MC, Ballast, Mücken, QNH, wie von XCSoar gesendet |
 | `Outside air` | Außentemperatur (nur mit Sensor) |
 | `Nav source` | Fusion (selected) · Larus (selected) · „Larus selected, sending Fusion“ mit Grund |
@@ -655,8 +681,9 @@ keine Änderung nötig.
 | `mag_3d on\|off` | on | 3D-Kalibrierung des Magnetometers im Kreisflug (6.4) |
 | `imu_autocal on\|off` | on | Selbstkalibrierung ohne Befehl (sechs Seiten, Roll-Versatz) |
 | `imu_require_cal on\|off` | on | Lage und Wind erst nach der Kalibrierung des Beschleunigungssensors |
-| `fusion_aoa_coeff` | 6.0 | Flugzeugmasse / (Flügelfläche · 5,5) in kg/m², ohne Wasser; ±25 % sind tolerierbar |
-| `fusion_mass`, `fusion_ballast_max` | aus | Masse ohne Wasser und Wasser bei 100 % in kg; damit wird der Ballast aus XCSoar bzw. OpenSoar verwendet |
+| `fusion_plane auto\|off\|<datei.xcp>` | `auto` | Flugzeug aus der Flugzeugdatei von XCSoar/OpenSoar (1.5) |
+| `fusion_aoa_coeff` | aus der Flugzeugdatei, sonst 6.0 | Flugzeugmasse / (Flügelfläche · 5,5) in kg/m², ohne Wasser; ±25 % sind tolerierbar |
+| `fusion_mass`, `fusion_ballast_max` | aus der Flugzeugdatei | Masse ohne Wasser und Wasser bei 100 % in kg; hier eingetragen gelten sie statt der Flugzeugdatei |
 | `fusion_tek 1.0\|off` | 1.0 | TEK-Kompensationsfaktor, `off` = ohne TEK-Druck |
 | `fusion_output_tau` | 0.5 | Glättung des Varios in s |
 | `gnss_latency` | 0.3 | Startwert der GPS-Verzögerung in s (wird gelernt) |
@@ -684,8 +711,8 @@ sensord`).
 - **Erdfeldmodell:** deckt acht Gebiete ab; außerhalb misst die
   Magnetometer-Bodenkalibrierung nur den waagerechten Anteil.
 - **Larus-Treiber:** XCSoar 7.46 nimmt nur den Mittelwind; sensord_fusion
-  sendet nur diesen. XCSoar sendet den Ballast als Anteil, daher
-  `fusion_mass` und `fusion_ballast_max`.
+  sendet nur diesen. Die Polare überträgt der Treiber nicht; sensord_fusion
+  liest Masse, Wasser und Flügelfläche aus der Flugzeugdatei (1.5).
 - **OpenSoar:** Bedienung über das Schnellmenü ist am Gerät noch nicht
   erprobt.
 - **Bekannte Schwächen:** Nickfehler beim Anrollen (verschwindet im

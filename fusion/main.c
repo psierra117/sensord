@@ -36,6 +36,7 @@
 #include "larus_guard.h"
 #include "mag_ground.h"
 #include "mag3d.h"
+#include "plane.h"
 #include "configfile_parser.h"
 #include "vario.h"
 #include "AirDensity.h"
@@ -129,6 +130,9 @@ static float xcs_mc = -1.0f, xcs_ballast = -1.0f, xcs_bugs = -1.0f, xcs_qnh = -1
 static float xcs_overload = 1.0f;   // mass with water / mass without
 static bool xcs_overload_sent;      // OpenSoar: the host sends the overload
 static float aoa_coeff_config;
+// aircraft of XCSoar/OpenSoar (fusion_plane): mass, water, wing area
+static t_plane plane;
+static const char *const plane_dirs[] = { "/home/root/data/XCSoarData", "/home/root/data/OpenSoarData", NULL };
 static void xcsoar_setting(const char *line, void *ctx);
 
 // outside air temperature and humidity (optional sensor): last reading,
@@ -725,6 +729,64 @@ static void gnss_line(const char *line, void *ctx)
  * (needs fusion_mass and fusion_ballast_max); MacCready, bugs and QNH are
  * only shown in the status.
  */
+/* mass without water and water at 100 %: sensord.conf wins over the plane */
+static float glider_mass(void)
+{
+	return config.glider_mass > 0.0f ? config.glider_mass : plane.valid ? plane.mass : 0.0f;
+}
+
+static float ballast_max(void)
+{
+	return config.glider_mass > 0.0f ? config.ballast_max : plane.valid ? plane.ballast_max : 0.0f;
+}
+
+/* angle of attack model from the masses and the ballast fraction */
+static void apply_ballast(void)
+{
+	float base = aoa_coeff_config;
+
+	if (!config.aoa_coeff_set && plane.valid)
+		base = plane_aoa_coeff(&plane);
+	if (!xcs_overload_sent && xcs_ballast >= 0.0f)
+		xcs_overload = glider_mass() > 0.0f ? 1.0f + xcs_ballast * ballast_max() / glider_mass() : 1.0f;
+	fusion.aoa_coeff = base * xcs_overload;
+}
+
+/*
+ * Aircraft from the XCSoar/OpenSoar profile: at the start and every 10 s
+ * on the ground (a new plane chosen in XCSoar); in flight it stays.
+ */
+static void plane_step(bool on_ground)
+{
+	static unsigned timer;
+	char d[200];
+	bool changed;
+
+	if (strcmp(config.plane, "off") == 0 || timer++ % 800 != 0)
+		return;
+	if (!on_ground && plane.valid)
+		return;
+	if (strcmp(config.plane, "auto") == 0) {
+		changed = plane_load(&plane, plane_dirs);
+	} else {
+		t_plane n;
+		plane_read(&n, config.plane, NULL);
+		changed = n.file_mtime != plane.file_mtime || n.valid != plane.valid;
+		plane = n;
+	}
+	if (!changed)
+		return;
+	plane_describe(&plane, d, sizeof(d));
+	fprintf(stderr, "%s%s\n", d, plane.valid && config.glider_mass > 0.0f ?
+		" (fusion_mass in sensord.conf wins)" : "");
+	if (plane.valid && plane.polar_v[0] > 0.0f)
+		fprintf(stderr, "Plane: polar %.0f km/h %.2f m/s, %.0f km/h %.2f m/s, %.0f km/h %.2f m/s "
+			"at %.0f kg (not used by the filters yet)\n",
+			plane.polar_v[0], plane.polar_w[0], plane.polar_v[1], plane.polar_w[1],
+			plane.polar_v[2], plane.polar_w[2], plane.polar_ref_mass);
+	apply_ballast();
+}
+
 static void xcsoar_setting(const char *line, void *ctx)
 {
 	char key[8];
@@ -755,8 +817,8 @@ static void xcsoar_setting(const char *line, void *ctx)
 				return;
 			overload = value;
 		} else if (value >= 0.0f && value <= 1.0f) {
-			if (config.glider_mass > 0.0f)
-				overload = 1.0f + value * config.ballast_max / config.glider_mass;
+			if (glider_mass() > 0.0f)
+				overload = 1.0f + value * ballast_max() / glider_mass();
 		} else {
 			return;
 		}
@@ -765,12 +827,12 @@ static void xcsoar_setting(const char *line, void *ctx)
 				fprintf(stderr, "Host: overload %.2f\n", overload);
 			else
 				fprintf(stderr, "Host: water ballast %.0f %%, overload %.3f%s\n", value * 100.0f,
-					overload, config.glider_mass > 0.0f ? "" : " (fusion_mass not set)");
+					overload, glider_mass() > 0.0f ? "" : " (no plane, fusion_mass not set)");
 		}
 		xcs_ballast = value;
 		xcs_overload_sent = overload_sent;
 		xcs_overload = overload;
-		fusion.aoa_coeff = aoa_coeff_config * xcs_overload;
+		apply_ballast();
 	}
 }
 
@@ -1176,6 +1238,16 @@ static void fusion_status_step(void)
 	fprintf(f, "Accelerometer: %s\n", imu_cal.acc_valid ? "calibrated (6 sides)" : "not calibrated");
 	fprintf(f, "Mounting: %s\n", !imu_cal.mount_valid ? "not measured (panel taken as level)" :
 		"ground measurement");
+	// aircraft (fusion_plane)
+	if (strcmp(config.plane, "off") != 0 || config.glider_mass > 0.0f) {
+		char d[200];
+		if (config.glider_mass > 0.0f)
+			snprintf(d, sizeof(d), "Plane: from sensord.conf, %.0f kg without water, water %.0f kg",
+				 config.glider_mass, config.ballast_max);
+		else
+			plane_describe(&plane, d, sizeof(d));
+		fprintf(f, "%s\n", d);
+	}
 	// settings from XCSoar ($PLARS)
 	if (xcs_overload_sent)
 		fprintf(f, "XCSoar: MC %.1f, overload %.2f, bugs %.0f %%, QNH %.1f\n", xcs_mc,
@@ -1867,6 +1939,7 @@ static void pressure_measurement_handler(void)
 			fusion_step(meas_counter & 1, reject);
 		heading_wind_step();
 		fusion_status_step();
+		plane_step(dynamic_sensor.p * 100.0f < IMU_CAL_GROUND_PA);
 	} else {
 
 		// read from sensor data from file if desired
@@ -2072,6 +2145,7 @@ int main (int argc, char **argv) {
 	config.xcsoar_port = 4353;
 	config.larus_port = 8880;
 	strcpy(config.gnss_usb, "auto");
+	strcpy(config.plane, "auto");
 	config.larus_nav = 1;
 	config.mag_3d = 1;
 	config.imu_autocal = 1;

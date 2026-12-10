@@ -194,6 +194,11 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 					if (strcmp(tmp,"gnss_usb") == 0)
 						sscanf(line, "%19s %47s", tmp, config->gnss_usb);
 
+					// aircraft from the XCSoar/OpenSoar plane file
+					// format: fusion_plane auto|off|[file.xcp]
+					if (strcmp(tmp,"fusion_plane") == 0)
+						sscanf(line, "%19s %159s", tmp, config->plane);
+
 					// USB GNSS (Single- or Dual-GNSS): the Larus
 					// navigator (default on)
 					// format: larus_nav [on|off]
@@ -276,7 +281,8 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 
 					// format: fusion_aoa_coeff [mass / (wing area * dCL/dalpha), kg/m^2]
 					if (strcmp(tmp,"fusion_aoa_coeff") == 0)
-						sscanf(line, "%19s %f", tmp, &fusion->aoa_coeff);
+						config->aoa_coeff_set =
+							sscanf(line, "%19s %f", tmp, &fusion->aoa_coeff) == 2;
 
 					// format: fusion_tek [k factor of the TEK probe | off]
 					if (strcmp(tmp,"fusion_tek") == 0)

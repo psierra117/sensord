@@ -86,6 +86,9 @@ wieder an.
 3. *Konfiguration → System → Language, Input → Events* (Experten-Modus):
    **`Fusion.xci`**. Damit hat das Schnellmenü (F1) am Ende die Einträge
    **Vario source**, **Nav source** und **Fusion Status**.
+4. *Konfiguration → Flugzeug*: das Flugzeug mit Leermasse, maximalem
+   Wasserballast und Flügelfläche anlegen und wählen, dazu das
+   Pilotengewicht. sensord_fusion liest diese Werte selbst (Anleitung 1.5).
 
 **OpenSoar:** Geräte und Wind genauso, dazu das Audio-Vario von OpenSoar
 einschalten und als Events **`FusionOpenSoar.xci`** wählen (liegt nach dem

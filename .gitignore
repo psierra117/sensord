@@ -9,3 +9,4 @@ sensord_fusion
 test_usb_gnss
 gnss_live
 __pycache__/
+test_plane

@@ -55,6 +55,8 @@ typedef struct {
 	int gnss_port;          // GNSS from XCSoar (NmeaOut device, 0 = off)
 	float gnss_latency;     // s, start value (adapted in flight)
 	char gnss_usb[48];      // own u-blox receiver: device, "auto" or "off"
+	char plane[160];        // aircraft: "auto" (XCSoar/OpenSoar profile), "off" or a .xcp file
+	bool aoa_coeff_set;     // fusion_aoa_coeff given in sensord.conf (wins over the plane)
 	char larus_nav;         // USB GNSS: Larus navigator for vario, attitude, heading, wind
 	char nav_source;        // NAV_FUSION or NAV_LARUS: attitude, heading and wind sent
 	char mag_3d;            // 3D magnetometer calibration of our heading filter (mag3d.h)
