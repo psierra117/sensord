@@ -45,7 +45,7 @@ typedef struct {
 	char output_POV_T;
 	char output_POV_H;
 	char output_POV_A_G;
-	char raw_log_dir[48];
+	char raw_log_dir[160];
 	char fusion_enabled;
 	char vario_source;      // VARIO_CLASSIC, VARIO_FUSION or VARIO_LARUS (vario_fusion)
 	int xcsoar_port;        // classic sensord only (OpenVario driver), not used here

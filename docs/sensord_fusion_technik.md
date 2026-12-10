@@ -175,8 +175,8 @@ führt zum Verwerfen des Satzes, nicht zum Warten.
 | `<config>.cal`, EEPROM 0x80 | Kalibrierung (Abschnitt 9.6) |
 | `<config>.gyro` | letzter guter Gyro-Nullpunkt |
 | `<config>.larus` | 3D-Magnetometer-Kalibrierung des Larus-Navigators |
-| `raw_log` (optional) | Rohdaten pro Durchlauf, Format für `fusion_replay` |
-| Systemjournal (stderr) | Ereignisse: Ausrichtung, Freigabe, Neustarts, Kalibrierungen, Verbindungen |
+| `raw_log` (optional) | `sensord-raw-<zeit>.csv`: Rohdaten pro Durchlauf, Format für `fusion_replay`, Zeit monoton (Kopfzeile `# clock:` mit der Systemzeit); `….gnss.csv`: eigener Empfänger 10 Hz; `….log`: alle Meldungen wie im Journal, je Zeile monotone Zeit und Systemzeit (UTC), am Anfang die wirksamen Zeilen von `sensord.conf`, `sensord.cal` und `sensord.gnss`; jede Änderung der Statuszeilen (GNSS source, Vario, Nav source, Attitude, Heading, Wind, Larus, Magnetometer, Heading check, Two antennas, Gerät A) als `Status:`; GNSS-Zeit (UTC) gegen die monotone Zeit als `Clock:` beim ersten Mal und alle 10 min, weil die Systemuhr ohne GNSS falsch gehen kann |
+| Systemjournal (stderr) | Ereignisse: Ausrichtung, Freigabe, Neustarts, Kalibrierungen, Verbindungen; auf dem OpenVario nur bis zum Ausschalten, deshalb mit `raw_log` zusätzlich in der `.log`-Datei |
 
 ## 4. Vorverarbeitung der Sensordaten
 

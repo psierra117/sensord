@@ -23,8 +23,9 @@
 
 #include <stdbool.h>
 #include <stdio.h>
+#include <limits.h>
 
-extern char config_filename[50];
+extern char config_filename[PATH_MAX];
 
 extern bool g_foreground;
 extern bool g_inetd;

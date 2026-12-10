@@ -77,6 +77,12 @@ static bool fusion_active = false;
 
 // raw sensor data log (config: raw_log)
 static FILE *fp_rawlog = NULL;
+// messages next to the raw log (<raw log>.log): everything sensord_fusion
+// writes to stderr, with time stamps, plus changes of the status
+static FILE *fp_msglog = NULL;
+static bool msglog_line_start = true;
+static void msglog_gnss_time(double unix_time, const char *source);
+static double msglog_clock_at = -1e9;  // monotonic s of the last GNSS time line
 // own receiver next to the raw log (<raw log>.gnss.csv, as simulate.py
 // --gnss10 writes it): fusion_replay -G replays our filters and Larus
 static FILE *fp_rawgnss = NULL;
@@ -696,6 +702,8 @@ static void gnss_line(const char *line, void *ctx)
 		if (pos)
 			gnss_position(lat, lon);
 		// start values for the own receiver (aiding)
+		if (time)
+			msglog_gnss_time(t, "FLARM RMC");
 		if (usb_gnss.device[0]) {
 			gnss_usb_hint(&usb_gnss, gnss_now, time, t, pos, lat, lon);
 			gnss_usb_hint(&usb_gnss2, gnss_now, time, t, pos, lat, lon);
@@ -930,6 +938,12 @@ static void usb_gnss_step(void)
 		return;
 	larus_gnss();
 	gnss_position(usb_gnss.fix.lat, usb_gnss.fix.lon);
+	if (fp_msglog != NULL) {
+		const t_gnss_fix *x = &usb_gnss.fix;
+		struct tm tm = { .tm_year = x->year - 1900, .tm_mon = x->month - 1, .tm_mday = x->day,
+				 .tm_hour = x->hour, .tm_min = x->min, .tm_sec = (int)x->sec };
+		msglog_gnss_time((double)timegm(&tm) + (x->sec - (int)x->sec), "USB GNSS");
+	}
 	if (fp_rawgnss != NULL) {
 		const t_gnss_fix *x = &usb_gnss.fix;
 		fprintf(fp_rawgnss, "%.6f,%.8f,%.8f,%.2f,%.2f,%.3f,%.3f,%.3f,%.2f,%.2f,%d,%d,", gnss_now,
@@ -1096,6 +1110,8 @@ static void imu_watchdog(void)
  * uses and sends right now. Written once a second, replaced atomically.
  */
 #define FUSION_STATUS "/run/sensord-fusion-status"
+
+static void msglog_status_changes(void);
 
 static void fusion_status_step(void)
 {
@@ -1280,6 +1296,7 @@ static void fusion_status_step(void)
 			gnss_loops / 80.0);
 	fclose(f);
 	rename(FUSION_STATUS ".tmp", FUSION_STATUS);
+	msglog_status_changes();
 }
 
 static void imu_cal_acc_step(void)
@@ -1485,9 +1502,135 @@ static void write_raw_log(int meas_counter, int reject)
 	}
 }
 
+static double mono_now(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
+/* "<monotonic s> <system time UTC> " at the start of each line */
+static void msglog_prefix(void)
+{
+	struct timespec rt;
+	struct tm tm;
+	char t[32];
+
+	clock_gettime(CLOCK_REALTIME, &rt);
+	gmtime_r(&rt.tv_sec, &tm);
+	strftime(t, sizeof(t), "%H:%M:%S", &tm);
+	fprintf(fp_msglog, "%.3f %s ", mono_now(), t);
+}
+
+/* stderr goes to the journal as before and into the .log file */
+static ssize_t msglog_write(void *cookie, const char *buf, size_t size)
+{
+	size_t i, start = 0;
+
+	(void)cookie;
+	if (write(STDERR_FILENO, buf, size) < 0) {
+		// journal not there: the file still gets it
+	}
+	if (fp_msglog == NULL)
+		return (ssize_t)size;
+	for (i = 0; i < size; i++) {
+		if (msglog_line_start) {
+			msglog_prefix();
+			msglog_line_start = false;
+		}
+		if (buf[i] == '\n') {
+			fwrite(buf + start, 1, i + 1 - start, fp_msglog);
+			start = i + 1;
+			msglog_line_start = true;
+		}
+	}
+	if (start < size)
+		fwrite(buf + start, 1, size - start, fp_msglog);
+	fflush(fp_msglog);
+	return (ssize_t)size;
+}
+
+/* a file copied into the .log (configuration, calibration) */
+static void msglog_file(const char *title, const char *path)
+{
+	char line[256];
+	FILE *f;
+
+	if (fp_msglog == NULL || path[0] == '\0' || (f = fopen(path, "r")) == NULL)
+		return;
+	fprintf(fp_msglog, "# ---- %s (%s)\n", title, path);
+	while (fgets(line, sizeof(line), f) != NULL) {
+		if (line[0] == '#' || line[0] == '\n')
+			continue;       // comments of sensord.conf: not needed
+		fputs("# ", fp_msglog);
+		fputs(line, fp_msglog);
+		if (line[strlen(line) - 1] != '\n')
+			fputc('\n', fp_msglog);
+	}
+	fclose(f);
+}
+
+/*
+ * GNSS time (UTC) against the monotonic clock of the raw log, at the first
+ * time and then every 10 min: the system clock of the OpenVario may be
+ * wrong (no RTC), the GNSS time is not
+ */
+static void msglog_gnss_time(double unix_time, const char *source)
+{
+	time_t sec;
+	struct tm tm;
+	char t[40];
+	double now;
+
+	if (fp_msglog == NULL || unix_time < 1.5e9)
+		return;
+	now = mono_now();
+	if (now - msglog_clock_at < 600.0)
+		return;
+	msglog_clock_at = now;
+	sec = (time_t)unix_time;
+	gmtime_r(&sec, &tm);
+	strftime(t, sizeof(t), "%Y-%m-%d %H:%M:%S", &tm);
+	fprintf(stderr, "Clock: GNSS time %s.%02d UTC (%s) at monotonic %.3f s\n", t,
+		(int)((unix_time - (double)sec) * 100.0), source, now);
+}
+
+/*
+ * The lines of the status that tell what is used and sent: each change goes
+ * into the .log, with the time (selection, release, fallback, GNSS source)
+ */
+static void msglog_status_changes(void)
+{
+	static const char *const keys[] = { "GNSS source:", "Vario:", "Nav source:", "Attitude:",
+					    "Heading:", "Wind:", "Larus:", "Magnetometer:",
+					    "Heading check:", "Two antennas:", "XCSoar device A:" };
+	static char last[sizeof(keys) / sizeof(keys[0])][160];
+	char line[200];
+	FILE *f;
+	size_t k;
+
+	if (fp_msglog == NULL || (f = fopen(FUSION_STATUS, "r")) == NULL)
+		return;
+	while (fgets(line, sizeof(line), f) != NULL) {
+		line[strcspn(line, "\n")] = '\0';
+		for (k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
+			size_t n = strlen(keys[k]);
+			if (strncmp(line, keys[k], n) != 0)
+				continue;
+			if (strncmp(line + n, last[k], sizeof(last[k])) != 0) {
+				snprintf(last[k], sizeof(last[k]), "%s", line + n);
+				fprintf(stderr, "Status: %s\n", line);
+			}
+			break;
+		}
+	}
+	fclose(f);
+}
+
 static void open_raw_log(void)
 {
-	char filename[128];
+	char filename[PATH_MAX];
 	char stamp[32];
 	time_t t = time(NULL);
 	struct tm tm;
@@ -1503,6 +1646,25 @@ static void open_raw_log(void)
 		setvbuf(fp_rawgnss, NULL, _IOFBF, 16384);
 		fprintf(fp_rawgnss, "t_mono_s,lat,lon,h_msl,h_ell,vn,ve,vd,sacc,hacc,num_sv,fix,dgnss_heading\n");
 	}
+	snprintf(filename, sizeof(filename), "%s/sensord-raw-%s.log", config.raw_log_dir, stamp);
+	fp_msglog = fopen(filename, "w");
+	if (fp_msglog != NULL) {
+		static const cookie_io_functions_t tee = { .write = msglog_write };
+		FILE *s = fopencookie(NULL, "w", tee);
+		char cal[PATH_MAX];
+
+		fprintf(fp_msglog, "# sensord_fusion messages, version %s; columns: monotonic s (as in the\n"
+			"# raw log), system time UTC (may be wrong before GNSS time), message.\n"
+			"# \"Clock:\" lines give the GNSS time (UTC) at a monotonic time.\n", VERSION_GIT);
+		msglog_file("configuration", config_filename);
+		msglog_file("IMU calibration", imu_cal_name);
+		config_derived_name(cal, sizeof(cal), ".gnss");
+		msglog_file("GNSS aiding (two antennas: dualflip)", cal);
+		if (s != NULL) {
+			setvbuf(s, NULL, _IOLBF, 0);
+			stderr = s;
+		}
+	}
 	snprintf(filename, sizeof(filename), "%s/sensord-raw-%s.csv", config.raw_log_dir, stamp);
 
 	fp_rawlog = fopen(filename, "w");
@@ -1513,6 +1675,12 @@ static void open_raw_log(void)
 	setvbuf(fp_rawlog, NULL, _IOFBF, 65536);
 
 	fprintf(fp_rawlog, "# sensord raw log, version %s\n", VERSION_GIT);
+	{
+		struct timespec rt;
+		clock_gettime(CLOCK_REALTIME, &rt);
+		fprintf(fp_rawlog, "# clock: monotonic %.3f s = system time %ld (Unix, may be wrong "
+			"before GNSS time; GNSS time in the .log file)\n", mono_now(), (long)rt.tv_sec);
+	}
 	fprintf(fp_rawlog, "# imu calibration (%s): accelerometer %s, mounting trim %s; "
 		"acc columns are uncalibrated, replay with fusion_replay -c\n",
 		imu_cal_name, imu_cal.acc_valid ? "yes" : "no", imu_cal.mount_valid ? "yes" : "no");

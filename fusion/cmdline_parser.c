@@ -25,7 +25,7 @@
 #include <unistd.h>
 #include <string.h>
 
-char config_filename[50];
+char config_filename[PATH_MAX];
 
 bool g_foreground = false;
 bool g_inetd = false;
@@ -41,8 +41,8 @@ void cmdline_parser(int argc, char **argv, t_io_mode *io_mode){
 
 	// locale variables
 	int c;
-	char datalog_filename[50];
-	char sensordata_filename[50];
+	char datalog_filename[PATH_MAX];
+	char sensordata_filename[PATH_MAX];
 
 	const char* Usage = "\n"\
 	"  -v              print version information\n"\
@@ -80,6 +80,11 @@ void cmdline_parser(int argc, char **argv, t_io_mode *io_mode){
 				}
 				else
 				{
+					// a longer name overwrote the flags behind it (-E: erase the EEPROM)
+					if (strlen(optarg) >= sizeof(config_filename)) {
+						fprintf(stderr, "Config file name too long\n");
+						exit(EXIT_FAILURE);
+					}
 					strcpy(config_filename, optarg);
 					fprintf(stderr, "!! Using config file %s !!\n", config_filename);
 
@@ -145,6 +150,10 @@ void cmdline_parser(int argc, char **argv, t_io_mode *io_mode){
 				}
 
 				io_mode->sensordata_to_file = true;
+				if (strlen(optarg) >= sizeof(datalog_filename)) {
+					fprintf(stderr, "File name too long for -r\n");
+					exit(EXIT_FAILURE);
+				}
 				strcpy(datalog_filename, optarg);
 				fprintf(stderr, "!! RECORD DATA TO %s !!\n", datalog_filename);
 
@@ -162,6 +171,10 @@ void cmdline_parser(int argc, char **argv, t_io_mode *io_mode){
 				}
 
 				io_mode->sensordata_from_file = true;
+				if (strlen(optarg) >= sizeof(sensordata_filename)) {
+					fprintf(stderr, "File name too long for -p\n");
+					exit(EXIT_FAILURE);
+				}
 				strcpy(sensordata_filename, optarg);
 				fprintf(stderr, "!! REPLAY DATA FROM %s !!\n", sensordata_filename);
 				// Open the fp to replay file

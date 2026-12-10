@@ -49,7 +49,7 @@ const char *vario_source_name(int source)
 
 int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_ams5915 *dynamic_sensor, t_ads1110 *voltage_sensor, t_ds2482 *temp_sensor, t_mpu9150 *imu_sensor, t_vario_fusion *fusion, t_config *config)
 {
-	char line[70];
+	char line[256];
 	char tmp[20],tmp2[20];
 	float data;
 
@@ -60,7 +60,7 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 		while (! feof(fp))
 		{
 			// get line from config file
-			if (fgets(line, 70, fp)!=NULL) {
+			if (fgets(line, sizeof(line), fp)!=NULL) {
 				//fprintf(stderr, "getting line: '%69s'\n", line);
 
 				// check if line is comment
@@ -257,7 +257,7 @@ int cfgfile_parser(FILE *fp, t_ms5611 *static_sensor, t_ms5611 *tek_sensor, t_am
 					// format: raw_log [directory]
 					if (strcmp(tmp,"raw_log") == 0)
 					{
-						if (sscanf(line, "%19s %47s", tmp, config->raw_log_dir) != 2)
+						if (sscanf(line, "%19s %159s", tmp, config->raw_log_dir) != 2)
 							config->raw_log_dir[0] = '\0';
 					}
 

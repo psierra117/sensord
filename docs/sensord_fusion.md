@@ -661,7 +661,7 @@ keine Änderung nötig.
 | `fusion_tek 1.0\|off` | 1.0 | TEK-Kompensationsfaktor, `off` = ohne TEK-Druck |
 | `fusion_output_tau` | 0.5 | Glättung des Varios in s |
 | `gnss_latency` | 0.3 | Startwert der GPS-Verzögerung in s (wird gelernt) |
-| `raw_log [verzeichnis]` | aus | Rohdaten-Log, etwa 35 MB/h, mit eigenem Empfänger zusätzlich `….gnss.csv` (etwa 5 MB/h) |
+| `raw_log [verzeichnis]` | aus | Rohdaten-Log für die Auswertung, etwa 35 MB/h, mit eigenem Empfänger zusätzlich `….gnss.csv` (etwa 5 MB/h); dazu `….log` mit allen Meldungen und jedem Wechsel von Vario, Nav source und GNSS-Quelle mit Uhrzeit. Im Ordner `/home/root/data/XCSoarData/sensord-logs` kopiert „Download data to USB“ alles mit auf den Stick |
 | `imu_orientation`, `imu_rotation` | automatisch | nur für abweichend zusammengebaute Geräte |
 | `imu_gyro_bias x y z` | gemessen | fester Gyro-Nullpunkt in °/s |
 
