@@ -69,6 +69,7 @@ sensord liefern hPa (Faktor 100 an den Übergabestellen).
 | `fusion/vario_fusion.c` | Lage (komplementäres Filter) und Kalman-Filter des Vertikalkanals |
 | `fusion/heading_wind.c` | erweitertes Kalman-Filter für Steuerkurs, Wind und Magnetometer-Modell |
 | `fusion/heading_check.c` | Prüfung eines Steuerkurses gegen die GNSS-Geschwindigkeitsvektoren (Winddreieck) |
+| `fusion/flight.c` | Boden oder Flug aus Staudruck und GNSS-Geschwindigkeit über Grund (12.4) |
 | `fusion/imu_cal.c`, `fusion/imu_eeprom.c` | Kalibrierung des Beschleunigungssensors, Einbaulage, Speicherung |
 | `fusion/mag_ground.c` | Magnetometer-Bodenkalibrierung |
 | `fusion/usb_gnss.c` | eigener u-blox-Empfänger (UBX-Protokoll) |
@@ -979,10 +980,28 @@ Die Plätze 47 und folgende sind in XCSoar 7.46 und OpenSoar 7.44 frei
 (XCSoar belegt 1–46, OpenSoar bis 41 bzw. 34 und ab 58). OpenSoar hat keine
 System Tools; Wahl des Dienstes und Kalibrierung liegen dort deshalb auch im
 Schnellmenü. `sensord-fusion-xcsoar` nimmt sie nur an, wenn der Status
-„Flight: on ground“ meldet (Staudruck unter 50 Pa); vom klassischen sensord
+„Flight: on ground“ meldet (siehe unten); vom klassischen sensord
 zu sensord_fusion wird ohne Prüfung gewechselt (sensord_fusion startet auch
 im Flug). Das Startskript `/opt/bin/sensord` kopiert `FusionOpenSoar.xci`
 bei jedem Start nach `data/OpenSoarData`, sobald es das Verzeichnis gibt.
+
+**Boden oder Flug** (`fusion/flight.c`): Im Flug, sobald der Staudruck
+mindestens 50 Pa beträgt (etwa 30 km/h) oder die GNSS-Geschwindigkeit über
+Grund mindestens 5 m/s (18 km/h); die GNSS-Geschwindigkeit zählt bis 5 s nach
+dem letzten gültigen Wert (FLARM-RMC 1 Hz oder eigener Empfänger, einmal je
+Sekunde). Am Boden erst, wenn beide 10 s lang darunter liegen. Die
+Geschwindigkeit über Grund ist das sichere Merkmal für den Flug: Sie hängt
+nicht am Staurohr. Nur der Staudruck hätte bei blockiertem oder undichtem
+Staurohr im Flug „on ground“ gemeldet und damit Kalibrierung, Dienstwahl,
+Neuladen der Flugzeugdatei und den Bodenstart von Larus freigegeben. Die
+Fahrt bleibt das zweite Merkmal für Flug ohne GNSS und für Hangflug mit
+Gegenwind, in dem die Geschwindigkeit über Grund klein werden kann. Liegt
+die Geschwindigkeit über Grund über 15 m/s und der Staudruck unter der
+Grenze, meldet der Status „flying (GNSS speed only: pitot?)“; das kommt auch
+in die `.log`. Am Boden gilt der Zustand für die 6-Seiten-Kalibrierung, die
+Einbaulage, die Magnetometer-Bodenkalibrierung, das Nachlernen der
+1-g-Referenz, die Flugzeugdatei und den Start von Larus. `fusion_replay`
+rechnet ihn genauso (FLARM-Spalten der Rohdaten, `-G`-Empfänger).
 
 **variod:** Mit sensord_fusion ist variod abgeschaltet; das Audio-Vario
 erzeugt XCSoar bzw. OpenSoar selbst aus `$PLARV`. Schaltet das

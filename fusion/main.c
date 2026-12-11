@@ -37,6 +37,7 @@
 #include "mag_ground.h"
 #include "mag3d.h"
 #include "plane.h"
+#include "flight.h"
 #include "configfile_parser.h"
 #include "vario.h"
 #include "AirDensity.h"
@@ -134,6 +135,8 @@ static bool xcs_overload_sent;      // OpenSoar: the host sends the overload
 static float aoa_coeff_config;
 // aircraft of XCSoar/OpenSoar (fusion_plane): mass, water, wing area
 static t_plane plane;
+// flying or on the ground (airspeed and GNSS ground speed, flight.h)
+static t_flight flight;
 #define MAIN_APP_FILE "/boot/config.uEnv"
 static void xcsoar_setting(const char *line, void *ctx);
 
@@ -726,6 +729,7 @@ static void gnss_line(const char *line, void *ctx)
 		gnss_ve = ve;
 		gnss_new = true;
 		gnss_loops = 0;
+		flight_gnss(&flight, vn, ve);
 		// start value of the latency: the FLARM one (USB: usb_gnss_step)
 		heading_wind.gnss_latency = config.gnss_latency > 0.0f ? config.gnss_latency : 0.3f;
 		if (fusion_active && fusion.kf_init)
@@ -895,7 +899,7 @@ static void xcsoar_setting(const char *line, void *ctx)
 // what our filters know, for the start and the checks of Larus
 static void larus_ours(t_lg_ours *o)
 {
-	o->airborne = dynamic_sensor.p * 100.0f >= IMU_CAL_GROUND_PA;
+	o->airborne = flight.flying;
 	o->aligned = fusion_active && fusion.kf_init;
 	o->released = o->aligned && fusion.released;
 	o->straight = o->aligned && fusion.flight_state == VF_STRAIGHT;
@@ -1096,6 +1100,7 @@ static void usb_gnss_step(void)
 			gnss_ve = usb_gnss.fix.ve;
 			gnss_new = true;
 			gnss_loops = 0;
+			flight_gnss(&flight, gnss_vn, gnss_ve);
 			// start value of the latency (the FLARM one is about 0.3 s)
 			heading_wind.gnss_latency = USB_GNSS_LATENCY;
 			if (fusion_active && fusion.kf_init)
@@ -1243,9 +1248,10 @@ static void fusion_status_step(void)
 	f = fopen(FUSION_STATUS ".tmp", "w");
 	if (f == NULL)
 		return;
-	// on the ground (airspeed): the quick menu takes calibrations and the
-	// choice of the sensor daemon only then (sensord-fusion-xcsoar)
-	fprintf(f, "Flight: %s\n", dynamic_sensor.p * 100.0f < IMU_CAL_GROUND_PA ? "on ground" : "flying");
+	// on the ground (airspeed and GNSS ground speed): the quick menu takes
+	// calibrations and the choice of the sensor daemon only then
+	// (sensord-fusion-xcsoar)
+	fprintf(f, "Flight: %s\n", flight_describe(&flight));
 	// device A and the GNSS source
 	fprintf(f, "XCSoar device A (Larus, port %d): %s\n", config.larus_port,
 		larus_link.connected ? "connected" : "not connected");
@@ -1423,7 +1429,7 @@ static void fusion_status_step(void)
 static void imu_cal_acc_step(void)
 {
 	static int status_timer = 0;
-	bool ground = dynamic_sensor.p * 100.0f < IMU_CAL_GROUND_PA;
+	bool ground = !flight.flying;
 	float gs[3], dt = (float)imu_sensor.samples / MPU9150_SAMPLE_RATE_HZ;
 	int k;
 
@@ -1533,7 +1539,7 @@ static void fusion_step(int static_updated, int reject)
 		// self calibration: 1 g reference at rest, mounting trim in
 		// straight flight
 		{
-			bool ground = dynamic_sensor.p * 100.0f < IMU_CAL_GROUND_PA;
+			bool ground = !flight.flying;
 			float wc[3];
 			int k;
 
@@ -2089,6 +2095,7 @@ static void pressure_measurement_handler(void)
 			ms5611_calculate_pressure(&tep_sensor);
 		}
 		ams5915_calculate(&dynamic_sensor);
+		flight_step(&flight, 1.0f / 80.0f, dynamic_sensor.p * 100.0f);
 
 		// drain the IMU FIFO (after the MS5611 conversions were started,
 		// so the extra bus traffic does not shift their timing)
@@ -2105,7 +2112,7 @@ static void pressure_measurement_handler(void)
 			fusion_step(meas_counter & 1, reject);
 		heading_wind_step();
 		fusion_status_step();
-		plane_step(dynamic_sensor.p * 100.0f < IMU_CAL_GROUND_PA);
+		plane_step(!flight.flying);
 	} else {
 
 		// read from sensor data from file if desired
@@ -2366,6 +2373,7 @@ int main (int argc, char **argv) {
 	if (strcmp(config.raw_log_dir, "auto") == 0)
 		snprintf(config.raw_log_dir, sizeof(config.raw_log_dir), "%s/sensord-logs", app_data_dirs()[0]);
 	setup_imu_rotation();
+	flight_init(&flight);
 	hw_init(&heading_wind);
 	if (config.gnss_latency > 0.0f)
 		heading_wind.gnss_latency = config.gnss_latency;

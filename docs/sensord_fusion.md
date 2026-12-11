@@ -255,7 +255,7 @@ OpenSoar hat keine System Tools. `FusionOpenSoar.xci` legt deshalb alles ins
 Schnellmenü: Vario source, Nav source, Fusion Status, **Sensor daemon**
 (klassischer sensord ↔ sensord_fusion) und die vier Einträge **IMU cal.**
 (status, six sides, mounting, magnetometer). Dienstwahl und Kalibrierung
-nimmt sensord_fusion nur am Boden an (Fahrt unter etwa 30 km/h); die
+nimmt sensord_fusion nur am Boden an (siehe `Flight` im Status, 5.2); die
 Kalibrierung zeigt keinen laufenden Fortschritt, dafür „IMU cal. status“
 erneut wählen.
 
@@ -456,7 +456,7 @@ Das Fenster schließt Enter (OK).
 
 | Zeile | Mögliche Werte |
 |---|---|
-| `Flight` | on ground · flying (nach Staudruck) |
+| `Flight` | on ground · flying · „flying (GNSS speed only: pitot?)“ |
 | `XCSoar device A` | Port 8880 verbunden · nicht verbunden |
 | `GNSS source` | Dual-GNSS (USB) · Single-GNSS (USB) · FLARM-GNSS · none |
 | `Vario` | Classic / Fusion / Larus (selected) · „Fusion/Larus selected, sending Classic“ mit Grund (IMU ohne Daten, wartet auf ruhigen Flug, Vergleich mit dem klassischen Vario läuft, wich ab; kein eigener Empfänger, Larus noch nicht freigegeben, `larus_nav off`) |
@@ -479,6 +479,15 @@ Das Fenster schließt Enter (OK).
 | `GPS` | eigener Empfänger über Gerät A · FLARM-RMC über Port 8881 mit Alter · Port nicht verbunden · noch kein RMC |
 
 Auf der Shell zeigt `sensord-fusion-xcsoar status` dieselbe Zusammenfassung.
+
+**Flight:** „flying“, sobald die Fahrt über etwa 30 km/h oder die
+Geschwindigkeit über Grund (GNSS) über 18 km/h liegt; „on ground“ erst,
+wenn beide 10 s lang darunter bleiben. Die GNSS-Geschwindigkeit zählt nur,
+wenn sie höchstens 5 s alt ist; ohne GNSS entscheidet die Fahrt allein.
+Starker Wind am abgestellten Flugzeug ergibt „flying“; Kalibrierung und
+Dienstwahl sind dann gesperrt. „flying (GNSS speed only: pitot?)“: Die
+Fahrt ist niedrig, die Geschwindigkeit über Grund aber über 54 km/h – das
+Staurohr ist blockiert oder undicht.
 
 ### 5.3 Notfall
 
@@ -732,7 +741,8 @@ sensord`).
 - **OpenSoar:** Bedienung über das Schnellmenü ist am Gerät noch nicht
   erprobt.
 - **Bekannte Schwächen:** Nickfehler beim Anrollen (verschwindet im
-  Steigflug); ein blockiertes Staurohr macht Vario Fusion unkompensiert; ein
+  Steigflug); ein blockiertes Staurohr macht Vario Fusion unkompensiert (der
+  Status zeigt dann „flying (GNSS speed only: pitot?)“); ein
   Sprung im Gyro-Nullpunkt wird erst nach etwa 95 s erkannt.
 
 ## 10. Herkunft und Lizenzen

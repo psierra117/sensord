@@ -11,7 +11,8 @@
 #   daemon     switch the sensor daemon (classic <-> sensord fusion)
 #   cal status|six|mount|compass   IMU calibration (sensord-fusion-imucal)
 # Both only on the ground: with sensord fusion running its status must
-# say "Flight: on ground" (airspeed). The measurements are not followed
+# say "Flight: on ground" (airspeed and GNSS ground speed low, fusion/flight.h).
+# The measurements are not followed
 # here (the quick menu would wait): "cal status" shows the progress.
 
 STATUS=/run/sensord-fusion-status
@@ -33,7 +34,7 @@ on_ground() {
 }
 
 flying_note() {
-	echo "Only on the ground (sensord fusion measures airspeed)."
+	echo "Only on the ground (sensord fusion: airspeed and GNSS ground speed low for 10 s)."
 }
 
 show_status() {

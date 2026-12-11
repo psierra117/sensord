@@ -61,6 +61,7 @@
 #include "../fusion/larus_guard.h"
 #include "../fusion/mag3d.h"
 #include "../fusion/mag_ground.h"
+#include "../fusion/flight.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -198,6 +199,8 @@ static t_larus_guard lg;
 static t_vario_fusion *vfp;
 static double plug_t = -1e9, unplug_t = 1e9;   // receiver in use (Single-/Dual-GNSS) between
 static bool mode_on;
+// flying or on the ground, as sensord_fusion (airspeed and GNSS ground speed)
+static t_flight flight;
 static double mount_at = -1;   // -W: start the ground measurement of the mounting
 static double pos_lat, pos_lon;
 static bool pos_have;
@@ -259,9 +262,9 @@ static bool gnss_read_row(void)
 }
 
 // as larus_ours() in sensord_fusion
-static void ours(t_lg_ours *o, float p_dyn)
+static void ours(t_lg_ours *o)
 {
-	o->airborne = p_dyn >= IMU_CAL_GROUND_PA;
+	o->airborne = flight.flying;
 	o->aligned = vfp->kf_init;
 	o->released = vfp->kf_init && vfp->released;
 	o->straight = vfp->kf_init && vfp->flight_state == VF_STRAIGHT;
@@ -294,12 +297,20 @@ static void larus_step(double t, const float f_body[3], const float w_body[3], c
 			if (hw.check_dual.state == HC_BAD)
 				lrel.valid = false;
 			mode_on = true;
+			// as sensord_fusion: the flight state gets the receiver velocity once per second
+			if (gnss_next.fix_ok) {
+				static int flight_sec = -1;
+				if ((int)gnss_next.sec != flight_sec) {
+					flight_sec = (int)gnss_next.sec;
+					flight_gnss(&flight, gnss_next.vn, gnss_next.ve);
+				}
+			}
 			if (lg.running) {
 				larus_nav_gnss(&gnss_next, &lrel);
 			} else if (p_static > 10000) {
 				t_lg_ours o;
 				int mode;
-				ours(&o, p_dyn);
+				ours(&o);
 				mode = lg_start_mode(&lg, &o, lrel.valid);
 				if (mode == LG_START_OURS)
 					larus_nav_start_from(&gnss_next, &lrel, vfp->roll, vfp->pitch,
@@ -385,13 +396,13 @@ static void larus_step(double t, const float f_body[3], const float w_body[3], c
 	}
 }
 
-static void larus_check(double t, float te_classic, float p_dyn)
+static void larus_check(double t, float te_classic)
 {
 	t_lg_ours o;
 	bool was = lg.released;
 	int rc;
 
-	ours(&o, p_dyn);
+	ours(&o);
 	rc = lg_check(&lg, &larus_out, te_classic, &o, 0.05f);
 	// as sensord_fusion: the Larus heading is checked against the GNSS vectors
 	hw_set_ext_heading(&hw, lg.running && lg.released ? larus_out.heading : NAN);
@@ -441,6 +452,7 @@ int main(int argc, char **argv)
 	lg_init(&lg);
 	hw_init(&hw);
 	imu_cal_init(&cal);
+	flight_init(&flight);
 	for (i = 0; i < C_N; i++)
 		col_index[i] = i < C_IMUN ? i : (i < C_MX ? i + 2 : -1);   // old logs without header
 
@@ -587,6 +599,15 @@ int main(int argc, char **argv)
 		if (!col(field, n, C_T, &t) || !col(field, n, C_PDYN, &v))
 			continue;
 		p_dyn = v;
+		{
+			static double t_prev = -1.0;
+			double gvn, gve;
+			// as sensord_fusion: the FLARM velocity only while the own receiver is not in use
+			if (col(field, n, C_GVN, &gvn) && col(field, n, C_GVE, &gve) && !mode_on)
+				flight_gnss(&flight, gvn, gve);
+			flight_step(&flight, t_prev < 0.0 ? 0.0f : (float)(t - t_prev), p_dyn);
+			t_prev = t;
+		}
 		static_updated = col(field, n, C_SU, &v) ? (int)v : 0;
 		reject = col(field, n, C_REJ, &v) ? (int)v : 0;
 		p_tek = col(field, n, C_PTEK, &v) ? v : 0;
@@ -618,7 +639,7 @@ int main(int argc, char **argv)
 		if (kf_ready && rows % 4 == 0) {
 			vario_old = ComputeVario(kf.x_abs_, kf.x_vel_);
 			if (gnss_fp)
-				larus_check(t, vario_old, p_dyn);
+				larus_check(t, vario_old);
 			if (vf_supervise(&vf, vario_old, 0.05f))
 				fprintf(stderr, "t=%.1f s: fusion differs from the classic vario, restarted\n", t);
 		}
@@ -634,7 +655,7 @@ int main(int argc, char **argv)
 				float gs[3];
 				for (k = 0; k < 3; k++)
 					gs[k] = g[k] - gyro_bias[k];
-				imu_cal_learn_acc(&cal, a, gs, dt, p_dyn < IMU_CAL_GROUND_PA);
+				imu_cal_learn_acc(&cal, a, gs, dt, !flight.flying);
 			}
 			imu_cal_acc(&cal, a);
 			for (k = 0; k < 3; k++) {
@@ -651,7 +672,7 @@ int main(int argc, char **argv)
 				float gs[3];
 				for (k = 0; k < 3; k++)
 					gs[k] = g[k] - gyro_bias[k];
-				if (imu_cal_learn_mount_ground(&cal, 0, f_body, gs, dt, p_dyn < IMU_CAL_GROUND_PA)) {
+				if (imu_cal_learn_mount_ground(&cal, 0, f_body, gs, dt, !flight.flying)) {
 					imu_cal_apply(&cal);
 					vf_restart(&vf);
 					fprintf(stderr, "t=%.1f s: %s\n", t, cal.msg);
@@ -662,8 +683,8 @@ int main(int argc, char **argv)
 			imu_cal_mount(&cal, f_body);
 			imu_cal_mount(&cal, w_body);
 			vf_predict(&vf, f_body, w_body, dt);
-			mg_imu(&mg, f_body, w_body, dt, p_dyn < IMU_CAL_GROUND_PA);
-			if (p_dyn < IMU_CAL_GROUND_PA && vf.g_ref_time > 3.0f)
+			mg_imu(&mg, f_body, w_body, dt, !flight.flying);
+			if (!flight.flying && vf.g_ref_time > 3.0f)
 				imu_cal_learn_gref(&cal, 0, vf.g_ref);
 			if (vf.kf_init) {
 				float wc[3];

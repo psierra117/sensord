@@ -94,7 +94,8 @@ wieder an.
 einschalten und als Events **`FusionOpenSoar.xci`** wählen (liegt nach dem
 ersten Start von OpenSoar und einem Neustart in `data/OpenSoarData`). Das
 Schnellmenü enthält dann zusätzlich **Sensor daemon** und die
-Kalibriereinträge **IMU cal.**; beide nimmt sensord_fusion nur am Boden an.
+Kalibriereinträge **IMU cal.**; beide nimmt sensord_fusion nur am Boden an
+(Fahrt und GNSS-Geschwindigkeit niedrig).
 
 ### Kalibrieren (einmalig, am Boden)
 

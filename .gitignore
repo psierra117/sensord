@@ -10,3 +10,4 @@ test_usb_gnss
 gnss_live
 __pycache__/
 test_plane
+test_flight

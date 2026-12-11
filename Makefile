@@ -43,9 +43,9 @@ compdata: $(OBJ_COMPDATA)
 # fusion/; the classic sources above are not changed by it. The drivers it
 # shares with the classic sensord are used as they are.
 FUSION_SHARED = wait.o ms5611.o ams5915.o ads1110.o KalmanFilter1d.o vario.o AirDensity.o ds2482.o humidity.o log.o
-_OBJ_FUSION = main.o nmea.o cmdline_parser.o configfile_parser.o 24c16.o mpu9150.o vario_fusion.o heading_wind.o heading_check.o xcsoar_link.o imu_cal.o imu_eeprom.o usb_gnss.o larus_guard.o mag_ground.o mag3d.o plane.o
+_OBJ_FUSION = main.o nmea.o cmdline_parser.o configfile_parser.o 24c16.o mpu9150.o vario_fusion.o heading_wind.o heading_check.o xcsoar_link.o imu_cal.o imu_eeprom.o usb_gnss.o larus_guard.o mag_ground.o mag3d.o plane.o flight.o
 OBJ_FUSION = $(patsubst %,$(ODIR)/%,$(FUSION_SHARED)) $(patsubst %,$(ODIR)/fusion/%,$(_OBJ_FUSION))
-_OBJ_REPLAY = vario_fusion.o heading_wind.o heading_check.o imu_cal.o larus_guard.o mag_ground.o mag3d.o
+_OBJ_REPLAY = vario_fusion.o heading_wind.o heading_check.o imu_cal.o larus_guard.o mag_ground.o mag3d.o flight.o
 OBJ_REPLAY = $(ODIR)/KalmanFilter1d.o $(ODIR)/vario.o $(patsubst %,$(ODIR)/fusion/%,$(_OBJ_REPLAY))
 
 # The navigator of the Larus flight sensor for the 10 Hz mode with an own
@@ -140,7 +140,7 @@ i2c_test: i2c_test.o ms5611.o
 
 clean:
 	rm -f $(ODIR)/*.o *~ core $(EXECUTABLE)
-	rm -f $(ODIR)/fusion/*.o $(ODIR)/fusion/*.d sensord_fusion fusion_replay test_usb_gnss test_plane gnss_live
+	rm -f $(ODIR)/fusion/*.o $(ODIR)/fusion/*.d sensord_fusion fusion_replay test_usb_gnss test_plane test_flight gnss_live
 	rm -rf $(ODIR)/larus
 	rm -fr doc
 
@@ -149,6 +149,9 @@ test_usb_gnss: tools/test_usb_gnss.c fusion/usb_gnss.c fusion/usb_gnss.h
 
 test_plane: tools/test_plane.c fusion/plane.c fusion/plane.h
 	$(CC) -std=gnu11 -Wall -Wextra -O2 -o $@ tools/test_plane.c fusion/plane.c
+
+test_flight: tools/test_flight.c fusion/flight.c fusion/flight.h fusion/imu_cal.h
+	$(CC) -std=gnu11 -Wall -Wextra -O2 -o $@ tools/test_flight.c fusion/flight.c -lm
 
 # own receiver on a PC: start time with and without aiding (host tool)
 gnss_live: tools/gnss_live.c fusion/usb_gnss.c fusion/usb_gnss.h
